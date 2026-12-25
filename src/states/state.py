@@ -56,3 +56,8 @@ class EditOfferTime(StatesGroup):
     id_offer = State()
     new_time = State()
     page = State()
+
+
+class DealAccept(StatesGroup):
+    payment = State()
+    amount = State()

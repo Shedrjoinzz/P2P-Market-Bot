@@ -243,6 +243,32 @@ async def processing_delete_offer_with_refund(id_user: int, id_offer: int) -> bo
     return await DExecute.delete_offer_with_refund(id_user, id_offer)
 
 
+async def processing_create_order(
+    offer_id: int, actor_id: int, amount, payment_id, idempotency_key=None
+):
+    return await DExecute.create_order(
+        offer_id, actor_id, amount, payment_id, idempotency_key=idempotency_key
+    )
+
+
+async def processing_transition_order(
+    order_id: int, actor_id: int, action: str
+) -> bool:
+    return await DExecute.transition_order(order_id, actor_id, action)
+
+
+async def processing_select_order(order_id: int, id_user: int = None):
+    return await DExecute.select_order(order_id, id_user=id_user)
+
+
+async def processing_select_user_orders(id_user: int) -> list:
+    return await DExecute.select_user_orders(id_user)
+
+
+async def processing_expire_orders(limit: int = 100) -> int:
+    return await DExecute.expire_orders(limit=limit)
+
+
 async def processing_select_limitations_crypto(name: str) -> tuple | None:
     limits = await DExecute.select_limitations_crypto(name)
     return limits

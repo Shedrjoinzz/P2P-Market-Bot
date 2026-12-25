@@ -64,8 +64,22 @@ async def give_offers_users(call: types.CallbackQuery):
             show_alert=True,
         )
 
-    sell_offers = await datapro.processing_select_advertisement_user_method(
-        call_data[1], user_p2p_market.currency_market, str(call_data[2]), "buy"
+    side = call_data[3] if len(call_data) > 3 else "sell"
+    type_filter = "buy" if side == "sell" else "sell"
+    offers = await datapro.processing_select_advertisement_user_method(
+        call_data[1], user_p2p_market.currency_market, str(call_data[2]), type_filter
+    )
+    visible = [o for o in (offers or []) if o.id_user != call.from_user.id]
+    logger.debug(
+        "deal offers for user %s side=%s: %s",
+        call.from_user.id,
+        side,
+        len(visible),
     )
 
-    logger.debug("sell_offers %s", sell_offers)
+    lang_code = user.lang_code
+    text_key = "offers_found_title" if visible else "no_offers_found"
+    await call.message.edit_text(
+        _messages["message"][lang_code][text_key],
+        reply_markup=await ikb.offers_for_deal(lang_code, visible, side),
+    )

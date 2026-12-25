@@ -889,7 +889,7 @@ async def delete_offer(lang_code, id_offer, page):
 
 
 async def select_sell_payment_method_type(
-    lang_code, type_p2p_char, datapro, call_prev_data
+    lang_code, type_p2p_char, datapro, call_prev_data, side="sell"
 ):
     inline_markup = InlineKeyboardMarkup()
     pay = await datapro.processing_select_payments()
@@ -902,13 +902,150 @@ async def select_sell_payment_method_type(
         if type_p2p_char in i[0].currency:
             in1 = InlineKeyboardButton(
                 text=i[0].name.split("_")[_index],
-                callback_data=f"p2pTypePayments_{call_prev_data}_{i[0].id}_sell",
+                callback_data=f"p2pTypePayments_{call_prev_data}_{i[0].id}_{side}",
             )
             inline_markup.add(in1)
 
     in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["back"], callback_data=f"sell"
+        text=_messages["button"][lang_code]["back"], callback_data=side
     )
     inline_markup.add(in2)
 
+    return inline_markup
+
+
+async def market_buy(lang_code, datapro, id_user):
+    inline_markup = InlineKeyboardMarkup(row_width=4)
+
+    user_p2p_currency = await datapro.processing_select_user_p2p_market(id_user)
+
+    crypto_listing = await datapro.processing_select_listing_crypto()
+
+    if user_p2p_currency:
+        for cryptocurrency in crypto_listing:
+            user_max_rates = (
+                await datapro.processing_select_count_create_type_crypto_advertisement(
+                    cryptocurrency
+                )
+            )
+            crypto_rate = await one_crypto_rate(
+                cryptocurrency, user_p2p_currency.currency_market, datapro
+            )
+            crypto_rate_and_currency_char = f"{crypto_rate}"
+
+            if user_p2p_currency.currency_market == "USD":
+                crypto_rate_and_currency_char = f"${crypto_rate_and_currency_char}"
+
+            if user_p2p_currency.currency_market == "RUB":
+                crypto_rate_and_currency_char = f"{crypto_rate_and_currency_char}₽"
+
+            if user_max_rates is None:
+                user_max_rates = 0
+
+            in1 = InlineKeyboardButton(
+                text=f"{cryptocurrency} • {crypto_rate_and_currency_char} • {user_max_rates}",
+                callback_data=f"p2pBuyType_{cryptocurrency}",
+            )
+            inline_markup.add(in1)
+
+    in3 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data="market"
+    )
+    inline_markup.add(in3)
+    return inline_markup
+
+
+async def offers_for_deal(lang_code, offers, side):
+    inline_markup = InlineKeyboardMarkup()
+    for offer in offers:
+        in1 = InlineKeyboardButton(
+            text=f"{offer.crypto} • {offer.crypto_rates} • {offer.count}",
+            callback_data=f"viewOffer_{offer.id}",
+        )
+        inline_markup.add(in1)
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data=side
+    )
+    inline_markup.add(in2)
+    return inline_markup
+
+
+async def deal_offer_view(lang_code, offer_id):
+    inline_markup = InlineKeyboardMarkup(row_width=2)
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["accept_offer"],
+        callback_data=f"acceptOffer_{offer_id}",
+    )
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data="market"
+    )
+    inline_markup.add(in1, in2)
+    return inline_markup
+
+
+async def deal_payment_keyboard(lang_code, records):
+    inline_markup = InlineKeyboardMarkup()
+    for payment_id, label in records:
+        in1 = InlineKeyboardButton(
+            text=label, callback_data=f"dealPayment_{payment_id}"
+        )
+        inline_markup.add(in1)
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data="market"
+    )
+    inline_markup.add(in2)
+    return inline_markup
+
+
+async def orders_history(lang_code, orders):
+    inline_markup = InlineKeyboardMarkup()
+    messages = _messages["message"][lang_code]
+    for order in orders:
+        status_text = messages.get(f"deal_status_{order.status}", order.status)
+        in1 = InlineKeyboardButton(
+            text=f"#{order.id} • {order.crypto} {order.count} • {status_text}",
+            callback_data=f"viewOrder_{order.id}",
+        )
+        inline_markup.add(in1)
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data="market"
+    )
+    inline_markup.add(in2)
+    return inline_markup
+
+
+async def order_view(lang_code, order, role):
+    inline_markup = InlineKeyboardMarkup(row_width=2)
+    buttons = _messages["button"][lang_code]
+    if order.status == "created":
+        if role == "buyer":
+            inline_markup.add(
+                InlineKeyboardButton(
+                    text=buttons["i_paid"],
+                    callback_data=f"confirmPayment_{order.id}",
+                )
+            )
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=buttons["cancel_deal"],
+                callback_data=f"cancelOrder_{order.id}",
+            )
+        )
+    elif order.status == "paid":
+        if role == "seller":
+            inline_markup.add(
+                InlineKeyboardButton(
+                    text=buttons["i_received"],
+                    callback_data=f"confirmReceipt_{order.id}",
+                )
+            )
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=buttons["open_dispute"],
+                callback_data=f"disputeOrder_{order.id}",
+            )
+        )
+    inline_markup.add(
+        InlineKeyboardButton(text=buttons["p2p_order"], callback_data="order_history")
+    )
     return inline_markup

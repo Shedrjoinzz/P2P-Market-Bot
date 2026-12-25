@@ -8,6 +8,7 @@ from loader import bot, dp
 from src.database.dbsession import dispose_engine
 from src.handlers import *
 from src.settings.set_commands import set_default_commands
+from src.system.deal_expiry import while_expire_orders
 from src.system.middlwares_bot.anti_spam import ThrottlingMiddleware
 from src.system.middlwares_bot.update_currency import while_method_update
 
@@ -16,23 +17,27 @@ logger = logging.getLogger(__name__)
 
 
 _rates_task = None
+_orders_task = None
 
 
 async def on_startup(dispatcher):
-    global _rates_task
+    global _rates_task, _orders_task
     _rates_task = asyncio.create_task(while_method_update(True))
+    _orders_task = asyncio.create_task(while_expire_orders(True))
     await set_default_commands(dispatcher)
 
 
 async def on_shutdown(dispatcher):
-    global _rates_task
-    if _rates_task is not None:
-        _rates_task.cancel()
-        try:
-            await _rates_task
-        except asyncio.CancelledError:
-            pass
-        _rates_task = None
+    global _rates_task, _orders_task
+    for task in (_rates_task, _orders_task):
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+    _rates_task = None
+    _orders_task = None
     await dispose_engine()
 
 
