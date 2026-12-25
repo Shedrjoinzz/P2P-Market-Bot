@@ -10,6 +10,7 @@ This creates empty tables only. Reference/seed rows are still needed for a
 working bot: supported cryptos (crypto_listing), payment methods
 (payments), per-crypto limitations (limitations) — see README.
 """
+
 import asyncio
 import logging
 

@@ -1,3 +1,3 @@
 from . import factory
 
-__all__ = ('factory')
+__all__ = "factory"

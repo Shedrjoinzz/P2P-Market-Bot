@@ -28,7 +28,7 @@ async def while_method_update(flag):
     while flag:
         try:
             _listing_crypto = await datapro.processing_select_listing_crypto()
-            _listpart_symbols = ('RUB', 'USDT', 'UAH', 'EUR')
+            _listpart_symbols = ("RUB", "USDT", "UAH", "EUR")
             new_parts = []
             if _listing_crypto:
                 for crypto in _listing_crypto:
@@ -40,5 +40,7 @@ async def while_method_update(flag):
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("Cryptocurrency rate update cycle failed; retrying after delay")
+            logger.exception(
+                "Cryptocurrency rate update cycle failed; retrying after delay"
+            )
         await asyncio.sleep(10)

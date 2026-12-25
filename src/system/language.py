@@ -1,8 +1,6 @@
 _message = {
-
     "message": {
-
-"       iso": {
+        "       iso": {
             "new_user": "<b>¡Bienvenido!</b>\n\n<a href = 'https://t.me/Vagif0' > monedero criptográfico de múltiples Monedas.</a> Compre y venda cuando quiera\n\nPor favor, Suscríbase a nuestro canal y participe en el chat general.",
             "old_user": "<a href = 'https://t.me/Vagif0' > monedero criptográfico de múltiples Monedas.</a> Compre y venda cuando lo desee\n\nPor favor, Suscríbase a nuestro canal y participe en el chat general.",
             "new_ref": "¡Tienes una nueva referencia!",
@@ -73,7 +71,7 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "message_min_characters": "mínimo 5 caracteres",
             "message_max_characters": "Máximo 150 caracteres",
             "message_successfully_add_payments": "✅ Accesorios añadidos correctamente.",
-            "error_max_count_payments":"Restricción en {} apoyos",
+            "error_max_count_payments": "Restricción en {} apoyos",
             "payment_info": """
 <b> detalles de Pago<b>
 
@@ -86,9 +84,8 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "message_new_add_title_payments": "Envía un nuevo nombre para los accesorios que te ayudará a distinguirlos de otros (hasta 20 caracteres).",
             "message_delete_payment": "❌ ¿está seguro de que desea eliminar estos detalles?",
             "alert_success_delete_payment": "✅ Accesorios eliminados con éxito",
-            "select_payments_method_sell": "Seleccione el accesorio de pago que desea utilizar como método de pago."
-        }, 
-
+            "select_payments_method_sell": "Seleccione el accesorio de pago que desea utilizar como método de pago.",
+        },
         "uah": {
             "new_user": "<b> Ласкаво просимо!</b> \n\n<a href='https://t.me/Vagif0' > Мультивалютний криптогаманець.</a> купуйте і продавайте погда хочете\n\nпідписуйтесь на наш канал і вступайте в загальний чат.",
             "old_user": "<a href='https://t.me/Vagif0' > Мультивалютний криптогаманець.</a> купуйте і продавайте коли хочете\n\nпідписуйтесь на наш канал і вступайте в загальний чат.",
@@ -120,8 +117,8 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "time_take_user": "Не поспішайте",
             "select_type_ad": "Виберіть тип оголошення.",
             "select_cryptocurrency_ad": "Виберіть потрібну криптовалюту {}.",
-            "select_cryptocurrency_ad_type_message_sell":"продати",
-            "select_cryptocurrency_ad_type_message_buy":"купити",
+            "select_cryptocurrency_ad_type_message_sell": "продати",
+            "select_cryptocurrency_ad_type_message_buy": "купити",
             "select_currency_ad_type_message": "за яку валюту ви хочете {} {}?",
             "select_currency_ad_rate_message": """
 Надішліть фіксовану ціну в {} що б {} {}.
@@ -157,8 +154,8 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "message_select_payments": "виберіть спосіб оплати для прийняття платежів у {}.",
             "message_payments_data": "надішліть реквізити для отримання платежів через {}.",
             "message_add_title_payments": "за бажанням додайте назву для реквізитів, яке допоможе вам відрізнити їх від інших (до 20 символів).",
-            "message_min_characters":"мінімум 5 символів",
-            "message_max_characters":"Максимум 150 символів",
+            "message_min_characters": "мінімум 5 символів",
+            "message_max_characters": "Максимум 150 символів",
             "message_successfully_add_payments": "✅ реквізити успішно додані.",
             "error_max_count_payments": "обмеження в {} реквізитів",
             "payment_info": """
@@ -172,12 +169,10 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "not_specific_title_payment": "<i> не вказано</i>",
             "message_new_add_title_payments": "надішліть нову назву для реквізитів, яка допоможе вам відрізнити їх від інших (до 20 символів).",
             "message_delete_payment": "❌ ви впевнені, що хочете видалити ці реквізити?",
-            "alert_success_delete_payment":" ✅ реквізити успішно видалені",
-            "select_payments_method_sell": "виберіть платіжний реквізит, який ви хочете використовувати як спосіб оплати."
-
-    },
-
-    "kzh": {
+            "alert_success_delete_payment": " ✅ реквізити успішно видалені",
+            "select_payments_method_sell": "виберіть платіжний реквізит, який ви хочете використовувати як спосіб оплати.",
+        },
+        "kzh": {
             "new_user": "<b>қош келдіңіз!</b>\n\n<a href='https://t.me/Vagif0'>көп валюталы крипто әмиян.</a> қаласаңыз, сатып алыңыз және сатыңыз\n\nбіздің арнаға жазылыңыз және ортақ чатқа қосылыңыз.",
             "old_user": "<a href='https://t.me/Vagif0'>көп валюталы крипто әмиян.</a> қалаған кезде сатып алыңыз және сатыңыз\n\nбіздің арнаға жазылыңыз және ортақ чатқа кіріңіз.",
             "new_ref": "сізде жаңа жолдама бар!",
@@ -208,8 +203,8 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "time_take_user": "асықпа",
             "select_type_ad": "жарнама түрін таңдаңыз.",
             "select_cryptocurrency_ad": "сіз қалаған криптовалютаны таңдаңыз {}.",
-            "select_cryptocurrency_ad_type_message_sell":"сату",
-            "select_cryptocurrency_ad_type_message_buy":"сатып алу",
+            "select_cryptocurrency_ad_type_message_sell": "сату",
+            "select_cryptocurrency_ad_type_message_buy": "сатып алу",
             "select_currency_ad_type_message": "сіз қай валютаға {} {} алғыңыз келеді?",
             "select_currency_ad_rate_message": """
 Белгіленген бағаны {} {} {} дегенге жіберіңіз.
@@ -245,7 +240,7 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "message_select_payments": "{} төлемдерін қабылдау үшін төлем әдісін таңдаңыз.",
             "message_payments_data": "{} арқылы төлемдер алу үшін мәліметтерді жіберіңіз.",
             "message_add_title_payments": "қажет болса, оларды басқалардан ажыратуға көмектесетін деректемелерге атау қосыңыз (20 таңбаға дейін).",
-            "message_min_characters":"кем дегенде 5 таңба",
+            "message_min_characters": "кем дегенде 5 таңба",
             "message_max_characters": "ең көбі 150 таңба",
             "message_successfully_add_payments": "✅ деректемелер сәтті қосылды.",
             "error_max_count_payments": "{} деректемелеріне шектеу",
@@ -257,22 +252,21 @@ Envíe los límites de transacción en {} a través de un guión que define la c
 <b>валюталар:</b> {}
 <b>төлем әдісі:</b> {}
 <b>деректемелер:</b> <code> {}</code>""",
-            "not_specific_title_payment":"<i>көрсетілмеген</i>",
+            "not_specific_title_payment": "<i>көрсетілмеген</i>",
             "message_new_add_title_payments": "оларды басқалардан ажыратуға көмектесетін деректемелерге жаңа атау жіберіңіз (20 таңбаға дейін).",
             "message_delete_payment": "❌ сіз бұл мәліметтерді жойғыңыз келетініне сенімдісіз бе?",
             "alert_success_delete_payment": "✅ деректемелер сәтті жойылды",
-            "select_payments_method_sell": "төлем әдісі ретінде пайдаланғыңыз келетін төлем мәліметтерін таңдаңыз."
-        }
+            "select_payments_method_sell": "төлем әдісі ретінде пайдаланғыңыз келетін төлем мәліметтерін таңдаңыз.",
+        },
     },
-
     "button": {
         "iso": {
             "back": "← Atrás",
-            "cancel_state":"Cancelar",
-            "wallet":" 👛 Monedero",
+            "cancel_state": "Cancelar",
+            "wallet": " 👛 Monedero",
             "p2p": "💠 P2P",
-            "setting":" ⚙ ️ Ajustes",
-            "support":" 👨 💻 Soporte",
+            "setting": " ⚙ ️ Ajustes",
+            "support": " 👨 💻 Soporte",
             "p2p_buy": "📈 Comprar",
             "p2p_sell": "📉 Vender",
             "p2p_order": "🗳 mis operaciones",
@@ -294,13 +288,12 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "skip": "Saltar→",
             "edit_title_payment": "cambiar Nombre",
             "delete_payment": "Eliminar",
-            "sí":"Sí",
-            "no":"No"
+            "sí": "Sí",
+            "no": "No",
         },
-
         "uah": {
             "back": "← Назад",
-            "cancel_state":"скасувати",
+            "cancel_state": "скасувати",
             "wallet": "Кошелек гаманець",
             "p2p": "💠 P2P",
             "setting": "⚙ ️ Налаштування",
@@ -308,58 +301,57 @@ Envíe los límites de transacción en {} a través de un guión que define la c
             "p2p_buy": "Купить купити",
             "p2p_sell": "Продать продати",
             "p2p_order": "🗳 мої угоди",
-            "p2p_offer":"Создать Створити оголошення",
+            "p2p_offer": "Создать Створити оголошення",
             "p2p_payment": "⚙ ️ Оплата та валюта",
             "p2p_profile": "👤 мій профіль",
-            "deposit":"поповнити",
-            "withdraw":"вивести",
+            "deposit": "поповнити",
+            "withdraw": "вивести",
             "referral_program": "👤 реферали",
             "bot_language": "🇷 🇺 мова бота",
             "currency_bot": "🤑 Валюта бота • {}",
-            "contac_us":"написати на підтримку",
-            "currency_ad_rate":"фіксований",
+            "contac_us": "написати на підтримку",
+            "currency_ad_rate": "фіксований",
             "continue": "далі→",
             "message_max_amount_ad_user": "Макс • {} {}",
             "add_new_payment": "додати реквізити",
             "currency_p2p_market": "Валюта p2p маркету: {}",
             "method_payment": "способи оплати",
             "skip": "пропустити→",
-            "edit_title_payment":"перейменувати",
-            "delete_payment":"видалити",
-            "yes":"так",
-            "no":"ні"
+            "edit_title_payment": "перейменувати",
+            "delete_payment": "видалити",
+            "yes": "так",
+            "no": "ні",
         },
-
         "kzh": {
             "back": "→ артқа",
-            "cancel_state":"болдырмау",
+            "cancel_state": "болдырмау",
             "wallet": "👛 әмиян",
             "p2p": "💠 P2P",
             "setting": "⚙ Параметрлер",
             "support": "👨 💻 қолдау",
-            "p2p_buy":" 📈 сатып алу",
-            "p2p_sell":" 📉 сату",
+            "p2p_buy": " 📈 сатып алу",
+            "p2p_sell": " 📉 сату",
             "p2p_order": "🗳 менің мәмілелерім",
-            "p2p_offer":" 💸 жарнама жасау",
+            "p2p_offer": " 💸 жарнама жасау",
             "p2p_payment": "⚙ ️ төлем және валюта",
             "p2p_profile": "👤 Менің профилім",
             "deposit": "толтыру",
             "withdraw": "шығару",
-            "referral_program":" 👤 жолдамалар",
-            "bot_language":" 🇷 🇺 бот тілі",
+            "referral_program": " 👤 жолдамалар",
+            "bot_language": " 🇷 🇺 бот тілі",
             "currency_bot": "🤑 бот валютасы · {}",
             "contac_us": "қолдау үшін жазу",
-            "currency_ad_rate":"бекітілген",
+            "currency_ad_rate": "бекітілген",
             "continue": "келесі→",
             "message_max_amount_ad_user": "Max • {} {}",
-            "add_new_payment":"мәліметтерді қосу",
+            "add_new_payment": "мәліметтерді қосу",
             "currency_p2p_market": "P2P market валютасы: {}",
-            "method_payment":"төлем әдістері",
+            "method_payment": "төлем әдістері",
             "skip": "өткізіп жіберу→",
             "edit_title_payment": "атын өзгерту",
-            "delete_payment":"жою",
+            "delete_payment": "жою",
             "yes": "иә",
-            "no":"жоқ"
-        }
-    }
+            "no": "жоқ",
+        },
+    },
 }

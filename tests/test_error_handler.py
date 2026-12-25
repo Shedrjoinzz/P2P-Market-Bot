@@ -8,8 +8,12 @@ os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 
 import importlib
+
 import src.settings.config as _config
-importlib.reload(_config)  # config may already be loaded with an empty token by earlier test modules
+
+importlib.reload(
+    _config
+)  # config may already be loaded with an empty token by earlier test modules
 import main
 
 

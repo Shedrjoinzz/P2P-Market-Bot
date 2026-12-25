@@ -137,9 +137,8 @@ _messages = {
             "success_edit_payment": "✅ Реквизиты успешно изменены",
             "delete_offer": "❌ Вы уверены, что хотите удалить это объявление?",
             "success_delete_offer": "✅ Объявление было успешно удалено",
-            "select_payment_sell": "Выберите способ оплаты для продажи криптовалюты за {}."
+            "select_payment_sell": "Выберите способ оплаты для продажи криптовалюты за {}.",
         },
-
         "en": {
             "new_user": "<b>Welcome!</b>\n\nBuy, sell and pay with cryptocurrency whenever you want.\n\n Join our channel and our chat",
             "old_user": "Buy, sell and pay with cryptocurrency whenever you want.\n\n Join our channel and our chat",
@@ -194,7 +193,7 @@ Send a price in {} used to {} {}.
             "error_insufficient_balance": "Insufficient balance to create this advertisement.\n\nYour balance: {} {}",
             "message_count_ad_crypto_sell": "Send a total volume of {} you want to {}.\n\nYour balance: {} {} ({})",
             "message_count_ad_crypto_buy": "Send a total volume of {} you want to {}.",
-            "error_message_total_balance_max" : "Total volume must be less than {} {}",
+            "error_message_total_balance_max": "Total volume must be less than {} {}",
             "error_message_total_balance_min": "Total volume must be more than {:.8f} {}\nMin: {}",
             "error_show_alert_message_balance": "Not enough coins to create a new offer.\n\nMin: {:.8f} {} ({} {})\nYour balance: {} {}",
             "message_limit_ad_orders": """
@@ -276,12 +275,10 @@ Selling {} for {}.
             "success_edit_payment": "✅ Details have been successfully changed",
             "delete_offer": "❌ Are sure you want to delete this offer?",
             "success_delete_offer": "✅ The offer was successfully deleted",
-            "select_payment_sell": "Choose a payment method to sell coins for {}."
-
-        }
-
+            "select_payment_sell": "Choose a payment method to sell coins for {}.",
+        },
     },
-    "button":{
+    "button": {
         "ru": {
             "back": "← Назад",
             "cancel_state": "Отмена",
@@ -320,16 +317,14 @@ Selling {} for {}.
             "buy": "Покупка",
             "turn_offer_off": "🔘 Опубликовать",
             "turn_offer_on": "🟢 Снять с публикации",
-
             "offer_edit_price_rate": "Цена",
             "offer_edit_volume": "Объём",
             "offer_edit_limits": "Лимиты",
             "offer_edit_payment_methods": "Способы оплаты",
             "offer_edit_payment_time": "Срок оплаты",
             "offer_delete": "Удалить объявление",
-            "save_edit": "Сохранить изменения →"
+            "save_edit": "Сохранить изменения →",
         },
-
         "en": {
             "back": "← Back",
             "cancel_state": "Cancel",
@@ -368,15 +363,13 @@ Selling {} for {}.
             "buy": "Buying",
             "turn_offer_off": "🔘 Turn Online",
             "turn_offer_on": "🟢 Turn Online",
-
             "offer_edit_price_rate": "Edit Price",
             "offer_edit_volume": "Edit Volume",
             "offer_edit_limits": "Edit Limits",
             "offer_edit_payment_methods": "Edit Payment Methods",
             "offer_edit_payment_time": "Edit Payment Time",
             "offer_delete": "Deletee Offer",
-            "save_edit": "Save Changes →"
-        }
-
-    }
+            "save_edit": "Save Changes →",
+        },
+    },
 }

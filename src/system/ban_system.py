@@ -8,6 +8,7 @@ exactly, so a ban whose expiry day was missed (bot down / user absent)
 stayed in force forever, and handlers using is_ban_user never expired
 bans at all.
 """
+
 import logging
 from datetime import date
 

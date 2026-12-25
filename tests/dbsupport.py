@@ -1,8 +1,9 @@
 """Shared async DB test setup: real DExecute code on a temporary SQLite DB."""
+
+import sys
 import unittest
 from datetime import date
 from decimal import Decimal
-import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -48,10 +49,15 @@ class AsyncDbTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def _set_balance(self, amount, user=1, crypto="BTC"):
         await self._insert(
-            Models.CryptoBalance, id_user=user, crypto=crypto, balance=Decimal(str(amount))
+            Models.CryptoBalance,
+            id_user=user,
+            crypto=crypto,
+            balance=Decimal(str(amount)),
         )
 
-    async def _insert_ad(self, user=1, type_add="buy", count="1.0", crypto="BTC", rate=60000):
+    async def _insert_ad(
+        self, user=1, type_add="buy", count="1.0", crypto="BTC", rate=60000
+    ):
         await self._insert(
             Models.Advertisement,
             crypto=crypto,
@@ -70,5 +76,7 @@ class AsyncDbTestCase(unittest.IsolatedAsyncioTestCase):
         )
         pool = await dbsession.create_session_pool()
         async with pool.begin() as session:
-            result = await session.execute(select(Models.Advertisement.id).order_by(Models.Advertisement.id.desc()))
+            result = await session.execute(
+                select(Models.Advertisement.id).order_by(Models.Advertisement.id.desc())
+            )
             return result.scalars().first()

@@ -4,9 +4,20 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import NamedTuple
 
-from sqlalchemy import Column, BigInteger, Integer, Text, Date, DateTime, Numeric, Boolean, DOUBLE_PRECISION, UniqueConstraint, func
+from sqlalchemy import (
+    DOUBLE_PRECISION,
+    BigInteger,
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Integer,
+    Numeric,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import declarative_base
-
 
 Base = declarative_base()
 
@@ -34,6 +45,7 @@ class BanInfo(NamedTuple):
 
 class PaymentInfo(NamedTuple):
     """Order produced by select_payment_info."""
+
     payment_title: str | None
     payment_type: str | None
     payment_currency: str | None
@@ -43,6 +55,7 @@ class PaymentInfo(NamedTuple):
 
 class UserPaymentInfo(NamedTuple):
     """Order produced by select_payments_method(_all=True)."""
+
     payment_currency: str | None
     payment_data: str | None
     payment_method: str | None
@@ -80,7 +93,7 @@ class AmountCryptoInfo(NamedTuple):
 
 class Models:
     class Users(Base):
-        __tablename__ = 'users'
+        __tablename__ = "users"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger, unique=True, index=True, nullable=False)
         name = Column(Text)
@@ -93,27 +106,27 @@ class Models:
         currency = Column(Text)
 
     class RefSystem(Base):
-        __tablename__ = 'ref_system'
+        __tablename__ = "ref_system"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         id_ref = Column(BigInteger)
         date = Column(Date)
 
     class BanSystem(Base):
-        __tablename__ = 'ban_system'
+        __tablename__ = "ban_system"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         discription = Column(Text)
         date = Column(Date)
 
     class Deals(Base):
-        __tablename__ = 'deals'
+        __tablename__ = "deals"
         id = Column(Integer, primary_key=True)
         id_one = Column(BigInteger)
         id_two = Column(BigInteger)
 
     class TransactionHistory(Base):
-        __tablename__ = 'transaction_history'
+        __tablename__ = "transaction_history"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         name = Column(Text)
@@ -122,24 +135,28 @@ class Models:
         _type = Column(Integer)
 
     class CryptocurreencyRates(Base):
-        __tablename__ = 'cryptocurrency_rates'
+        __tablename__ = "cryptocurrency_rates"
         crypto = Column(Text, unique=True, nullable=False)
         id = Column(Integer, primary_key=True, autoincrement=True)
         price = Column(DOUBLE_PRECISION)
 
     class Listing(Base):
-        __tablename__ = 'crypto_listing'
+        __tablename__ = "crypto_listing"
         id = Column(Integer, primary_key=True)
         name = Column(Text)
         date = Column(Date)
         status = Column(Boolean)
 
     class CryptoBalance(Base):
-        __tablename__ = 'crypto_balance'
-        __table_args__ = (UniqueConstraint('id_user', 'crypto', name='uq_crypto_balance_user_crypto'),)
+        __tablename__ = "crypto_balance"
+        __table_args__ = (
+            UniqueConstraint("id_user", "crypto", name="uq_crypto_balance_user_crypto"),
+        )
         id = Column(Integer, primary_key=True)
         crypto = Column(Text, nullable=False)
-        balance = Column(Numeric(precision=18, scale=8), nullable=False) # точность 18, масштаб 8
+        balance = Column(
+            Numeric(precision=18, scale=8), nullable=False
+        )  # точность 18, масштаб 8
         id_user = Column(BigInteger, nullable=False)
 
     class LedgerTransaction(Base):
@@ -149,7 +166,8 @@ class Models:
         ``idempotency_key`` is unique when present: replaying the same
         operation (double-tap, Telegram redelivery) must not debit twice.
         """
-        __tablename__ = 'ledger_transactions'
+
+        __tablename__ = "ledger_transactions"
         id = Column(Integer, primary_key=True, autoincrement=True)
         id_user = Column(BigInteger, nullable=False, index=True)
         crypto = Column(Text, nullable=False)
@@ -157,10 +175,12 @@ class Models:
         reason = Column(Text, nullable=False)
         offer_id = Column(Integer, nullable=True, index=True)
         idempotency_key = Column(Text, nullable=True, unique=True)
-        created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
+        )
 
     class Orders(Base):
-        __tablename__ = 'orders'
+        __tablename__ = "orders"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         type_order = Column(Text)
@@ -172,7 +192,7 @@ class Models:
         limit_deals = Column(Text)
 
     class Advertisement(Base):
-        __tablename__ = 'advertisement'
+        __tablename__ = "advertisement"
         id = Column(Integer, primary_key=True)
         crypto = Column(Text)
         currency = Column(Text)
@@ -190,7 +210,7 @@ class Models:
         limit_deals_max = Column(DOUBLE_PRECISION)
 
     class Payments(Base):
-        __tablename__ = 'payments_sell_method'
+        __tablename__ = "payments_sell_method"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         payment_method = Column(Text)
@@ -200,21 +220,21 @@ class Models:
         payment_currency = Column(Text)
 
     class P2PMarketUser(Base):
-        __tablename__ = 'p2p_market'
+        __tablename__ = "p2p_market"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         agreement = Column(Boolean)
         currency_market = Column(Text)
 
     class PaymentsAdmin(Base):
-        __tablename__ = 'payments'
+        __tablename__ = "payments"
         id = Column(Integer, primary_key=True)
         name = Column(Text)
         type = Column(Text)
         currency = Column(Text)
 
     class LimitationsCrypto(Base):
-        __tablename__ = 'limitations'
+        __tablename__ = "limitations"
         id = Column(Integer, primary_key=True)
         name = Column(Text)
         limit_buy = Column(Numeric(precision=18, scale=8))

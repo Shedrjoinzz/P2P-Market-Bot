@@ -1,3 +1,3 @@
 from . import filter
 
-__all__ = ('filter')
+__all__ = "filter"

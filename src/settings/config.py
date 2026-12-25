@@ -3,6 +3,7 @@
 Секреты (токен бота, пароль БД) больше не хранятся в коде.
 Порядок загрузки: реальные переменные окружения имеют приоритет над .env.
 """
+
 from __future__ import annotations
 
 import os
@@ -74,6 +75,7 @@ def require_database_url() -> str:
             "POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST and POSTGRES_DB."
         )
     return DATABASE_URL
+
 
 # Обратная совместимость: dbsession/старый код импортируют именно `url`.
 url = DATABASE_URL

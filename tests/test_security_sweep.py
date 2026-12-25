@@ -7,12 +7,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tests.dbsupport import AsyncDbTestCase
-
 from src.database.dbase import DExecute
 from src.database.model import Models
 from src.processing import data_processing as datapro
 from src.system import check_crypto
+from tests.dbsupport import AsyncDbTestCase
 from utils.logger.factory import LoggerFactory, LoggerFavtory, loggers
 
 
@@ -44,7 +43,9 @@ class OwnerScopeTests(AsyncDbTestCase):
         ad_id = await self._insert_ad(user=1)
         self.assertFalse(await DExecute.update_crypto_limit(2, ad_id, 100, 200))
         self.assertFalse(await DExecute.update_crypto_limit(1, ad_id, 200, 100))
-        self.assertFalse(await DExecute.update_crypto_limit(1, ad_id, float("nan"), 100))
+        self.assertFalse(
+            await DExecute.update_crypto_limit(1, ad_id, float("nan"), 100)
+        )
         self.assertFalse(await DExecute.update_crypto_limit(1, ad_id, 0, 100))
         self.assertTrue(await DExecute.update_crypto_limit(1, ad_id, 150, 900))
         offer = await DExecute.select_offer(ad_id, id_user=1)
@@ -66,13 +67,23 @@ class OwnerScopeTests(AsyncDbTestCase):
         for pid in (5, 7):
             await self._insert(
                 Models.Payments,
-                id=pid, id_user=1, payment_method="1", payment_type="card",
-                payment_data="1234567890", payment_title="t", payment_currency="RUB",
+                id=pid,
+                id_user=1,
+                payment_method="1",
+                payment_type="card",
+                payment_data="1234567890",
+                payment_title="t",
+                payment_currency="RUB",
             )
         await self._insert(
             Models.Payments,
-            id=9, id_user=2, payment_method="1", payment_type="card",
-            payment_data="1234567890", payment_title="t", payment_currency="RUB",
+            id=9,
+            id_user=2,
+            payment_method="1",
+            payment_type="card",
+            payment_data="1234567890",
+            payment_title="t",
+            payment_currency="RUB",
         )
         self.assertFalse(await DExecute.update_crypto_payment(1, ad_id, ""))
         self.assertFalse(await DExecute.update_crypto_payment(1, ad_id, "   "))
@@ -95,9 +106,13 @@ class DeadCodeTests(unittest.TestCase):
         self.assertFalse(hasattr(datapro, "processing_select_symbols"))
 
     def test_sell_handler_no_longer_skips_all_updates(self):
-        source = Path(__file__).resolve().parents[1].joinpath(
-            "src/handlers/user/sell.py"
-        ).read_text()
+        source = (
+            Path(__file__)
+            .resolve()
+            .parents[1]
+            .joinpath("src/handlers/user/sell.py")
+            .read_text()
+        )
         self.assertNotIn("skip_updates", source)
 
     def test_logger_factory_alias_and_names(self):

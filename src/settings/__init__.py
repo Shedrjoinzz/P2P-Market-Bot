@@ -1,4 +1,3 @@
-from . import config
-from . import set_commands
+from . import config, set_commands
 
-__all__ = ('config', 'set_commands')
+__all__ = ("config", "set_commands")

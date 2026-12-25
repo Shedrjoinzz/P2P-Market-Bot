@@ -1,5 +1,6 @@
 """Ledger, idempotent ad creation, JSON payment ids, NamedTuple rows,
 and the PaymentsAdmin->user-payment matching for buyer listings."""
+
 import sys
 import unittest
 from datetime import date
@@ -52,8 +53,13 @@ class LedgerTests(AsyncDbTestCase):
         await super().asyncSetUp()
         await self._insert(
             Models.Payments,
-            id=1, id_user=1, payment_method="Sberbank", payment_type="card",
-            payment_data="1234567890", payment_title="t", payment_currency="RUB",
+            id=1,
+            id_user=1,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="1234567890",
+            payment_title="t",
+            payment_currency="RUB",
         )
 
     async def _ledger(self):
@@ -78,9 +84,17 @@ class LedgerTests(AsyncDbTestCase):
 
     async def _create_ad(self, **kw):
         defaults = dict(
-            crypto="BTC", currency="RUB", crypto_rates=60000, count="1.0",
-            payment_method=[1], amount_time=15, date=date(2024, 1, 1),
-            advertisement=False, status=False, id_user=1, type_add="sell",
+            crypto="BTC",
+            currency="RUB",
+            crypto_rates=60000,
+            count="1.0",
+            payment_method=[1],
+            amount_time=15,
+            date=date(2024, 1, 1),
+            advertisement=False,
+            status=False,
+            id_user=1,
+            type_add="sell",
             limit_deals=[100, 1000],
         )
         defaults.update(kw)
@@ -157,10 +171,16 @@ class LedgerTests(AsyncDbTestCase):
 
     async def test_manual_balance_ledger(self):
         await self._set_balance("1.0")
-        self.assertTrue(await DExecute.update_crypto_balance(1, "BTC", "0.25", method=True))
+        self.assertTrue(
+            await DExecute.update_crypto_balance(1, "BTC", "0.25", method=True)
+        )
         # Failed debit writes no ledger row.
-        self.assertFalse(await DExecute.update_crypto_balance(1, "BTC", "99", method=True))
-        self.assertTrue(await DExecute.update_crypto_balance(1, "ETH", "3", method=False))
+        self.assertFalse(
+            await DExecute.update_crypto_balance(1, "BTC", "99", method=True)
+        )
+        self.assertTrue(
+            await DExecute.update_crypto_balance(1, "ETH", "3", method=False)
+        )
 
         rows = await self._ledger()
         self.assertEqual(
@@ -174,8 +194,13 @@ class LedgerTests(AsyncDbTestCase):
     async def test_create_rejects_foreign_payment_id(self):
         await self._insert(
             Models.Payments,
-            id=2, id_user=2, payment_method="Sberbank", payment_type="card",
-            payment_data="1234567890", payment_title="t", payment_currency="RUB",
+            id=2,
+            id_user=2,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="1234567890",
+            payment_title="t",
+            payment_currency="RUB",
         )
         await self._set_balance("2.0")
         self.assertFalse(await self._create_ad(payment_method=[2]))
@@ -190,9 +215,15 @@ class NamedTupleRowTests(AsyncDbTestCase):
     async def test_select_user_all_info_named_access(self):
         await self._insert(
             Models.Users,
-            id_user=42, name="Ivan", lastname="Petrov", username="ivan",
-            positive_reviews=3, negative_reviews=1, date=date(2024, 1, 1),
-            lang_code="ru", currency="RUB",
+            id_user=42,
+            name="Ivan",
+            lastname="Petrov",
+            username="ivan",
+            positive_reviews=3,
+            negative_reviews=1,
+            date=date(2024, 1, 1),
+            lang_code="ru",
+            currency="RUB",
         )
         user = await DExecute.select_user_all_info(42)
         self.assertIsInstance(user, UserInfo)
@@ -222,8 +253,13 @@ class NamedTupleRowTests(AsyncDbTestCase):
 
         await self._insert(
             Models.Payments,
-            id=1, id_user=42, payment_method="Sberbank", payment_type="card",
-            payment_data="1234567890", payment_title="t", payment_currency="RUB",
+            id=1,
+            id_user=42,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="1234567890",
+            payment_title="t",
+            payment_currency="RUB",
         )
         info = await DExecute.select_payment_info(42, 1)
         self.assertIsInstance(info, PaymentInfo)
@@ -251,10 +287,19 @@ class AdvertisementUserMethodTests(AsyncDbTestCase):
     async def _active_ad(self, payment_method, *, type_add="buy", advertisement=True):
         await self._insert(
             Models.Advertisement,
-            crypto="BTC", currency="RUB", crypto_rates=60000,
-            count=Decimal("1.0"), payment_method=payment_method, amount_time=15,
-            date=date(2024, 1, 1), advertisement=advertisement, status=False,
-            id_user=1, type_add=type_add, limit_deals_min=100.0, limit_deals_max=1000.0,
+            crypto="BTC",
+            currency="RUB",
+            crypto_rates=60000,
+            count=Decimal("1.0"),
+            payment_method=payment_method,
+            amount_time=15,
+            date=date(2024, 1, 1),
+            advertisement=advertisement,
+            status=False,
+            id_user=1,
+            type_add=type_add,
+            limit_deals_min=100.0,
+            limit_deals_max=1000.0,
         )
         pool = await dbsession.create_session_pool()
         async with pool.begin() as session:
@@ -265,19 +310,30 @@ class AdvertisementUserMethodTests(AsyncDbTestCase):
 
     async def test_matches_via_payments_admin_bridge(self):
         await self._insert(
-            Models.PaymentsAdmin, id=10, name="Sberbank_RUB", type="card_RUB", currency="RUB"
+            Models.PaymentsAdmin,
+            id=10,
+            name="Sberbank_RUB",
+            type="card_RUB",
+            currency="RUB",
         )
         await self._insert(
             Models.Payments,
-            id=1, id_user=1, payment_method="Sberbank", payment_type="card",
-            payment_data="1234567890", payment_title="t", payment_currency="RUB",
+            id=1,
+            id_user=1,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="1234567890",
+            payment_title="t",
+            payment_currency="RUB",
         )
         json_ad = await self._active_ad("[1]")
         csv_ad = await self._active_ad("1")  # legacy CSV storage
         inactive = await self._active_ad("[1]", advertisement=False)
         other_type = await self._active_ad("[1]", type_add="sell")
 
-        matched = await DExecute.select_advertisement_user_method("BTC", "RUB", "10", "buy")
+        matched = await DExecute.select_advertisement_user_method(
+            "BTC", "RUB", "10", "buy"
+        )
         self.assertIsNotNone(matched)
         matched_ids = {ad.id for ad in matched}
         self.assertEqual(matched_ids, {json_ad, csv_ad})

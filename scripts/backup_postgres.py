@@ -11,6 +11,7 @@ backups beyond ``--keep``.
 Schedule with cron, e.g. daily at 03:00 (adjust paths):
     0 3 * * * cd /path/to/P2P-Market-Bot && .venv/bin/python -m scripts.backup_postgres >> backups/backup.log 2>&1
 """
+
 import argparse
 import gzip
 import logging
@@ -47,15 +48,19 @@ def main(argv=None) -> int:
 
     backup_dir = Path(args.dir)
     backup_dir.mkdir(parents=True, exist_ok=True)
-    target = backup_dir / (
-        "db-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".sql.gz"
-    )
+    target = backup_dir / ("db-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".sql.gz")
 
     logger.info("pg_dump -> %s", target)
     try:
         with gzip.open(target, "wb", compresslevel=6) as gz:
             proc = subprocess.run(
-                [pg_dump, "--dbname", libpq_uri(require_database_url()), "--format", "plain"],
+                [
+                    pg_dump,
+                    "--dbname",
+                    libpq_uri(require_database_url()),
+                    "--format",
+                    "plain",
+                ],
                 stdout=gz,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -72,7 +77,7 @@ def main(argv=None) -> int:
     backups = sorted(
         backup_dir.glob("db-*.sql.gz"), key=lambda p: p.stat().st_mtime, reverse=True
     )
-    for old in backups[args.keep:]:
+    for old in backups[args.keep :]:
         logger.info("rotating out %s", old)
         old.unlink(missing_ok=True)
 

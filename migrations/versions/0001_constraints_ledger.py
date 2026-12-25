@@ -19,6 +19,7 @@ schema via ``Base.metadata.create_all``.
 Revision ID: 0001
 Revises:
 """
+
 import json
 import logging
 
@@ -150,9 +151,7 @@ def upgrade():
             )
 
     with op.batch_alter_table("users") as batch_op:
-        batch_op.alter_column(
-            "id_user", existing_type=sa.BigInteger(), nullable=False
-        )
+        batch_op.alter_column("id_user", existing_type=sa.BigInteger(), nullable=False)
     with op.batch_alter_table("cryptocurrency_rates") as batch_op:
         batch_op.alter_column("crypto", existing_type=sa.Text(), nullable=False)
     with op.batch_alter_table("crypto_balance") as batch_op:
@@ -160,9 +159,7 @@ def upgrade():
         batch_op.alter_column(
             "balance", existing_type=sa.Numeric(18, 8), nullable=False
         )
-        batch_op.alter_column(
-            "id_user", existing_type=sa.BigInteger(), nullable=False
-        )
+        batch_op.alter_column("id_user", existing_type=sa.BigInteger(), nullable=False)
 
 
 def downgrade():
@@ -186,9 +183,7 @@ def downgrade():
 
     with op.batch_alter_table("crypto_balance") as batch_op:
         batch_op.alter_column("crypto", existing_type=sa.Text(), nullable=True)
-        batch_op.alter_column(
-            "balance", existing_type=sa.Numeric(18, 8), nullable=True
-        )
+        batch_op.alter_column("balance", existing_type=sa.Numeric(18, 8), nullable=True)
         batch_op.alter_column("id_user", existing_type=sa.BigInteger(), nullable=True)
     with op.batch_alter_table("cryptocurrency_rates") as batch_op:
         batch_op.alter_column("crypto", existing_type=sa.Text(), nullable=True)
@@ -213,7 +208,9 @@ def downgrade():
             logger.warning(
                 "downgrade: could not drop unique constraint %s on %s; "
                 "remove it manually if needed",
-                found, table, exc_info=True,
+                found,
+                table,
+                exc_info=True,
             )
 
     inspector = sa.inspect(bind)

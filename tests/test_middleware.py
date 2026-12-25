@@ -9,16 +9,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 
+import importlib
+
 from aiogram.dispatcher.handler import CancelHandler
 from aiogram.dispatcher.storage import DELTA, EXCEEDED_COUNT, RATE_LIMIT
 from aiogram.utils.exceptions import Throttled
 
-import importlib
 import src.settings.config as _config
-importlib.reload(_config)  # config may already be loaded with an empty token by earlier test modules
+
+importlib.reload(
+    _config
+)  # config may already be loaded with an empty token by earlier test modules
+from src.database.model import BanInfo, UserInfo
 from src.system.middlwares_bot import anti_spam
 from src.system.middlwares_bot.anti_spam import ThrottlingMiddleware
-from src.database.model import BanInfo, UserInfo
 
 USER_EN = UserInfo(1, "A", None, "@a", 0, 0, None, "usd", "en")
 
@@ -67,16 +71,23 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.dispatcher = FakeDispatcher()
         patches = [
             mock.patch.object(anti_spam, "dp", FakeDp(self.dispatcher)),
-            mock.patch.object(anti_spam, "is_ban_user", new=mock.AsyncMock(return_value=False)),
             mock.patch.object(
-                anti_spam.datapro, "processing_select_all_info_user",
+                anti_spam, "is_ban_user", new=mock.AsyncMock(return_value=False)
+            ),
+            mock.patch.object(
+                anti_spam.datapro,
+                "processing_select_all_info_user",
                 mock.AsyncMock(return_value=USER_EN),
             ),
             mock.patch.object(
-                anti_spam.datapro, "processing_select_info_ban_user",
+                anti_spam.datapro,
+                "processing_select_info_ban_user",
                 mock.AsyncMock(return_value=BanInfo(42, "spam", None)),
             ),
-            mock.patch("src.system.middlwares_bot.anti_spam.asyncio.sleep", new=mock.AsyncMock()),
+            mock.patch(
+                "src.system.middlwares_bot.anti_spam.asyncio.sleep",
+                new=mock.AsyncMock(),
+            ),
         ]
         for patcher in patches:
             patcher.start()

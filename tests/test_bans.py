@@ -5,11 +5,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tests.dbsupport import AsyncDbTestCase
-
 from src.database.dbase import DExecute
 from src.database.model import Models
 from src.system.ban_system import is_ban_expired, is_ban_user
+from tests.dbsupport import AsyncDbTestCase
 
 
 class BanExpiryPureTests(unittest.TestCase):

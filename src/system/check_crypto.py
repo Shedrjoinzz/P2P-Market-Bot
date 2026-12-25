@@ -15,5 +15,7 @@ async def check_current(crypto_name):
                 data = await response.json()
                 return data["price"]
     except Exception:
-        logger.warning("Binance price check failed for %sRUB", crypto_name, exc_info=True)
+        logger.warning(
+            "Binance price check failed for %sRUB", crypto_name, exc_info=True
+        )
         return False

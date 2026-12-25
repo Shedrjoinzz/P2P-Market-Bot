@@ -23,8 +23,23 @@ class ParseFinitePositiveFloatTests(unittest.TestCase):
         self.assertEqual(parse_finite_positive_float(Decimal("1.5")), 1.5)
 
     def test_rejects_nan_inf_and_non_positive(self):
-        for bad in ("nan", "NaN", "inf", "-inf", "Infinity", "1e999",
-                    "0", "-1", "-0.5", "abc", "", None, True, [], object()):
+        for bad in (
+            "nan",
+            "NaN",
+            "inf",
+            "-inf",
+            "Infinity",
+            "1e999",
+            "0",
+            "-1",
+            "-0.5",
+            "abc",
+            "",
+            None,
+            True,
+            [],
+            object(),
+        ):
             self.assertIsNone(parse_finite_positive_float(bad), msg=repr(bad))
 
 
@@ -35,8 +50,19 @@ class ParseLimitRangeTests(unittest.TestCase):
         self.assertEqual(parse_limit_range("5-5"), (5.0, 5.0))
 
     def test_invalid_ranges(self):
-        for bad in ("200-100", "nan-5", "5-inf", "0-5", "-5-5", "5", "1-2-3",
-                    "abc-def", "", None, 42):
+        for bad in (
+            "200-100",
+            "nan-5",
+            "5-inf",
+            "0-5",
+            "-5-5",
+            "5",
+            "1-2-3",
+            "abc-def",
+            "",
+            None,
+            42,
+        ):
             self.assertIsNone(parse_limit_range(bad), msg=repr(bad))
 
 

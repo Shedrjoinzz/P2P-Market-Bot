@@ -1,7 +1,7 @@
+import sys
 import unittest
 from datetime import date
 from decimal import Decimal
-import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -24,7 +24,9 @@ def dec(value):
     return Decimal(str(value))
 
 
-@unittest.skipUnless(aiosqlite is not None, "aiosqlite required: pip install -r requirements-dev.txt")
+@unittest.skipUnless(
+    aiosqlite is not None, "aiosqlite required: pip install -r requirements-dev.txt"
+)
 class EscrowTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = create_async_engine(
@@ -43,10 +45,17 @@ class EscrowTests(unittest.IsolatedAsyncioTestCase):
     async def _insert_payment(self, payment_id=1, user=1):
         pool = await dbsession.create_session_pool()
         async with pool.begin() as session:
-            await session.execute(insert(Models.Payments).values(
-                id=payment_id, id_user=user, payment_method="1",
-                payment_type="card", payment_data="1234567890",
-                payment_title="t", payment_currency="RUB"))
+            await session.execute(
+                insert(Models.Payments).values(
+                    id=payment_id,
+                    id_user=user,
+                    payment_method="1",
+                    payment_type="card",
+                    payment_data="1234567890",
+                    payment_title="t",
+                    payment_currency="RUB",
+                )
+            )
 
     async def asyncTearDown(self):
         await self.engine.dispose()
@@ -69,7 +78,9 @@ class EscrowTests(unittest.IsolatedAsyncioTestCase):
     async def _ad_count(self):
         pool = await dbsession.create_session_pool()
         async with pool.begin() as session:
-            result = await session.execute(select(func.count()).select_from(Models.Advertisement))
+            result = await session.execute(
+                select(func.count()).select_from(Models.Advertisement)
+            )
             return result.scalar_one()
 
     async def _create_ad(self, *, type_add="sell", count="1.0", user=1, crypto="BTC"):
@@ -167,17 +178,27 @@ class EscrowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_update_balance_guards(self):
         await self._set_balance("1.0")
-        self.assertFalse(await DExecute.update_crypto_balance(1, "BTC", "2.0", method=True))
+        self.assertFalse(
+            await DExecute.update_crypto_balance(1, "BTC", "2.0", method=True)
+        )
         self.assertEqual(await self._balance(), Decimal("1.0"))
 
-        self.assertTrue(await DExecute.update_crypto_balance(1, "BTC", "0.25", method=True))
+        self.assertTrue(
+            await DExecute.update_crypto_balance(1, "BTC", "0.25", method=True)
+        )
         self.assertEqual(await self._balance(), Decimal("0.75"))
 
-        self.assertFalse(await DExecute.update_crypto_balance(1, "BTC", float("nan"), method=False))
-        self.assertFalse(await DExecute.update_crypto_balance(1, "BTC", "-1", method=False))
+        self.assertFalse(
+            await DExecute.update_crypto_balance(1, "BTC", float("nan"), method=False)
+        )
+        self.assertFalse(
+            await DExecute.update_crypto_balance(1, "BTC", "-1", method=False)
+        )
 
         # Credit creates a missing balance row.
-        self.assertTrue(await DExecute.update_crypto_balance(1, "ETH", "3", method=False))
+        self.assertTrue(
+            await DExecute.update_crypto_balance(1, "ETH", "3", method=False)
+        )
         self.assertEqual(await self._balance(crypto="ETH"), Decimal("3"))
 
     async def test_create_rejects_invalid_amounts(self):

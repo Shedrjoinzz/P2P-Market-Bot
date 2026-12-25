@@ -4,13 +4,18 @@ Previously only ``on_process_callback_query`` was implemented, so every
 text/FSM message handler bypassed both throttling and ban checks, and a
 ban was only lifted when checked on its exact expiry day.
 """
+
 import asyncio
 import logging
 
 from aiogram import types
 from aiogram.dispatcher.handler import CancelHandler, current_handler
 from aiogram.dispatcher.middlewares import BaseMiddleware
-from aiogram.utils.exceptions import MessageNotModified, MessageToEditNotFound, Throttled
+from aiogram.utils.exceptions import (
+    MessageNotModified,
+    MessageToEditNotFound,
+    Throttled,
+)
 
 from loader import dp
 from src.processing import data_processing as datapro
@@ -22,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 class ThrottlingMiddleware(BaseMiddleware):
 
-    def __init__(self, limit=2, key_prefix='antiflood'):
+    def __init__(self, limit=2, key_prefix="antiflood"):
         self.rate_limit = limit
         self.prefix = key_prefix
         super().__init__()
@@ -35,22 +40,28 @@ class ThrottlingMiddleware(BaseMiddleware):
         except LookupError:
             handler = None
         if handler:
-            limit = getattr(handler, 'throttling_rate_limit', self.rate_limit)
-            key = getattr(handler, 'throttling_key', f"{self.prefix}_{handler.__name__}")
+            limit = getattr(handler, "throttling_rate_limit", self.rate_limit)
+            key = getattr(
+                handler, "throttling_key", f"{self.prefix}_{handler.__name__}"
+            )
         else:
             limit = self.rate_limit
             key = f"{self.prefix}_message"
         return limit, key
 
     def _text(self, lang_code, key):
-        messages = _messages.get('message', {})
-        return messages.get(lang_code, {}).get(key) or messages.get('en', {}).get(key) or key
+        messages = _messages.get("message", {})
+        return (
+            messages.get(lang_code, {}).get(key)
+            or messages.get("en", {}).get(key)
+            or key
+        )
 
     async def _resolve_lang(self, user_id, fallback=None):
         user = await datapro.processing_select_all_info_user(user_id)
         if user:
             return user.lang_code
-        return fallback if fallback in _messages.get('message', {}) else 'en'
+        return fallback if fallback in _messages.get("message", {}) else "en"
 
     async def _active_ban_text(self, user_id, lang_code):
         """Ban message if the user is currently banned, else None.
@@ -61,9 +72,9 @@ class ThrottlingMiddleware(BaseMiddleware):
         if not await is_ban_user(user_id):
             return None
         info_ban = await datapro.processing_select_info_ban_user(user_id)
-        text = self._text(lang_code, 'ban')
+        text = self._text(lang_code, "ban")
         if info_ban and len(info_ban) >= 2 and info_ban.discription:
-            text += f'\n\n<b>Description ban:</b>\n<i>-{info_ban.discription}</i>'
+            text += f"\n\n<b>Description ban:</b>\n<i>-{info_ban.discription}</i>"
         return text
 
     async def _throttle(self, lang_code, notify):
@@ -75,7 +86,7 @@ class ThrottlingMiddleware(BaseMiddleware):
             return True
         except Throttled as throttled:
             if throttled.exceeded_count <= 5:
-                await notify(self._text(lang_code, 'time_take_user'))
+                await notify(self._text(lang_code, "time_take_user"))
             delta = max(throttled.rate - throttled.delta, 0)
             await asyncio.sleep(delta)
             return False
@@ -83,7 +94,9 @@ class ThrottlingMiddleware(BaseMiddleware):
     # -- hooks -----------------------------------------------------------
 
     async def on_process_callback_query(self, call: types.CallbackQuery, data: dict):
-        lang = await self._resolve_lang(call.from_user.id, getattr(call.from_user, 'language_code', None))
+        lang = await self._resolve_lang(
+            call.from_user.id, getattr(call.from_user, "language_code", None)
+        )
 
         ban_text = await self._active_ban_text(call.from_user.id, lang)
         if ban_text is not None:
@@ -100,7 +113,9 @@ class ThrottlingMiddleware(BaseMiddleware):
             raise CancelHandler()
 
     async def on_process_message(self, message: types.Message, data: dict):
-        lang = await self._resolve_lang(message.from_user.id, getattr(message.from_user, 'language_code', None))
+        lang = await self._resolve_lang(
+            message.from_user.id, getattr(message.from_user, "language_code", None)
+        )
 
         ban_text = await self._active_ban_text(message.from_user.id, lang)
         if ban_text is not None:
@@ -113,7 +128,9 @@ class ThrottlingMiddleware(BaseMiddleware):
         if not await self._throttle(lang, notify):
             raise CancelHandler()
 
-    async def message_throttled(self, call: types.CallbackQuery, throttled: Throttled, lang_code: str):
+    async def message_throttled(
+        self, call: types.CallbackQuery, throttled: Throttled, lang_code: str
+    ):
         """Backwards-compatible helper (kept for external callers)."""
         _, key = self._limit_and_key()
         dispatcher = dp.get_current()
@@ -121,7 +138,7 @@ class ThrottlingMiddleware(BaseMiddleware):
         delta = throttled.rate - throttled.delta
 
         if throttled.exceeded_count <= 5:
-            await call.answer(self._text(lang_code, 'time_take_user'), show_alert=True)
+            await call.answer(self._text(lang_code, "time_take_user"), show_alert=True)
 
         await asyncio.sleep(delta)
 

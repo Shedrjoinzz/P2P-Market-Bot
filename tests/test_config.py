@@ -45,12 +45,16 @@ class ConfigTests(unittest.TestCase):
             importlib.reload(config)
 
     def test_env_vars_win_and_url_alias(self):
-        values = self._reload_with({
-            "BOT_TOKEN": "123:test-token",
-            "DATABASE_URL": "postgresql+asyncpg://u:p@db:5432/prod",
-        })
+        values = self._reload_with(
+            {
+                "BOT_TOKEN": "123:test-token",
+                "DATABASE_URL": "postgresql+asyncpg://u:p@db:5432/prod",
+            }
+        )
         self.assertEqual(values["BOT_TOKEN"], "123:test-token")
-        self.assertEqual(values["DATABASE_URL"], "postgresql+asyncpg://u:p@db:5432/prod")
+        self.assertEqual(
+            values["DATABASE_URL"], "postgresql+asyncpg://u:p@db:5432/prod"
+        )
         self.assertEqual(values["url"], values["DATABASE_URL"])
         self.assertEqual(values["required"], "123:test-token")
 
@@ -76,10 +80,18 @@ class ConfigTests(unittest.TestCase):
         values = self._reload_with(
             {},
             removes=(
-                "DATABASE_URL", "DB_URL",
-                "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST",
-                "POSTGRES_DB", "POSTGRES_PORT",
-                "DB_USER", "DB_PASSWORD", "DB_HOST", "DB_NAME", "DB_PORT",
+                "DATABASE_URL",
+                "DB_URL",
+                "POSTGRES_USER",
+                "POSTGRES_PASSWORD",
+                "POSTGRES_HOST",
+                "POSTGRES_DB",
+                "POSTGRES_PORT",
+                "DB_USER",
+                "DB_PASSWORD",
+                "DB_HOST",
+                "DB_NAME",
+                "DB_PORT",
             ),
         )
         self.assertIsNone(values["DATABASE_URL"])

@@ -1,15 +1,15 @@
+import asyncio
+import logging
+
 from aiogram import executor, types
 from aiogram.utils.exceptions import NetworkError, ValidationError
 
-import logging
-import asyncio
-
-from loader import dp, bot
-from src.settings.set_commands import set_default_commands
+from loader import bot, dp
+from src.database.dbsession import dispose_engine
 from src.handlers import *
+from src.settings.set_commands import set_default_commands
 from src.system.middlwares_bot.anti_spam import ThrottlingMiddleware
 from src.system.middlwares_bot.update_currency import while_method_update
-from src.database.dbsession import dispose_engine
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -52,7 +52,9 @@ async def global_error_handler(update, exception):
         if isinstance(update, types.Message):
             await update.answer("An error occurred. Please try again later.")
         elif isinstance(update, types.CallbackQuery):
-            await update.answer("An error occurred. Please try again later.", show_alert=True)
+            await update.answer(
+                "An error occurred. Please try again later.", show_alert=True
+            )
     except Exception:
         logger.debug("Failed to notify user about unhandled error", exc_info=True)
     return True
@@ -60,12 +62,17 @@ async def global_error_handler(update, exception):
 
 def start_bot():
     dp.middleware.setup(ThrottlingMiddleware())
-    executor.start_polling(dp, on_startup=on_startup, on_shutdown=on_shutdown, skip_updates=True)
-    
+    executor.start_polling(
+        dp, on_startup=on_startup, on_shutdown=on_shutdown, skip_updates=True
+    )
+
+
 if __name__ == "__main__":
     try:
         start_bot()
     except NetworkError:
-        logger.error('ОЩИБКА: Не удается подключиться к хосту, проверьте подключение к интернету')
+        logger.error(
+            "ОЩИБКА: Не удается подключиться к хосту, проверьте подключение к интернету"
+        )
     except ValidationError:
-        logger.error('Токен недействителен!\nУкажите ТОКЕН!')
+        logger.error("Токен недействителен!\nУкажите ТОКЕН!")

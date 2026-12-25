@@ -5,6 +5,7 @@ NULL keys, CSV payment_method), runs ``alembic upgrade head`` in a
 subprocess and verifies dedupe + constraints + JSON conversion + ledger.
 Also covers the fresh-database path and a downgrade/upgrade round-trip.
 """
+
 import importlib.util
 import json
 import os
@@ -59,7 +60,12 @@ def _seed_legacy(conn):
     # balances: duplicate (1, BTC) rows, one NULL balance.
     conn.executemany(
         "INSERT INTO crypto_balance (id, crypto, balance, id_user) VALUES (?, ?, ?, ?)",
-        [(1, "BTC", 1.5, 1), (2, "BTC", 2.5, 1), (3, "BTC", None, 1), (4, "ETH", 3.0, 1)],
+        [
+            (1, "BTC", 1.5, 1),
+            (2, "BTC", 2.5, 1),
+            (3, "BTC", None, 1),
+            (4, "ETH", 3.0, 1),
+        ],
     )
     # advertisements: CSV, already-JSON and NULL payment methods.
     conn.executemany(
@@ -80,9 +86,7 @@ def _unique_columns(conn, table):
         # row: seq, name, unique, origin, partial
         if not row[2]:
             continue
-        cols = tuple(
-            r[2] for r in conn.execute(f"PRAGMA index_info({row[1]})")
-        )
+        cols = tuple(r[2] for r in conn.execute(f"PRAGMA index_info({row[1]})"))
         result.add(cols)
     return result
 
@@ -130,7 +134,9 @@ class MigrationTests(unittest.TestCase):
             ).fetchall()
             self.assertEqual(users, [(1, "first")])
             self.assertEqual(
-                conn.execute("SELECT COUNT(*) FROM users WHERE id_user IS NULL").fetchone()[0],
+                conn.execute(
+                    "SELECT COUNT(*) FROM users WHERE id_user IS NULL"
+                ).fetchone()[0],
                 0,
             )
             self.assertEqual(
