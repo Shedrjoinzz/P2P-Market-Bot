@@ -4,6 +4,7 @@ from datetime import datetime
 from aiogram import types
 
 from loader import bot, dp
+from src.database.model import normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
 from src.system.message_system import _messages
@@ -22,12 +23,11 @@ async def start_handler(message: types.Message):
     user = await datapro.processing_select_all_info_user(message.chat.id)
 
     if user == None:
-        code_lang = message.from_user.language_code
+        code_lang = normalize_lang_code(message.from_user.language_code)
         ref_id = list_start_message[0]
         currency = "rub"
 
-        if code_lang != "ru" and code_lang != "en":
-            code_lang = "en"
+        if code_lang not in ("ru", "en", "uk", "kk"):
             currency = "usd"
 
         await datapro.processing_insert_new_user(

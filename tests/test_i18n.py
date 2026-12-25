@@ -29,7 +29,11 @@ _FORMATTER = Formatter()
 
 
 def _placeholders(text):
-    return {field for _, field, _, _ in _FORMATTER.parse(text) if field is not None}
+    # Sorted list (multiset), not a set: positional {} count matters —
+    # a translation dropping one {} shifts every following value.
+    return sorted(
+        field for _, field, _, _ in _FORMATTER.parse(text) if field is not None
+    )
 
 
 class CatalogParityTests(unittest.TestCase):
@@ -90,9 +94,19 @@ class NormalizeLangCodeTests(unittest.TestCase):
     def test_supported_pass_through(self):
         self.assertEqual(normalize_lang_code("ru"), "ru")
         self.assertEqual(normalize_lang_code("en"), "en")
+        self.assertEqual(normalize_lang_code("uk"), "uk")
+        self.assertEqual(normalize_lang_code("kk"), "kk")
+        self.assertEqual(normalize_lang_code("es"), "es")
+
+    def test_case_and_region_variants_normalize(self):
+        self.assertEqual(normalize_lang_code("RU"), "ru")
+        self.assertEqual(normalize_lang_code("ru-RU"), "ru")
+        self.assertEqual(normalize_lang_code("uk-UA"), "uk")
+        self.assertEqual(normalize_lang_code("es_ES"), "es")
+        self.assertEqual(normalize_lang_code(" kk-KZ "), "kk")
 
     def test_unsupported_fall_back_to_en(self):
-        for bad in (None, "", "uk", "de", "RU", "ru-RU", 42, ["ru"]):
+        for bad in (None, "", "de", "xx-YY", 42, ["ru"]):
             self.assertEqual(normalize_lang_code(bad), "en", repr(bad))
 
 
@@ -112,7 +126,7 @@ class LangDbTests(AsyncDbTestCase):
         )
 
     async def test_legacy_lang_normalized_on_read(self):
-        await self._insert_user(lang="uk")  # legacy unsupported value in DB
+        await self._insert_user(lang="xx")  # legacy unsupported value in DB
         user = await DExecute.select_user_all_info(1)
         self.assertEqual(user.lang_code, "en")
 
@@ -135,7 +149,7 @@ class SetCommandsTests(unittest.IsolatedAsyncioTestCase):
         await set_default_commands(dp, _messages.get("commands", {}))
         calls = dp.bot.set_my_commands.await_args_list
         languages = {call.kwargs.get("language_code") for call in calls}
-        self.assertEqual(languages, {"ru", "en", None})
+        self.assertEqual(languages, {"ru", "en", "uk", "kk", "es", None})
         descriptions = {
             call.kwargs.get("language_code"): call.args[0][0].description
             for call in calls

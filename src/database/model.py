@@ -86,7 +86,7 @@ def parse_payment_ids(raw) -> list[int]:
     return result
 
 
-SUPPORTED_LANG_CODES = frozenset({"ru", "en"})
+SUPPORTED_LANG_CODES = frozenset({"ru", "en", "uk", "kk", "es"})
 DEFAULT_LANG_CODE = "en"
 
 
@@ -98,8 +98,10 @@ def normalize_lang_code(lang_code) -> str:
     _messages[...] indexing in handlers, which would KeyError on
     every screen.
     """
-    if isinstance(lang_code, str) and lang_code in SUPPORTED_LANG_CODES:
-        return lang_code
+    if isinstance(lang_code, str):
+        candidate = lang_code.strip().lower().replace("_", "-").split("-", 1)[0]
+        if candidate in SUPPORTED_LANG_CODES:
+            return candidate
     return DEFAULT_LANG_CODE
 
 

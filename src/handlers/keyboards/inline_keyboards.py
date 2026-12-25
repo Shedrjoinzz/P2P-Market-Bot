@@ -190,10 +190,17 @@ async def select_language_bot(lang_code):
     inline_markup = InlineKeyboardMarkup()
     in1 = InlineKeyboardButton(text="🇺🇸 English", callback_data="selectLanguageBot_en")
     in2 = InlineKeyboardButton(text="🇷🇺 Русский", callback_data="selectLanguageBot_ru")
+    in4 = InlineKeyboardButton(
+        text="🇺🇦 Українська", callback_data="selectLanguageBot_uk"
+    )
+    in5 = InlineKeyboardButton(text="🇰🇿 Қазақша", callback_data="selectLanguageBot_kk")
+    in6 = InlineKeyboardButton(text="🇪🇸 Español", callback_data="selectLanguageBot_es")
     in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="setting"
     )
     inline_markup.add(in1, in2)
+    inline_markup.add(in4, in5)
+    inline_markup.add(in6)
     inline_markup.add(in3)
     return inline_markup
 
