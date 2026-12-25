@@ -12,6 +12,7 @@ from src.system.middlwares_bot.update_currency import while_method_update
 from src.database.dbsession import dispose_engine
 
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 _rates_task = None
@@ -35,6 +36,28 @@ async def on_shutdown(dispatcher):
     await dispose_engine()
 
 
+@dp.errors_handler()
+async def global_error_handler(update, exception):
+    """Log any unhandled handler/middleware exception and notify the user.
+
+    aiogram calls this for exceptions escaping handlers; returning True
+    marks the update as handled so polling keeps going.
+    """
+    logger.error(
+        "Unhandled exception while processing update: %s",
+        update,
+        exc_info=(type(exception), exception, exception.__traceback__),
+    )
+    try:
+        if isinstance(update, types.Message):
+            await update.answer("An error occurred. Please try again later.")
+        elif isinstance(update, types.CallbackQuery):
+            await update.answer("An error occurred. Please try again later.", show_alert=True)
+    except Exception:
+        logger.debug("Failed to notify user about unhandled error", exc_info=True)
+    return True
+
+
 def start_bot():
     dp.middleware.setup(ThrottlingMiddleware())
     executor.start_polling(dp, on_startup=on_startup, on_shutdown=on_shutdown, skip_updates=False)
@@ -43,6 +66,6 @@ if __name__ == "__main__":
     try:
         start_bot()
     except NetworkError:
-        print('ОЩИБКА: Не удается подключиться к хосту, проверьте подключение к интернету')
+        logger.error('ОЩИБКА: Не удается подключиться к хосту, проверьте подключение к интернету')
     except ValidationError:
-        print('Токен недействителен!\nУкажите ТОКЕН!')
+        logger.error('Токен недействителен!\nУкажите ТОКЕН!')

@@ -1,3 +1,5 @@
+import logging
+
 from aiogram import types
 from aiogram.dispatcher.filters import Text
 from aiogram.dispatcher import FSMContext
@@ -10,6 +12,8 @@ from src.processing import data_processing as datapro
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.handlers.user.offers import offer as main_offer
 
+logger = logging.getLogger(__name__)
+
 
 @dp.callback_query_handler(Text(startswith='offerEditPaymentMethods_'))
 async def call_edit_payment_offer(call: types.CallbackQuery, state: FSMContext):
@@ -19,7 +23,7 @@ async def call_edit_payment_offer(call: types.CallbackQuery, state: FSMContext):
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    offer = await datapro.processing_select_offer(int(call_msg[1]))
+    offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
 
     if offer is None:
         await state.finish()
@@ -62,13 +66,17 @@ async def call_set_offer_payment(call: types.CallbackQuery, state: FSMContext):
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
     
-    offer = await datapro.processing_select_offer(id_offer)
-    
+    offer = await datapro.processing_select_offer(id_offer, call.from_user.id)
+
+    if offer is None:
+        await state.finish()
+        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+
     try:
         await call.message.edit_text(_messages['message'][user[8]]['select_payments_method_sell'], 
                                     reply_markup = await ikb.edit_offer_payment(user[8], call.from_user.id, offer[2], new_payment, datapro, id_offer, page))
     except exceptions.MessageNotModified:
-        pass
+        logger.debug("Payment selection message not modified")
 
 
 @dp.callback_query_handler(Text(startswith='saveEditOfferPayment_'), state=EditOfferPayment.new_payment.state)
@@ -82,9 +90,12 @@ async def save_edit_offer_payment(call: types.CallbackQuery, state: FSMContext):
 
     new_payment = ','.join(list(map(str, new_payment)))
 
-    await datapro.processing_update_payment_offer(call.from_user.id, id_offer, new_payment)
+    updated = await datapro.processing_update_payment_offer(call.from_user.id, id_offer, new_payment)
 
     await state.finish()
+
+    if not updated:
+        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
 
     await call.answer(_messages['message'][user[8]]['success_edit_payment'], show_alert = False)
 

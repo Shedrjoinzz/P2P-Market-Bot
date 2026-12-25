@@ -17,9 +17,6 @@ async def processing_select_info_ban_user(id_user: int) -> tuple:
     info_ban = await DExecute.is_user_ban(id_user)
     return info_ban
 
-async def processing_select_symbols():
-    pass
-
 async def processing_update_currency(currency: dict) -> None:
     await DExecute.update_currency(currency)
 
@@ -151,20 +148,20 @@ async def processing_select_offer(id_offer: int, id_user: int = None)  -> (tuple
 async def processing_update_status_offer(id_user: int, id_offer: int, status_offer: bool) -> None:
     await DExecute.update_status_offer(id_user, id_offer, status_offer)
 
-async def processing_update_crypto_rates_offer(id_user: int, id_offer: int, new_crypto_rate: int) -> None:
-    await DExecute.update_crypto_rates_offer(id_user, id_offer, new_crypto_rate)
+async def processing_update_crypto_rates_offer(id_user: int, id_offer: int, new_crypto_rate) -> bool:
+    return await DExecute.update_crypto_rates_offer(id_user, id_offer, new_crypto_rate)
 
 async def processing_update_crypto_volume_offer(id_user: int, id_offer: int, new_crypto_volume) -> bool:
     return await DExecute.update_crypto_volume(id_user, id_offer, new_crypto_volume)
 
-async def processing_update_limit_offer(id_user: int, id_offer: int, new_min_limit: float, new_max_limit: float) -> None:
-    await DExecute.update_crypto_limit(id_user, id_offer, new_min_limit, new_max_limit)
+async def processing_update_limit_offer(id_user: int, id_offer: int, new_min_limit, new_max_limit) -> bool:
+    return await DExecute.update_crypto_limit(id_user, id_offer, new_min_limit, new_max_limit)
 
-async def processing_update_payment_offer(id_user: int, id_offer: int, new_payment: str) -> None:
-    await DExecute.update_crypto_payment(id_user, id_offer, new_payment)
+async def processing_update_payment_offer(id_user: int, id_offer: int, new_payment: str) -> bool:
+    return await DExecute.update_crypto_payment(id_user, id_offer, new_payment)
 
-async def processing_update_time_offer(id_user: int, id_offer: int, new_time: int) -> None:
-    await DExecute.update_crypto_time(id_user, id_offer, new_time)
+async def processing_update_time_offer(id_user: int, id_offer: int, new_time) -> bool:
+    return await DExecute.update_crypto_time(id_user, id_offer, new_time)
 
 async def processing_delete_offer(id_user: int, id_offer: int) -> None:
     await DExecute.delete_offer(id_user, id_offer)

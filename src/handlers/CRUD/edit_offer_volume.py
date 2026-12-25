@@ -1,3 +1,4 @@
+import logging
 import math
 
 from aiogram import types
@@ -12,6 +13,8 @@ from src.handlers.keyboards import inline_keyboards as ikb
 from ..user.offers import offer
 from src.filters.filter import one_crypto_rate, amount_balance_min_and_max
 
+logger = logging.getLogger(__name__)
+
 
 @dp.callback_query_handler(Text(startswith='offerEditVolume_'))
 async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
@@ -24,7 +27,7 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    _offer = await datapro.processing_select_offer(int(call_msg[1]))
+    _offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
 
     if _offer is None:
         await state.finish()
@@ -70,7 +73,7 @@ async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
     async with state.proxy() as data:
         _id_offer = data['id_offer']
 
-    _offer = await datapro.processing_select_offer(_id_offer)
+    _offer = await datapro.processing_select_offer(_id_offer, call.from_user.id)
 
     if _offer is None:
         await state.finish()
@@ -107,7 +110,7 @@ async def message_new_crypto_volume_offer(message: types.Message, state: FSMCont
         _id_offer = data['id_offer']
         page = data['page']
 
-    _offer = await datapro.processing_select_offer(_id_offer)
+    _offer = await datapro.processing_select_offer(_id_offer, message.from_user.id)
 
     if _offer is None:
         await state.finish()
@@ -135,6 +138,7 @@ async def message_new_crypto_volume_offer(message: types.Message, state: FSMCont
             if message_amount < min_crypto_count_ad:
                 return await message.answer(_messages['message'][user[8]]['error_message_total_balance_min'].format(min_crypto_count_ad, _offer[1], min_currency_count_ad))
     except Exception:
+        logger.exception("Invalid new volume input from user %s", message.from_user.id)
         return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
 
     updated = await datapro.processing_update_crypto_volume_offer(message.from_user.id, _id_offer, message_amount)

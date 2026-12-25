@@ -3,6 +3,7 @@ from aiogram.dispatcher.filters import Text
 from aiogram.dispatcher import FSMContext
 from aiogram import exceptions
 
+import logging
 import math
 
 from datetime import datetime
@@ -12,7 +13,9 @@ from loader import dp
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.system.message_system import _messages
 from src.processing import data_processing as datapro
-from src.filters.filter import amount_balance_min_and_max, limits
+from src.filters.filter import amount_balance_min_and_max, limits, parse_finite_positive_float, parse_limit_range
+
+logger = logging.getLogger(__name__)
 from src.states.state import AdvertisementState
 
 
@@ -186,8 +189,8 @@ async def advertisement_user_cryptocurrency_rate(call: types.CallbackQuery, stat
             _crypto,
             crypto_rate
         ), reply_markup = await ikb.select_create_advertisement_currency_rate(user[8], 'set_title_fixed_select'))
-    except:
-        pass
+    except Exception:
+        logger.debug("Could not refresh fixed-rate message", exc_info=True)
 
 @dp.message_handler(state=AdvertisementState.crypto_rates.state) # 4
 async def advertisement_user_cryptocurrency_rate_message(message: types.Message, state: FSMContext):
@@ -207,6 +210,9 @@ async def advertisement_user_cryptocurrency_rate_message(message: types.Message,
     if _call_message == "usd" and _crypto != "USDT" or _call_message == "rub" or _call_message != "usd" and _crypto == "USDT":
         crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
     
+    if crypto_rate is None:
+        return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
+
     crypto_rate_devision = crypto_rate / 2
     min_crypto_rate = crypto_rate - crypto_rate_devision
     max_crypto_rate = crypto_rate + crypto_rate_devision
@@ -214,9 +220,9 @@ async def advertisement_user_cryptocurrency_rate_message(message: types.Message,
     max_crypto_rate_symbol_currency = ''
 
     try:
-        user_crypto_rate = float(message.text)
-        if not math.isfinite(user_crypto_rate):
-            raise ValueError("rate must be finite")
+        user_crypto_rate = parse_finite_positive_float(message.text)
+        if user_crypto_rate is None:
+            raise ValueError("rate must be a finite positive number")
         if _call_message == 'usd':
             min_crypto_rate_symbol_currency = f'${min_crypto_rate:.2f}'
             max_crypto_rate_symbol_currency = f'${max_crypto_rate:.2f}'
@@ -231,7 +237,8 @@ async def advertisement_user_cryptocurrency_rate_message(message: types.Message,
                 max_crypto_rate_symbol_currency
             ))
 
-    except:
+    except Exception:
+        logger.exception("Invalid crypto rate input from user %s", message.from_user.id)
         return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
 
     async with state.proxy() as data:
@@ -319,31 +326,34 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
         return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
 
     try:
-        message_amount = float(message.text)
-        if not math.isfinite(message_amount) or message_amount <= 0:
+        message_amount = parse_finite_positive_float(message.text)
+        if message_amount is None:
             return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
 
         if _type_add == 'sell':
             if balance_user is None or message_amount > balance_user:
                 return await message.answer(_messages['message'][user[8]]['error_message_total_balance_max'].format(balance_user if balance_user is not None else 0, _crypto))
 
-            if message_amount < min_crypto_count_ad:                
+            if message_amount < min_crypto_count_ad:
                 return await message.answer(_messages['message'][user[8]]['error_message_total_balance_min'].format(min_crypto_count_ad, _crypto, min_currency_count_ad))
-        
+        else:
+            if message_amount < min_crypto_count_ad:
+                return await message.answer(_messages['message'][user[8]]['error_message_total_balance_min'].format(min_crypto_count_ad, _crypto, min_currency_count_ad))
+
+        # limitations table semantics: limit_buy / limit_sell are the MAXIMUM
+        # crypto volume for buy / sell ads respectively (row optional).
         crypto_limits = await datapro.processing_select_limitations_crypto(_crypto)
 
-        if _type_add == 'buy' and crypto_limits is None:
-            return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
-
-        if _type_add == 'buy':
-            if message_amount > crypto_limits[0]:
-                return await message.answer(_messages['message'][user[8]]['error_message_total_buy_max'].format(crypto_limits[0], _crypto))
-            if message_amount < crypto_limits[1]:
-                return await message.answer(_messages['message'][user[8]]['error_message_total_buy_min'].format(crypto_limits[1], _crypto))
+        if crypto_limits is not None:
+            limit_buy, limit_sell = crypto_limits
+            if _type_add == 'buy' and limit_buy is not None and message_amount > float(limit_buy):
+                return await message.answer(_messages['message'][user[8]]['error_message_total_buy_max'].format(float(limit_buy), _crypto))
+            if _type_add == 'sell' and limit_sell is not None and message_amount > float(limit_sell):
+                return await message.answer(_messages['message'][user[8]]['error_message_total_sell_max'].format(float(limit_sell), _crypto))
 
     except Exception:
+        logger.exception("Failed to validate advertisement amount from user %s", message.from_user.id)
         return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
-
     async with state.proxy() as data:
         data['count'] = message_amount
 
@@ -399,6 +409,10 @@ async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext
 
     min_limit, max_limit, message_amount_currency, _amount_currency = await limits(_currency, _crypto, crypto_rate, message_amount)
 
+    if min_limit is None:
+        await state.finish()
+        return await call.answer(_messages['message'][user[8]]['error_ad_crypto_rate'], show_alert=True)
+
     async with state.proxy() as data:
         data['count'] = message_amount
 
@@ -434,33 +448,43 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     message_amount =  await datapro.prosessing_select_one_balance_user(message.from_user.id, _crypto)
 
     try:
-        user_limit = message.text.split('-')
+        parsed_limits = parse_limit_range(message.text)
+        if parsed_limits is None:
+            return await message.answer(_messages['message'][user[8]]['error_ad_limit'].format(
+                _currency
+            ))
+        user_min_limit, user_max_limit = parsed_limits
 
-        min_limit, max_limit, message_amount_currency, _amount_currency = await limits(_currency, _crypto, crypto_rate, message_amount)        
+        min_limit, max_limit, message_amount_currency, _amount_currency = await limits(_currency, _crypto, crypto_rate, message_amount)
 
-        if min_limit > float(user_limit[0]):
+        if min_limit is None:
+            return await message.answer(_messages['message'][user[8]]['error_ad_limit'].format(
+                _currency
+            ))
+
+        if min_limit > user_min_limit:
             return await message.answer(_messages['message'][user[8]]['error_min_limit'].format(
                 min_limit,
                 _currency
             ))
 
-        elif float(user_limit[0]) > float(user_limit[1]) or min_limit > float(user_limit[1]):
+        elif user_min_limit > user_max_limit or min_limit > user_max_limit:
             return await message.answer(_messages['message'][user[8]]['error_min_max_limit'])
 
-        elif max_limit < float(user_limit[1]):
+        elif max_limit < user_max_limit:
             return await message.answer(_messages['message'][user[8]]['error_max_limit'].format(
                 max_limit,
                 _currency
             ))
 
-    except:
+    except Exception:
+        logger.exception("Failed to validate deal limits from user %s", message.from_user.id)
         return await message.answer(_messages['message'][user[8]]['error_ad_limit'].format(
             _currency
         ))
-    
-    async with state.proxy() as data:
-        data['limit_deals'] = [float(user_limit[0]), float(user_limit[1])]
 
+    async with state.proxy() as data:
+        data['limit_deals'] = [user_min_limit, user_max_limit]
     await state.set_state(AdvertisementState.payment_method.state)
 
     await message.answer(_messages['message'][user[8]]['select_payments_method_sell'],
@@ -469,15 +493,20 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
 
 @dp.callback_query_handler(Text(startswith='advertisementLimit_'), state=AdvertisementState.limit_deals.state)
 async def advertisement_limits(call: types.CallbackQuery, state: FSMContext):
-    await state.set_state(AdvertisementState.payment_method.state)
     user_limit = call.data.split('_')
-    
-    async with state.proxy() as data:
-        data['limit_deals'] = [float(user_limit[1]), float(user_limit[2])] # добавляем лимиты в виде списка [min, max]
-        currency = data['currency']
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
+    new_min = parse_finite_positive_float(user_limit[1]) if len(user_limit) > 2 else None
+    new_max = parse_finite_positive_float(user_limit[2]) if len(user_limit) > 2 else None
+    if new_min is None or new_max is None or new_min > new_max:
+        return await call.answer(_messages['message'][user[8]]['error_min_max_limit'], show_alert=True)
+
+    await state.set_state(AdvertisementState.payment_method.state)
+
+    async with state.proxy() as data:
+        data['limit_deals'] = [new_min, new_max] # добавляем лимиты в виде списка [min, max]
+        currency = data['currency']
     await call.message.edit_text(_messages['message'][user[8]]['select_payments_method_sell'],
                                  reply_markup = await ikb.select_advertisement_payment(user[8], datapro, call.from_user.id, 'none', currency))
 
@@ -508,14 +537,24 @@ async def select_payments_new(call: types.CallbackQuery, state: FSMContext):
         await call.message.edit_text(_messages['message'][user[8]]['select_payments_method_sell'],
                                     reply_markup = await ikb.select_advertisement_payment(user[8], datapro, call.from_user.id, _payment_methods, currency))
     except exceptions.MessageNotModified:
-        pass
+        logger.debug("Message not modified")
 
 
 
 @dp.callback_query_handler(text='continue_advertisement', state=AdvertisementState.payment_method.state)
 async def call_continue_advertisement(call: types.CallbackQuery, state: FSMContext):
-    await state.set_state(AdvertisementState.amount_time.state)
+    async with state.proxy() as data:
+        selected_payments = data.get('payment_method') or []
+        ad_currency = data.get('currency', '')
 
+    user = await datapro.processing_select_all_info_user(call.from_user.id)
+
+    if not selected_payments:
+        return await call.answer(_messages['message'][user[8]]['error_payment_ad'].format(
+            str(ad_currency).upper()
+        ), show_alert=True)
+
+    await state.set_state(AdvertisementState.amount_time.state)
     async with state.proxy() as data:
         data['amount_time'] = 15
 
@@ -525,7 +564,7 @@ async def call_continue_advertisement(call: types.CallbackQuery, state: FSMConte
         await call.message.edit_text(_messages['message'][user[8]]['select_time_deals'],
                                     reply_markup = await ikb.select_timer_deals(user[8], 'timerDeals_15'))
     except exceptions.MessageNotModified:
-        pass
+        logger.debug("Message not modified")
 
 
 @dp.callback_query_handler(Text(startswith='timerDeals_'), state=AdvertisementState.amount_time.state)
@@ -541,7 +580,7 @@ async def call_continue_advertisement(call: types.CallbackQuery, state: FSMConte
         await call.message.edit_text(_messages['message'][user[8]]['select_time_deals'],
                                     reply_markup = await ikb.select_timer_deals(user[8], call.data))
     except exceptions.MessageNotModified:
-        pass
+        logger.debug("Message not modified")
 
 
 @dp.callback_query_handler(text='continue_timer_deals', state=AdvertisementState.amount_time.state)

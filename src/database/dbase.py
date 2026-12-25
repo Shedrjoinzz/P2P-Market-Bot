@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from decimal import Decimal, InvalidOperation
 
 from datetime import datetime, timedelta
@@ -9,6 +10,9 @@ from sqlalchemy.exc import IntegrityError
 from .dbsession import create_session_pool
 from .model import Models
 from src.system import check_crypto
+
+
+logger = logging.getLogger(__name__)
 
 
 def _to_decimal(value) -> Decimal | None:
@@ -80,9 +84,7 @@ class DExecute:
             finally:
                 await session.aclose()
 
-    async def create_balance_new_user(args: tuple) -> bool:
-        pass
-    
+
     async def add_new_ref(args: tuple) -> bool:
         pool = await create_session_pool()
         async with pool.begin() as session:
@@ -121,17 +123,27 @@ class DExecute:
                 await session.aclose()
 
     async def update_data_in_ban_user(id_user: int, discription: str, days: int) -> bool:
+        """Extend a ban: new expiry = max(existing expiry, today) + days.
+
+        The old guard ``user.date <= user.date + timedelta(days=days)`` was
+        always true for days >= 0 and simply re-based on the old date.
+        Returns False if there is no ban row for the user.
+        """
+        if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+            return False
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
                 select_date = await session.execute(select(Models.BanSystem).where(Models.BanSystem.id_user == id_user))
                 user = select_date.scalar_one_or_none()
-                if user:
-                    if user.date <= user.date+timedelta(days=days):        
-                        await session.execute(update(Models.BanSystem).where(Models.BanSystem.id_user == user.id_user).values(discription=discription, date=user.date+timedelta(days=days)))
-                        return True
+                if user is None:
                     return False
-                return None
+                today = datetime.now().date()
+                current_expiry = user.date if user.date is not None else today
+                new_expiry = max(current_expiry, today) + timedelta(days=days)
+                await session.execute(update(Models.BanSystem).where(Models.BanSystem.id_user == user.id_user).values(discription=discription, date=new_expiry))
+                await session.commit()
+                return True
             finally:
                 await session.aclose()
 
@@ -210,8 +222,6 @@ class DExecute:
                 finally:
                     await session.aclose()
 
-    async def insert_new_order(args: tuple):
-        pass
 
     async def select_listing_crypto() -> tuple:
         pool = await create_session_pool()
@@ -308,7 +318,6 @@ class DExecute:
             try:
                 result = await session.execute(select(func.count(Models.RefSystem.id_user)).where(Models.RefSystem.id_ref == id_user))
                 referrals = result.scalar_one_or_none()
-                print(referrals)
                 if referrals:
                     return referrals
                 return 0
@@ -579,7 +588,6 @@ class DExecute:
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                print("payment_method, type_add", payment_method, type_add)
                 result = await session.execute(select(Models.Advertisement).order_by(Models.Advertisement.id).where(
                     Models.Advertisement.crypto == crypto,
                     Models.Advertisement.currency == currency,
@@ -641,7 +649,7 @@ class DExecute:
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                print(status_offer)
+                logger.debug("update_status_offer user=%s offer=%s status=%s", id_user, id_offer, status_offer)
                 await session.execute(update(Models.Advertisement).where(
                     Models.Advertisement.id_user == id_user,
                     Models.Advertisement.id == id_offer).values(advertisement=status_offer))
@@ -649,17 +657,22 @@ class DExecute:
             finally:
                 await session.aclose()
 
-    async def update_crypto_rates_offer(id_user: int, id_offer: int, new_crypto_rate: int) -> None:
+    async def update_crypto_rates_offer(id_user: int, id_offer: int, new_crypto_rate) -> bool:
+        """Update the offer rate; False on invalid rate or foreign/missing offer."""
+        rate_dec = _to_decimal(new_crypto_rate)
+        if rate_dec is None or rate_dec <= 0:
+            return False
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                await session.execute(update(Models.Advertisement).where(
+                result = await session.execute(update(Models.Advertisement).where(
                     Models.Advertisement.id_user == id_user,
-                    Models.Advertisement.id == id_offer).values(crypto_rates=new_crypto_rate))
+                    Models.Advertisement.id == id_offer).values(crypto_rates=float(rate_dec)))
                 await session.commit()
+                return result.rowcount == 1
             finally:
                 await session.aclose()
-    
+
     async def update_crypto_volume(id_user: int, id_offer: int, new_crypto_volume) -> bool:
         """Change an offer's volume, settling the escrow difference atomically.
 
@@ -725,41 +738,53 @@ class DExecute:
                 Models.Advertisement.id == id_offer).values(count=new_dec))
             return result.rowcount == 1
 
-    async def update_crypto_limit(id_user: int, id_offer: int, new_min_limit: float, new_max_limit: float) -> None:
+    async def update_crypto_limit(id_user: int, id_offer: int, new_min_limit, new_max_limit) -> bool:
+        """Update deal limits; False on invalid range or foreign/missing offer."""
+        min_dec = _to_decimal(new_min_limit)
+        max_dec = _to_decimal(new_max_limit)
+        if min_dec is None or max_dec is None or min_dec <= 0 or max_dec < min_dec:
+            return False
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                await session.execute(update(Models.Advertisement).where(
+                result = await session.execute(update(Models.Advertisement).where(
                     Models.Advertisement.id_user == id_user,
-                    Models.Advertisement.id == id_offer).values(limit_deals_min=new_min_limit, limit_deals_max=new_max_limit))
+                    Models.Advertisement.id == id_offer).values(limit_deals_min=float(min_dec), limit_deals_max=float(max_dec)))
                 await session.commit()
+                return result.rowcount == 1
             finally:
                 await session.aclose()
 
-
-    async def update_crypto_payment(id_user: int, id_offer: int, new_payment: str) -> None:
+    async def update_crypto_payment(id_user: int, id_offer: int, new_payment: str) -> bool:
+        """Update payment methods; False on empty value or foreign/missing offer."""
+        if not isinstance(new_payment, str) or not new_payment.strip():
+            return False
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                await session.execute(update(Models.Advertisement).where(
+                result = await session.execute(update(Models.Advertisement).where(
                     Models.Advertisement.id_user == id_user,
                     Models.Advertisement.id == id_offer).values(payment_method=new_payment))
                 await session.commit()
+                return result.rowcount == 1
             finally:
                 await session.aclose()
 
-
-    async def update_crypto_time(id_user: int, id_offer: int, new_time: int) -> None:
+    async def update_crypto_time(id_user: int, id_offer: int, new_time) -> bool:
+        """Update deal time (whole minutes > 0); False if invalid or foreign/missing."""
+        time_dec = _to_decimal(new_time)
+        if time_dec is None or time_dec <= 0 or time_dec != int(time_dec):
+            return False
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                await session.execute(update(Models.Advertisement).where(
+                result = await session.execute(update(Models.Advertisement).where(
                     Models.Advertisement.id_user == id_user,
-                    Models.Advertisement.id == id_offer).values(amount_time=new_time))
+                    Models.Advertisement.id == id_offer).values(amount_time=int(time_dec)))
                 await session.commit()
+                return result.rowcount == 1
             finally:
                 await session.aclose()
-
 
     async def delete_offer(id_user: int, id_offer: int) -> None:
         pool = await create_session_pool()

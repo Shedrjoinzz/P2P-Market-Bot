@@ -1,3 +1,5 @@
+import logging
+
 from aiogram import types
 
 from datetime import datetime
@@ -7,6 +9,8 @@ from src.handlers.keyboards import inline_keyboards as ikb
 from src.system.message_system import _messages
 from src.system.ban_system import is_ban_user
 from src.processing import data_processing as datapro
+
+logger = logging.getLogger(__name__)
 
 
 @dp.message_handler(commands=['start'])
@@ -43,8 +47,8 @@ async def start_handler(message: types.Message):
                         await datapro.processing_insert_new_ref(message.from_user.id, int(ref_id), datetime.now().date()) # если рефовод есть, записываем данные в таблицу реф-системы и добавляем в качестве рефовода ref_id с типом int
                         try: # вдруг рефовод заблокировал бота
                             await bot.send_message(int(ref_id), _messages['message'][code_lang]['new_ref']) # так-же сообщение рефоводу что по его ссылке перешёл новый пользователь
-                        except:
-                            pass
+                        except Exception:
+                            logger.debug("Referrer unreachable (bot blocked?)", exc_info=True)
                     else:
                         await datapro.processing_insert_new_ref(message.from_user.id, None, datetime.now().date()) # иначе если такого рефовода нет в базе то записываем ref_id как None
 
@@ -66,6 +70,5 @@ async def start_handler(message: types.Message):
                                 reply_markup = await ikb.market_menu(lang_code=user[8], datapro=datapro, id_user=message.from_user.id))
 
     await dp.storage.reset_state(chat=message.chat.id, user=message.from_user.id)
-    print('c,hjc')
     await message.answer(_messages['message'][user[8]]['old_user'], # если пользователь есть то отправить стартовое сообщение old-пользователю
                          reply_markup= await ikb.main_menu(lang_code=user[8]))

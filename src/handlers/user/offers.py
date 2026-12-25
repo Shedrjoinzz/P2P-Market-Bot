@@ -1,3 +1,5 @@
+import logging
+
 from aiogram import types
 from aiogram.dispatcher.filters import Text
 from aiogram.dispatcher import FSMContext
@@ -8,6 +10,8 @@ from src.states.state import EditOfferPrice, EditOfferVolume, EditOfferLimit, Ed
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.system.message_system import _messages
 from src.processing import data_processing as datapro
+
+logger = logging.getLogger(__name__)
 
 
 @dp.callback_query_handler(Text(startswith='myOffersPage_'))
@@ -107,5 +111,5 @@ async def offer(call: types.CallbackQuery):
             label_time,
             label_isActive_advertisement
         ), reply_markup = await ikb.view_offer(user[8], status_offer, offer[0], page))
-    except:
-        pass
+    except Exception:
+        logger.debug("Could not update offer message", exc_info=True)

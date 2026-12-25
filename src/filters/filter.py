@@ -1,5 +1,45 @@
 import decimal
 import asyncio
+import math
+
+
+def _is_valid_rate(crypto_rate) -> bool:
+    if crypto_rate is None or isinstance(crypto_rate, bool):
+        return False
+    try:
+        rate = float(crypto_rate)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(rate) and rate > 0
+
+
+def parse_finite_positive_float(value):
+    """Parse user input to a finite float > 0, or return None.
+
+    float() alone happily accepts 'nan'/'inf'/'-inf', whose comparisons are
+    all False and which used to slip through every bound check.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) and num > 0 else None
+
+
+def parse_limit_range(text):
+    """Parse a 'min-max' limit string into (min, max) floats, or None."""
+    if not isinstance(text, str):
+        return None
+    parts = text.strip().split("-")
+    if len(parts) != 2:
+        return None
+    low = parse_finite_positive_float(parts[0])
+    high = parse_finite_positive_float(parts[1])
+    if low is None or high is None or low > high:
+        return None
+    return low, high
 
 
 async def filter_decimal(num):
@@ -36,7 +76,7 @@ async def filter_decimal(num):
     return sign + val
 
 async def amount_balance_min_and_max(crypto, currency_user, crypto_rate):
-    if not crypto_rate:
+    if not _is_valid_rate(crypto_rate):
         # Missing (None) or zero stored rate: callers must handle (None, None)
         # instead of crashing on a division/comparison with None.
         return None, None
@@ -59,6 +99,16 @@ async def amount_balance_min_and_max(crypto, currency_user, crypto_rate):
 
 
 async def limits(_currency, _crypto, crypto_rate, message_amount):
+    if not _is_valid_rate(crypto_rate):
+        # Missing/NaN/infinary stored rate: callers must handle (None, ...).
+        return None, None, None, None
+    try:
+        _amount_value = float(message_amount)
+    except (TypeError, ValueError):
+        return None, None, None, None
+    if not math.isfinite(_amount_value):
+        return None, None, None, None
+
     min_limit = None
     max_limit = None
     _amount_currency = None
