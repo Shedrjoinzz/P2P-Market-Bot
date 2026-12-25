@@ -86,5 +86,39 @@ class AdminGuardTests(unittest.TestCase):
             self.assertIsNone(self.admin._parse_symbol(bad), msg=repr(bad))
 
 
+class CrossRateTests(unittest.TestCase):
+    """Coins without a direct fiat pair get priced via USDT legs."""
+
+    @classmethod
+    def setUpClass(cls):
+        from src.system.middlwares_bot.update_currency import derive_cross_rates
+
+        cls.derive = staticmethod(derive_cross_rates)
+
+    def test_derives_missing_fiat_pairs_via_usdt(self):
+        rates = {"SOLUSDT": 150.0, "USDTRUB": 90.0, "USDTEUR": 0.92}
+        derived = self.derive(rates, ["SOL"])
+        self.assertEqual(derived["SOLRUB"], 150.0 * 90.0)
+        self.assertAlmostEqual(derived["SOLEUR"], 150.0 * 0.92)
+        # No UAH leg available -> stays missing, no fabricated rate.
+        self.assertNotIn("SOLUAH", derived)
+        # Input dict is not mutated.
+        self.assertNotIn("SOLRUB", rates)
+
+    def test_direct_pair_always_wins(self):
+        rates = {"SOLUSDT": 150.0, "SOLRUB": 13000.0, "USDTRUB": 90.0}
+        derived = self.derive(rates, ["SOL"])
+        self.assertEqual(derived["SOLRUB"], 13000.0)
+
+    def test_no_usdt_leg_means_no_derivation(self):
+        rates = {"USDTRUB": 90.0}
+        self.assertEqual(self.derive(rates, ["SOL"]), rates)
+
+    def test_usdt_itself_untouched(self):
+        rates = {"USDTRUB": 90.0, "USDTEUR": 0.92}
+        derived = self.derive(rates, ["USDT"])
+        self.assertEqual(derived, rates)
+
+
 if __name__ == "__main__":
     unittest.main()

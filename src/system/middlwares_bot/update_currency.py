@@ -29,6 +29,33 @@ async def update_cryptocurrency_price(parts: list) -> dict:
     return {symbol: price for result in results if result for symbol, price in [result]}
 
 
+_CROSS_QUOTES = ("RUB", "UAH", "EUR")
+
+
+def derive_cross_rates(rates: dict, coins) -> dict:
+    """Fill missing direct fiat pairs via USDT legs.
+
+    Many coins have no direct RUB/UAH/EUR pair on Binance, only a USDT
+    pair. Without derivation they are listed but unusable for ads in
+    that currency (no stored rate -> "no rate" error at ad creation).
+    Cross rate = coinUSDT * USDT<quote>; direct pairs always win and
+    are never overwritten.
+    """
+    derived = dict(rates)
+    for coin in coins:
+        coin_usdt = rates.get(f"{coin}USDT")
+        if coin_usdt is None:
+            continue
+        for quote in _CROSS_QUOTES:
+            symbol = f"{coin}{quote}"
+            if symbol in derived:
+                continue
+            usdt_quote = rates.get(f"USDT{quote}")
+            if usdt_quote is not None:
+                derived[symbol] = coin_usdt * usdt_quote
+    return derived
+
+
 async def while_method_update(flag):
     while flag:
         try:
@@ -38,8 +65,10 @@ async def while_method_update(flag):
             if _listing_crypto:
                 for crypto in _listing_crypto:
                     for part in _listpart_symbols:
-                        new_parts.append(crypto + part)
+                        if crypto != part:  # skip nonsense pairs like USDTUSDT
+                            new_parts.append(crypto + part)
             rates = await update_cryptocurrency_price(new_parts)
+            rates = derive_cross_rates(rates, _listing_crypto or ())
             logger.debug("Updated rates: %s", rates)
             await datapro.processing_update_currency(rates)
         except asyncio.CancelledError:
