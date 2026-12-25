@@ -11,11 +11,7 @@ import logging
 from aiogram import types
 from aiogram.dispatcher.handler import CancelHandler, current_handler
 from aiogram.dispatcher.middlewares import BaseMiddleware
-from aiogram.utils.exceptions import (
-    MessageNotModified,
-    MessageToEditNotFound,
-    Throttled,
-)
+from aiogram.utils.exceptions import TelegramAPIError, Throttled
 
 from loader import dp
 from src.processing import data_processing as datapro
@@ -77,12 +73,15 @@ class ThrottlingMiddleware(BaseMiddleware):
             text += f"\n\n<b>Description ban:</b>\n<i>-{info_ban.discription}</i>"
         return text
 
-    async def _throttle(self, lang_code, notify):
+    async def _throttle(self, lang_code, notify, user_id):
         """Return True if allowed; on throttle, notify + sleep and return False."""
         dispatcher = dp.get_current()
         limit, key = self._limit_and_key()
         try:
-            await dispatcher.throttle(key, rate=limit)
+            # user_id is explicit: Dispatcher.throttle would otherwise fall
+            # back to the current-user context var. Equivalent bucket under
+            # aiogram 2.25, but no reliance on context-var timing here.
+            await dispatcher.throttle(key, rate=limit, user_id=user_id)
             return True
         except Throttled as throttled:
             if throttled.exceeded_count <= 5:
@@ -100,16 +99,31 @@ class ThrottlingMiddleware(BaseMiddleware):
 
         ban_text = await self._active_ban_text(call.from_user.id, lang)
         if ban_text is not None:
-            try:
-                await call.message.edit_text(ban_text)
-            except (MessageToEditNotFound, MessageNotModified) as exc:
-                logger.debug("Could not show ban message in callback: %s", exc)
+            shown = False
+            # Inline-message callbacks have call.message=None; media
+            # messages cannot be text-edited. Fall back to callback answer.
+            if call.message is not None:
+                try:
+                    await call.message.edit_text(ban_text)
+                    shown = True
+                except TelegramAPIError as exc:
+                    logger.debug(
+                        "Could not show ban message by editing callback message: %s",
+                        exc,
+                    )
+            if not shown:
+                try:
+                    await call.answer(ban_text, show_alert=True)
+                except TelegramAPIError as exc:
+                    logger.debug(
+                        "Could not show ban message in callback answer: %s", exc
+                    )
             raise CancelHandler()
 
         async def notify(text):
             await call.answer(text, show_alert=True)
 
-        if not await self._throttle(lang, notify):
+        if not await self._throttle(lang, notify, call.from_user.id):
             raise CancelHandler()
 
     async def on_process_message(self, message: types.Message, data: dict):
@@ -119,29 +133,14 @@ class ThrottlingMiddleware(BaseMiddleware):
 
         ban_text = await self._active_ban_text(message.from_user.id, lang)
         if ban_text is not None:
-            await message.answer(ban_text)
+            try:
+                await message.answer(ban_text)
+            except TelegramAPIError as exc:
+                logger.debug("Could not show ban message in message answer: %s", exc)
             raise CancelHandler()
 
         async def notify(text):
             await message.answer(text)
 
-        if not await self._throttle(lang, notify):
+        if not await self._throttle(lang, notify, message.from_user.id):
             raise CancelHandler()
-
-    async def message_throttled(
-        self, call: types.CallbackQuery, throttled: Throttled, lang_code: str
-    ):
-        """Backwards-compatible helper (kept for external callers)."""
-        _, key = self._limit_and_key()
-        dispatcher = dp.get_current()
-
-        delta = throttled.rate - throttled.delta
-
-        if throttled.exceeded_count <= 5:
-            await call.answer(self._text(lang_code, "time_take_user"), show_alert=True)
-
-        await asyncio.sleep(delta)
-
-        thr = await dispatcher.check_key(key)
-        if thr.exceeded_count == throttled.exceeded_count:
-            logger.debug("Throttled user still over limit for key=%s", key)

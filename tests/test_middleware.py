@@ -13,7 +13,7 @@ import importlib
 
 from aiogram.dispatcher.handler import CancelHandler
 from aiogram.dispatcher.storage import DELTA, EXCEEDED_COUNT, RATE_LIMIT
-from aiogram.utils.exceptions import Throttled
+from aiogram.utils.exceptions import TelegramAPIError, Throttled
 
 import src.settings.config as _config
 
@@ -36,8 +36,8 @@ class FakeDispatcher:
         self.throttled = throttled
         self.throttle_calls = []
 
-    async def throttle(self, key, rate=0):
-        self.throttle_calls.append((key, rate))
+    async def throttle(self, key, rate=0, user_id=None):
+        self.throttle_calls.append((key, rate, user_id))
         if self.throttled:
             raise make_throttled()
 
@@ -149,6 +149,42 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         anti_spam.datapro.processing_select_all_info_user.return_value = None
         await self.mw.on_process_message(fake_message(), {})
         await self.mw.on_process_callback_query(fake_call(), {})
+
+    async def test_throttle_scoped_by_user_id(self):
+        # user_id must be passed explicitly, not left to context vars.
+        await self.mw.on_process_message(fake_message(), {})
+        self.assertEqual(self.dispatcher.throttle_calls[0][2], 42)
+        await self.mw.on_process_callback_query(fake_call(), {})
+        self.assertEqual(self.dispatcher.throttle_calls[1][2], 42)
+
+    async def test_callback_banned_without_message_uses_answer(self):
+        # Inline-message callbacks have call.message=None: the old code
+        # raised AttributeError on call.message.edit_text.
+        self.is_ban.return_value = True
+        call = fake_call()
+        call.message = None
+        with self.assertRaises(CancelHandler):
+            await self.mw.on_process_callback_query(call, {})
+        call.answer.assert_awaited_once()
+        self.assertIn("blocked by the Administration", call.answer.await_args.args[0])
+        self.assertTrue(call.answer.await_args.kwargs.get("show_alert"))
+
+    async def test_callback_ban_edit_failure_falls_back_to_answer(self):
+        self.is_ban.return_value = True
+        call = fake_call()
+        call.message.edit_text = mock.AsyncMock(
+            side_effect=TelegramAPIError("message can't be edited")
+        )
+        with self.assertRaises(CancelHandler):
+            await self.mw.on_process_callback_query(call, {})
+        call.answer.assert_awaited_once()
+
+    async def test_message_ban_answer_failure_still_cancels(self):
+        self.is_ban.return_value = True
+        message = fake_message()
+        message.answer = mock.AsyncMock(side_effect=TelegramAPIError("chat not found"))
+        with self.assertRaises(CancelHandler):
+            await self.mw.on_process_message(message, {})
 
 
 if __name__ == "__main__":

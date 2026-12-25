@@ -6,7 +6,6 @@ from aiogram import types
 from loader import bot, dp
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
-from src.system.ban_system import is_ban_user
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -14,19 +13,13 @@ logger = logging.getLogger(__name__)
 
 @dp.message_handler(commands=["start"])
 async def start_handler(message: types.Message):
-    is_user_ban = await is_ban_user(message.chat.id)
-
+    # Bans are enforced by ThrottlingMiddleware before handlers run; the
+    # old per-handler ban branch here was unreachable dead code.
     start_message = message.text
     ref_id = str(start_message[7:])
     list_start_message = start_message[7:].split("-")
 
     user = await datapro.processing_select_all_info_user(message.chat.id)
-    if is_user_ban == True and user != None:
-        info_ban = await datapro.processing_select_info_ban_user(message.chat.id)
-        await message.answer(_messages["message"][user.lang_code]["ban"])
-        return await message.answer(
-            f"<b>Description ban:</b>\n<i>-{info_ban.discription}</i>"
-        )
 
     if user == None:
         code_lang = message.from_user.language_code

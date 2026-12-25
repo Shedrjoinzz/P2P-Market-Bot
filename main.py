@@ -65,8 +65,13 @@ async def global_error_handler(update, exception):
     return True
 
 
+# Registered at import time (like LoggingMiddleware in loader.py) so
+# every entry point polling dp gets ban + anti-flood enforcement, not
+# only the __main__ path through start_bot().
+dp.middleware.setup(ThrottlingMiddleware())
+
+
 def start_bot():
-    dp.middleware.setup(ThrottlingMiddleware())
     executor.start_polling(
         dp, on_startup=on_startup, on_shutdown=on_shutdown, skip_updates=True
     )

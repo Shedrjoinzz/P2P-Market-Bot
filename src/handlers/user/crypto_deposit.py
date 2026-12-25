@@ -4,7 +4,6 @@ from aiogram.dispatcher.filters import Text
 from loader import dp
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
-from src.system.ban_system import is_ban_user
 from src.system.message_system import _messages
 
 
@@ -23,15 +22,9 @@ async def selection_deposit(call: types.CallbackQuery):
 
 @dp.callback_query_handler(text="deposit")
 async def deposit(call: types.CallbackQuery):
-    is_user_ban = await is_ban_user(call.from_user.id)
+    # Ban enforcement lives in ThrottlingMiddleware (anti_spam): banned
+    # users are cancelled before this handler runs.
     user = await datapro.processing_select_all_info_user(call.from_user.id)
-
-    if is_user_ban == True:
-        info_ban = await datapro.processing_select_info_ban_user(call.from_user.id)
-        return await call.message.answer(
-            _messages["message"][user.lang_code]["ban"]
-            + f"\n\n<b>Description ban:</b>\n<i>-{info_ban.discription}</i>"
-        )
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["selection_deposit_message"],
