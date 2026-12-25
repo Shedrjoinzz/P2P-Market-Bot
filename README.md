@@ -14,7 +14,8 @@ pip install -r requirements.txt
 cp .env.example .env             # Windows: copy .env.example .env
 # заполните .env: BOT_TOKEN (новый, от @BotFather) и DATABASE_URL
 
-python -m scripts.init_db        # создать таблицы
+python -m scripts.init_db        # создать таблицы (новая БД)
+# Существующая БД: вместо init_db выполните `python -m alembic upgrade head` (см. «Миграции»)
 python main.py                   # запустить бота
 ```
 
@@ -37,7 +38,7 @@ python main.py
 |---|---|
 | `BOT_TOKEN` | Токен бота от @BotFather (обязательно) |
 | `DATABASE_URL` | Строка подключения SQLAlchemy+asyncpg, например `postgresql+asyncpg://postgres:пароль@localhost:5432/p2p_market` |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` / `POSTGRES_PORT` | Используются в `docker-compose.yml`; если `DATABASE_URL` не задан, URL для приложения собирается из них (хост `localhost`) |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_DB` / `POSTGRES_PORT` | Используются в `docker-compose.yml`; если `DATABASE_URL` не задан, URL собирается из **всех** частей (значений по умолчанию нет — без полного набора бот упадёт со внятной ошибкой) |
 
 Реальные переменные окружения имеют приоритет над `.env`. Если пароль БД
 содержит спецсимволы (`@`, `:`, `/`, `#`…) — задавайте именно `DATABASE_URL`
@@ -78,6 +79,13 @@ python main.py
   который никогда не списывался) — теперь только sell.
 - **Редактирование объёма sell:** списывается/возвращается только разница
   между новым и старым объёмом.
+- **Ledger:** каждое движение средств пишется в `ledger_transactions`
+  (`escrow_debit`, `escrow_refund`, `escrow_adjust`, `offer_created`,
+  `balance_debit`, `balance_credit`) в той же транзакции, что и списание:
+  сумма со знаком (минус — списание), ссылка на объявление, метка времени
+  и `idempotency_key` при создании объявления. Создание объявления
+  идемпотентно: двойной тап или повторная доставка Telegram не создаёт
+  дубль и не списывает эскроу второй раз.
 
 > ⚠️ **Существующие объявления:** sell-объявления, созданные до этого
 > изменения, эскроу не списывали (списание было закомментировано). Перед
@@ -103,35 +111,48 @@ python main.py
   `NaN`/`Infinity` и неположительные числа (`parse_finite_positive_float`,
   `parse_limit_range` в `src/filters/filter.py`).
 
-## Ограничения на существующей БД
+## Миграции (Alembic)
 
-Новые `UNIQUE`-ограничения (`users.id_user`, `cryptocurrency_rates.crypto`,
-пара `(id_user, crypto)` в `crypto_balance`) появятся только при создании
-таблиц через `scripts/init_db.py`. На существующей БД их можно добавить
-после проверки дублей, например:
+Схема меняется (UNIQUE-ограничения, `NOT NULL`, таблица ledger, JSON
+вместо CSV в `advertisement.payment_method`), поэтому на существующей БД
+нужен Alembic, а не `create_all`:
 
-```sql
-CREATE UNIQUE INDEX IF NOT EXISTS uq_users_id_user ON users (id_user);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_crypto_balance_user_crypto ON crypto_balance (id_user, crypto);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_cryptocurrency_rates_crypto ON cryptocurrency_rates (crypto);
+```bash
+python -m alembic upgrade head
 ```
 
-Перед этим убедитесь, что дублей нет (`SELECT ... GROUP BY ... HAVING count(*) > 1`)
-и удалите их вручную.
+Первая миграция (`0001`) рассчитана на «грязную» прод-БД: она удаляет
+строки с NULL-ключами и дубликаты (оставляет строку с минимальным `id`),
+конвертирует `payment_method` из CSV в JSON и только потом добавляет
+ограничения — деплой на БД с дублями `id_user` не упадёт. На новой БД
+миграция создаёт всю схему; для новых пустых БД по-прежнему можно
+`python -m scripts.init_db`. Перед миграцией сделайте бэкап (ниже).
+
+## Бэкапы
+
+`scripts/backup_postgres.py` — `pg_dump` в
+`backups/db-YYYYMMDD-HHMMSS.sql.gz` с ротацией (по умолчанию хранятся
+последние 14). Планируйте по cron, например ежедневно в 03:00:
+
+```
+0 3 * * * cd /path/to/P2P-Market-Bot && .venv/bin/python -m scripts.backup_postgres >> backups/backup.log 2>&1
+```
 
 ## Тесты
 
 ```bash
-pip install -r requirements-dev.txt   # добавляет aiosqlite для тестов БД
-python -m unittest discover -s tests -v
+pip install -r requirements-dev.txt   # aiosqlite для тестов БД, pytest/ruff/black для CI
+python -m pytest -q                   # или: python -m unittest discover -s tests
 ```
 
 Тесты покрывают: форматирование чисел (`filter_decimal`), загрузку
 конфига из окружения, singleton engine/sessionmaker, эскроу-логику
-создания/удаления/редактирования объявлений, owner-scope выборок,
+создания/удаления/редактирования объявлений, ledger и идемпотентность
+создания, JSON-id способов оплаты и их ownership, owner-scope выборок,
 валидацию лимитов и чисел (NaN/Infinity), истечение банов, middleware
-для callback и текстовых сообщений, глобальный error handler и
-логирование — на временной SQLite-базе и моках aiogram-апдейтов.
+для callback и текстовых сообщений, глобальный error handler,
+логирование и миграцию 0001 на копии БД с дублями — на временной
+SQLite-базе и моках aiogram-апдейтов.
 
 ## Структура
 
@@ -143,10 +164,15 @@ python -m unittest discover -s tests -v
   строк вместо исключений; атомарные операции баланса).
 - `src/processing/data_processing.py` — тонкая прослойка над `dbase`.
 - `src/handlers/...` — aiogram-хендлеры, клавиатуры, FSM-состояния.
+- `migrations/` — Alembic-миграции (URL берётся из конфига приложения).
+- `scripts/` — `init_db` (новая БД) и `backup_postgres` (pg_dump + ротация).
+- `docs/` — чек-лист ревью и аудит денежного потока.
 
 ## Известные ограничения
 
 - FSM хранится в памяти (`MemoryStorage`): перезапуск бота теряет
   незавершённые сценарии создания объявления/оплаты.
+- Флоу сделки (принятие объявления покупателем, подтверждение оплаты,
+  споры) не реализован — см. аудит в `docs/MONEY_FLOW_AUDIT.md`.
 - Стек на aiogram 2 (EOL); миграция на aiogram 3 — отдельная задача.
 - `manual.txt` — устаревший список зависимостей, используйте `requirements.txt`.

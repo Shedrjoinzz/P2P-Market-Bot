@@ -3,3 +3,5 @@ aiohttp==3.8.6
 asyncpg==0.27.0
 SQLAlchemy==2.0.23
 python-dotenv==1.0.1
+alembic==1.20.1
+psycopg2-binary==2.9.9  # sync driver for alembic migrations on Postgres
