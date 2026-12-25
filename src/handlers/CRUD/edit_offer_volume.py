@@ -50,7 +50,7 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
     if _offer.type_add == "sell":
         # Max editable volume = free balance + amount already escrowed in this ad.
         free_balance = (
-            await datapro.prosessing_select_one_balance_user(
+            await datapro.processing_select_one_balance_user(
                 call.from_user.id, _offer.crypto
             )
             or 0
@@ -105,7 +105,7 @@ async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
 
-    balance_user = await datapro.prosessing_select_one_balance_user(
+    balance_user = await datapro.processing_select_one_balance_user(
         call.from_user.id, _offer.crypto
     )
 
@@ -152,7 +152,7 @@ async def message_new_crypto_volume_offer(message: types.Message, state: FSMCont
             _messages["message"][user.lang_code]["offer_not_found"]
         )
 
-    balance_user = await datapro.prosessing_select_one_balance_user(
+    balance_user = await datapro.processing_select_one_balance_user(
         message.from_user.id, _offer.crypto
     )
 

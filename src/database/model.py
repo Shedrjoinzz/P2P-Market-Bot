@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from typing import NamedTuple
@@ -41,6 +42,48 @@ class BanInfo(NamedTuple):
     id_user: int
     discription: str | None
     date: date | None
+
+
+def parse_payment_ids(raw) -> list[int]:
+    """Normalise a stored payment-method value to a list of Payments ids.
+
+    New rows store a JSON array ("[3, 7]"); legacy rows are CSV ("3,7").
+    Callers may also pass a list/tuple of ids or a single id. Unparseable
+    entries are skipped; order is preserved, duplicates removed.
+    """
+    if raw is None or isinstance(raw, bool):
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    elif isinstance(raw, int):
+        items = [raw]
+    elif isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                return []
+            if not isinstance(parsed, list):
+                return []
+            items = parsed
+        else:
+            items = stripped.split(",")
+    else:
+        return []
+    result: list[int] = []
+    for item in items:
+        if isinstance(item, bool):
+            continue
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if value not in result:
+            result.append(value)
+    return result
 
 
 class PaymentInfo(NamedTuple):
@@ -159,7 +202,7 @@ class Models:
         quantity = Column(BigInteger)
         _type = Column(Integer)
 
-    class CryptocurreencyRates(Base):
+    class CryptocurrencyRates(Base):
         __tablename__ = "cryptocurrency_rates"
         crypto = Column(Text, unique=True, nullable=False)
         id = Column(Integer, primary_key=True, autoincrement=True)

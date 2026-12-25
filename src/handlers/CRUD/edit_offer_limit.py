@@ -138,7 +138,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
 
     crypto_rate = await one_crypto_rate(_crypto, _currency, datapro)
 
-    message_amount = await datapro.prosessing_select_one_balance_user(
+    message_amount = await datapro.processing_select_one_balance_user(
         message.from_user.id, _crypto
     )
 

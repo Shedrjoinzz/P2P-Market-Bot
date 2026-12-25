@@ -21,8 +21,8 @@ importlib.reload(
     _config
 )  # config may already be loaded with an empty token by earlier test modules
 from src.database.model import BanInfo, UserInfo
-from src.system.middlwares_bot import anti_spam
-from src.system.middlwares_bot.anti_spam import ThrottlingMiddleware
+from src.system.middlewares import anti_spam
+from src.system.middlewares.anti_spam import ThrottlingMiddleware
 
 USER_EN = UserInfo(1, "A", None, "@a", 0, 0, None, "usd", "en")
 
@@ -85,7 +85,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
                 mock.AsyncMock(return_value=BanInfo(42, "spam", None)),
             ),
             mock.patch(
-                "src.system.middlwares_bot.anti_spam.asyncio.sleep",
+                "src.system.middlewares.anti_spam.asyncio.sleep",
                 new=mock.AsyncMock(),
             ),
         ]

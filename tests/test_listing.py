@@ -91,7 +91,7 @@ class CrossRateTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from src.system.middlwares_bot.update_currency import derive_cross_rates
+        from src.system.middlewares.update_currency import derive_cross_rates
 
         cls.derive = staticmethod(derive_cross_rates)
 

@@ -90,7 +90,7 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
     if call_message[1] == "USDT":
         min_crypto_count_ad = 1
 
-    balance_user = await datapro.prosessing_select_one_balance_user(
+    balance_user = await datapro.processing_select_one_balance_user(
         call.from_user.id, call_message[1]
     )
     if balance_user is None:
@@ -119,7 +119,7 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
 
     await state.set_state(AdvertisementState.crypto.state)
 
-    balance_user = await datapro.prosessing_select_one_balance_user(
+    balance_user = await datapro.processing_select_one_balance_user(
         call.from_user.id, call_message[1]
     )
     crypto_rate = 1
@@ -385,7 +385,7 @@ async def advertisement_user_cryptocurrency_count(
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    balance_user = await datapro.prosessing_select_one_balance_user(
+    balance_user = await datapro.processing_select_one_balance_user(
         call.from_user.id, _crypto
     )
 
@@ -442,7 +442,7 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
         _currency = data["currency"]
         _crypto = data["crypto"]
 
-    balance_user = await datapro.prosessing_select_one_balance_user(
+    balance_user = await datapro.processing_select_one_balance_user(
         message.from_user.id, _crypto
     )
 
@@ -596,7 +596,7 @@ async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext
         crypto_rates = _crypto + _currency.replace("USD", "USDT")
         crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
 
-    message_amount = await datapro.prosessing_select_one_balance_user(
+    message_amount = await datapro.processing_select_one_balance_user(
         call.from_user.id, _crypto
     )
 
@@ -654,7 +654,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
         crypto_rates = _crypto + user.currency.upper().replace("USD", "USDT")
         crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
 
-    message_amount = await datapro.prosessing_select_one_balance_user(
+    message_amount = await datapro.processing_select_one_balance_user(
         message.from_user.id, _crypto
     )
 
@@ -974,7 +974,7 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
     )
     if not created:
         await state.finish()
-        balance_user = await datapro.prosessing_select_one_balance_user(
+        balance_user = await datapro.processing_select_one_balance_user(
             call.from_user.id, crypto
         )
         return await call.answer(

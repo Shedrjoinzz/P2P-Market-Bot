@@ -21,6 +21,7 @@ from .model import (
     PaymentInfo,
     UserInfo,
     UserPaymentInfo,
+    parse_payment_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -46,48 +47,6 @@ def _to_decimal(value) -> Decimal | None:
     except (InvalidOperation, ValueError, TypeError):
         return None
     return dec if dec.is_finite() else None
-
-
-def parse_payment_ids(raw) -> list[int]:
-    """Normalise a stored payment-method value to a list of Payments ids.
-
-    New rows store a JSON array ("[3, 7]"); legacy rows are CSV ("3,7").
-    Callers may also pass a list/tuple of ids or a single id. Unparseable
-    entries are skipped; order is preserved, duplicates removed.
-    """
-    if raw is None or isinstance(raw, bool):
-        return []
-    if isinstance(raw, (list, tuple, set)):
-        items = list(raw)
-    elif isinstance(raw, int):
-        items = [raw]
-    elif isinstance(raw, str):
-        stripped = raw.strip()
-        if not stripped:
-            return []
-        if stripped.startswith("["):
-            try:
-                parsed = json.loads(stripped)
-            except ValueError:
-                return []
-            if not isinstance(parsed, list):
-                return []
-            items = parsed
-        else:
-            items = stripped.split(",")
-    else:
-        return []
-    result: list[int] = []
-    for item in items:
-        if isinstance(item, bool):
-            continue
-        try:
-            value = int(item)
-        except (TypeError, ValueError):
-            continue
-        if value not in result:
-            result.append(value)
-    return result
 
 
 async def _record_ledger(
@@ -455,8 +414,8 @@ class DExecute:
             existing = set(
                 (
                     await session.execute(
-                        select(Models.CryptocurreencyRates.crypto).where(
-                            Models.CryptocurreencyRates.crypto.in_(set_list)
+                        select(Models.CryptocurrencyRates.crypto).where(
+                            Models.CryptocurrencyRates.crypto.in_(set_list)
                         )
                     )
                 )
@@ -477,7 +436,7 @@ class DExecute:
                 # Core table statement: the ORM bulk-update path insists on
                 # primary-key-addressed rows; we address by the unique
                 # `crypto` column instead and want plain executemany.
-                rates_table = Models.CryptocurreencyRates.__table__
+                rates_table = Models.CryptocurrencyRates.__table__
                 await session.execute(
                     update(rates_table)
                     .where(rates_table.c.crypto == bindparam("symbol"))
@@ -486,7 +445,7 @@ class DExecute:
                 )
             if inserts:
                 await session.execute(
-                    insert(Models.CryptocurreencyRates).values(
+                    insert(Models.CryptocurrencyRates).values(
                         crypto=bindparam("symbol"), price=bindparam("new_price")
                     ),
                     inserts,
@@ -568,8 +527,8 @@ class DExecute:
             try:
                 result = await session.execute(
                     select(
-                        Models.CryptocurreencyRates.crypto,
-                        Models.CryptocurreencyRates.price,
+                        Models.CryptocurrencyRates.crypto,
+                        Models.CryptocurrencyRates.price,
                     )
                 )
                 crypto_rates = result.fetchall()
@@ -589,8 +548,8 @@ class DExecute:
         async with pool.begin() as session:
             try:
                 result = await session.execute(
-                    select(Models.CryptocurreencyRates.price).where(
-                        Models.CryptocurreencyRates.crypto == cryptocurrency_rate
+                    select(Models.CryptocurrencyRates.price).where(
+                        Models.CryptocurrencyRates.crypto == cryptocurrency_rate
                     )
                 )
                 return result.scalar_one_or_none()

@@ -1,6 +1,6 @@
 """Price-parsing loop: fetch, error tolerance, cancellation, one full cycle.
 
-The loop (src/system/middlwares_bot/update_currency.py) talks to Binance
+The loop (src/system/middlewares/update_currency.py) talks to Binance
 through aiohttp; here the HTTP layer is faked so the behaviour of the
 module itself is verified deterministically.
 """
@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 
-from src.system.middlwares_bot import update_currency as uc
+from src.system.middlewares import update_currency as uc
 
 
 class FakeResponse:

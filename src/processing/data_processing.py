@@ -45,7 +45,7 @@ async def processing_select_crypto_balances(id_user: int) -> list:
     return wallet_active
 
 
-async def prosessing_select_one_balance_user(id_user: int, crypto: str):
+async def processing_select_one_balance_user(id_user: int, crypto: str):
     balance_user = await DExecute.select_one_balance_user(id_user, crypto)
     return balance_user
 

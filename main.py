@@ -9,8 +9,8 @@ from src.database.dbsession import dispose_engine
 from src.handlers import *
 from src.settings.set_commands import set_default_commands
 from src.system.deal_expiry import while_expire_orders
-from src.system.middlwares_bot.anti_spam import ThrottlingMiddleware
-from src.system.middlwares_bot.update_currency import while_method_update
+from src.system.middlewares.anti_spam import ThrottlingMiddleware
+from src.system.middlewares.update_currency import while_method_update
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)

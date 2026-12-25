@@ -17,7 +17,7 @@ from aiogram.dispatcher import FSMContext
 from aiogram.dispatcher.filters import Text
 
 from loader import dp
-from src.database.dbase import parse_payment_ids
+from src.database.model import parse_payment_ids
 from src.filters.filter import parse_finite_positive_float
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
