@@ -13,6 +13,7 @@ from .dbsession import create_session_pool
 from .model import (
     AmountCryptoInfo,
     BanInfo,
+    ListingInfo,
     Models,
     OfferInfo,
     OrderInfo,
@@ -484,6 +485,9 @@ class DExecute:
                 await session.aclose()
 
     async def add_listing_crypto(name) -> bool:
+        name = str(name).strip().upper()
+        if not name:
+            return False
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
@@ -509,6 +513,30 @@ class DExecute:
                 return False  # если не прошло проверку на валидность и т.п
             finally:
                 await session.aclose()  # закрываем ассинхронную сессию
+
+    async def update_listing_status(name: str, status: bool) -> bool:
+        """Enable/disable a listed coin; False if the coin is not listed."""
+        name = str(name).strip().upper()
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                update(Models.Listing)
+                .where(Models.Listing.name == name)
+                .values(status=status)
+            )
+            return result.rowcount == 1
+
+    async def select_all_listing_crypto() -> list:
+        """Every listing row (including disabled), for the admin screen."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.Listing).order_by(Models.Listing.name)
+            )
+            return [
+                ListingInfo(row.name, row.status, row.date)
+                for row in result.scalars().all()
+            ]
 
     async def select_all_crypto_rates() -> tuple:
         pool = await create_session_pool()

@@ -41,6 +41,22 @@ if Path.cwd() != BASE_DIR:
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
 
 
+def _parse_admin_ids() -> set[int]:
+    """Telegram user ids allowed to use admin commands (/addcoin etc.).
+
+    Empty by default: nobody is an admin until ADMIN_IDS is set explicitly.
+    """
+    result = set()
+    for part in os.getenv("ADMIN_IDS", "").replace(";", ",").split(","):
+        part = part.strip()
+        if part.isdigit():
+            result.add(int(part))
+    return result
+
+
+ADMIN_IDS: set[int] = _parse_admin_ids()
+
+
 def _build_database_url() -> str | None:
     direct = os.getenv("DATABASE_URL") or os.getenv("DB_URL")
     if direct:

@@ -110,6 +110,12 @@ class OrderInfo(NamedTuple):
     updated_at: datetime | None
 
 
+class ListingInfo(NamedTuple):
+    name: str | None
+    status: bool | None
+    date: date | None
+
+
 class Models:
     class Users(Base):
         __tablename__ = "users"
@@ -162,7 +168,7 @@ class Models:
     class Listing(Base):
         __tablename__ = "crypto_listing"
         id = Column(Integer, primary_key=True)
-        name = Column(Text)
+        name = Column(Text, unique=True, nullable=False)
         date = Column(Date)
         status = Column(Boolean)
 

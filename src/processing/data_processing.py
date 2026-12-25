@@ -269,6 +269,18 @@ async def processing_expire_orders(limit: int = 100) -> int:
     return await DExecute.expire_orders(limit=limit)
 
 
+async def processing_add_listing_crypto(name: str) -> bool:
+    return await DExecute.add_listing_crypto(name)
+
+
+async def processing_update_listing_status(name: str, status: bool) -> bool:
+    return await DExecute.update_listing_status(name, status)
+
+
+async def processing_select_all_listing_crypto() -> list:
+    return await DExecute.select_all_listing_crypto()
+
+
 async def processing_select_limitations_crypto(name: str) -> tuple | None:
     limits = await DExecute.select_limitations_crypto(name)
     return limits
