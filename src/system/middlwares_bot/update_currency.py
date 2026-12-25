@@ -23,16 +23,17 @@ async def _fetch_one_price(session, part: str):
                 logger.debug("No Binance price for %s: %s", part, data)
                 return None
             return data.get("symbol", part), float(price)
-    except Exception:
-        logger.warning("Failed to fetch price for %s", part, exc_info=True)
+    except Exception as exc:
+        # Compact one-liner (no traceback): when Binance is unreachable this
+        # fires for every pair every cycle and would flood the log.
+        logger.warning(
+            "Failed to fetch price for %s (%s: %s)", part, type(exc).__name__, exc
+        )
         return None
 
 
-async def update_cryptocurrency_price(parts: list) -> dict:
-    async with aiohttp.ClientSession() as session:
-        results = await asyncio.gather(
-            *(_fetch_one_price(session, part) for part in parts)
-        )
+async def update_cryptocurrency_price(parts: list, session) -> dict:
+    results = await asyncio.gather(*(_fetch_one_price(session, part) for part in parts))
     return {symbol: price for result in results if result for symbol, price in [result]}
 
 
@@ -64,24 +65,28 @@ def derive_cross_rates(rates: dict, coins) -> dict:
 
 
 async def while_method_update(flag):
-    while flag:
-        try:
-            _listing_crypto = await datapro.processing_select_listing_crypto()
-            _listpart_symbols = ("RUB", "USDT", "UAH", "EUR")
-            new_parts = []
-            if _listing_crypto:
-                for crypto in _listing_crypto:
-                    for part in _listpart_symbols:
-                        if crypto != part:  # skip nonsense pairs like USDTUSDT
-                            new_parts.append(crypto + part)
-            rates = await update_cryptocurrency_price(new_parts)
-            rates = derive_cross_rates(rates, _listing_crypto or ())
-            logger.debug("Updated rates: %s", rates)
-            await datapro.processing_update_currency(rates)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception(
-                "Cryptocurrency rate update cycle failed; retrying after delay"
-            )
-        await asyncio.sleep(10)
+    # One ClientSession for the task lifetime: the old code created (and
+    # threw away) a fresh session — new connection pool + TLS handshake —
+    # on every 10s cycle.
+    async with aiohttp.ClientSession() as session:
+        while flag:
+            try:
+                _listing_crypto = await datapro.processing_select_listing_crypto()
+                _listpart_symbols = ("RUB", "USDT", "UAH", "EUR")
+                new_parts = []
+                if _listing_crypto:
+                    for crypto in _listing_crypto:
+                        for part in _listpart_symbols:
+                            if crypto != part:  # skip nonsense pairs like USDTUSDT
+                                new_parts.append(crypto + part)
+                rates = await update_cryptocurrency_price(new_parts, session)
+                rates = derive_cross_rates(rates, _listing_crypto or ())
+                logger.debug("Updated rates: %s", rates)
+                await datapro.processing_update_currency(rates)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Cryptocurrency rate update cycle failed; retrying after delay"
+                )
+            await asyncio.sleep(10)

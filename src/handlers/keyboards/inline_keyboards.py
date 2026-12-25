@@ -1,6 +1,6 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from src.filters.filter import filter_decimal, one_crypto_rate
+from src.filters.filter import crypto_rate_from_map, filter_decimal
 from src.system.message_system import _messages
 
 
@@ -574,16 +574,16 @@ async def market_sell(lang_code, datapro, id_user):
     user_p2p_currency = await datapro.processing_select_user_p2p_market(id_user)
 
     crypto_listing = await datapro.processing_select_listing_crypto()
+    ad_counts = await datapro.processing_select_crypto_ad_counts()
+    rates_map = {
+        symbol: price
+        for symbol, price in (await datapro.processing_select_all_currency() or [])
+    }
 
     if user_p2p_currency:
         for cryptocurrency in crypto_listing:
-            user_max_rates_sell = (
-                await datapro.processing_select_count_create_type_crypto_advertisement(
-                    cryptocurrency
-                )
-            )
-            crypto_rate = await one_crypto_rate(
-                cryptocurrency, user_p2p_currency.currency_market, datapro
+            crypto_rate = crypto_rate_from_map(
+                cryptocurrency, user_p2p_currency.currency_market, rates_map
             )
             crypto_rate_and_currency_char = f"{crypto_rate}"
 
@@ -593,11 +593,8 @@ async def market_sell(lang_code, datapro, id_user):
             if user_p2p_currency.currency_market == "RUB":
                 crypto_rate_and_currency_char = f"{crypto_rate_and_currency_char}₽"
 
-            if user_max_rates_sell is None:
-                user_max_rates_sell = 0
-
             in1 = InlineKeyboardButton(
-                text=f"{cryptocurrency} • {crypto_rate_and_currency_char} • {user_max_rates_sell}",
+                text=f"{cryptocurrency} • {crypto_rate_and_currency_char} • {ad_counts.get(cryptocurrency, 0)}",
                 callback_data=f"p2pSellType_{cryptocurrency}",
             )
             inline_markup.add(in1)
@@ -920,16 +917,16 @@ async def market_buy(lang_code, datapro, id_user):
     user_p2p_currency = await datapro.processing_select_user_p2p_market(id_user)
 
     crypto_listing = await datapro.processing_select_listing_crypto()
+    ad_counts = await datapro.processing_select_crypto_ad_counts()
+    rates_map = {
+        symbol: price
+        for symbol, price in (await datapro.processing_select_all_currency() or [])
+    }
 
     if user_p2p_currency:
         for cryptocurrency in crypto_listing:
-            user_max_rates = (
-                await datapro.processing_select_count_create_type_crypto_advertisement(
-                    cryptocurrency
-                )
-            )
-            crypto_rate = await one_crypto_rate(
-                cryptocurrency, user_p2p_currency.currency_market, datapro
+            crypto_rate = crypto_rate_from_map(
+                cryptocurrency, user_p2p_currency.currency_market, rates_map
             )
             crypto_rate_and_currency_char = f"{crypto_rate}"
 
@@ -939,11 +936,8 @@ async def market_buy(lang_code, datapro, id_user):
             if user_p2p_currency.currency_market == "RUB":
                 crypto_rate_and_currency_char = f"{crypto_rate_and_currency_char}₽"
 
-            if user_max_rates is None:
-                user_max_rates = 0
-
             in1 = InlineKeyboardButton(
-                text=f"{cryptocurrency} • {crypto_rate_and_currency_char} • {user_max_rates}",
+                text=f"{cryptocurrency} • {crypto_rate_and_currency_char} • {ad_counts.get(cryptocurrency, 0)}",
                 callback_data=f"p2pBuyType_{cryptocurrency}",
             )
             inline_markup.add(in1)

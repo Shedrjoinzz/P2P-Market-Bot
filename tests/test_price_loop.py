@@ -74,17 +74,6 @@ class FetchOnePriceTests(unittest.IsolatedAsyncioTestCase):
             await uc._fetch_one_price(session, "SOLUSDT")
 
 
-class FakeClientSession:
-    def __init__(self, handler):
-        self._handler = handler
-
-    async def __aenter__(self):
-        return FakeSession(self._handler)
-
-    async def __aexit__(self, *args):
-        return False
-
-
 class UpdatePricesTests(unittest.IsolatedAsyncioTestCase):
     async def test_mixed_results_keep_only_valid(self):
         def handler(part):
@@ -92,10 +81,9 @@ class UpdatePricesTests(unittest.IsolatedAsyncioTestCase):
                 return FakeResponse({"symbol": part, "price": "150.0"})
             return FakeResponse({"code": -1121, "msg": "Invalid symbol."})
 
-        with mock.patch.object(
-            uc.aiohttp, "ClientSession", lambda: FakeClientSession(handler)
-        ):
-            rates = await uc.update_cryptocurrency_price(["SOLUSDT", "FAKEUSDT"])
+        rates = await uc.update_cryptocurrency_price(
+            ["SOLUSDT", "FAKEUSDT"], FakeSession(handler)
+        )
         self.assertEqual(rates, {"SOLUSDT": 150.0})
 
 
@@ -114,7 +102,7 @@ class FullCycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_cycle_builds_parts_derives_and_upserts(self):
         captured = {}
 
-        async def fake_fetch(parts):
+        async def fake_fetch(parts, session=None):
             captured["parts"] = list(parts)
             return {
                 "SOLUSDT": 150.0,

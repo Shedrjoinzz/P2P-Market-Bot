@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import bindparam, delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.system import check_crypto
@@ -443,30 +443,54 @@ class DExecute:
             return True
 
     async def update_currency(set_list: dict) -> None:
-        if set_list:
-            pool = await create_session_pool()
-            async with pool.begin() as session:
-                try:
-                    for name, price in set_list.items():
-                        selected_data = await session.execute(
-                            select(Models.CryptocurreencyRates).where(
-                                Models.CryptocurreencyRates.crypto == name
-                            )
+        """Bulk-upsert price rows: one SELECT plus executemany UPDATE/INSERT.
+
+        The previous implementation issued a SELECT and an UPDATE or INSERT
+        per symbol (80 statements for 40 symbols every 10s pricing cycle).
+        """
+        if not set_list:
+            return
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            existing = set(
+                (
+                    await session.execute(
+                        select(Models.CryptocurreencyRates.crypto).where(
+                            Models.CryptocurreencyRates.crypto.in_(set_list)
                         )
-                        _data = selected_data.scalar_one_or_none()
-                        if _data:
-                            await session.execute(
-                                update(Models.CryptocurreencyRates)
-                                .where(Models.CryptocurreencyRates.crypto == name)
-                                .values(crypto=name, price=price)
-                            )
-                        else:
-                            await session.merge(
-                                Models.CryptocurreencyRates(crypto=name, price=price)
-                            )
-                    await session.commit()
-                finally:
-                    await session.aclose()
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            updates = [
+                {"symbol": name, "new_price": price}
+                for name, price in set_list.items()
+                if name in existing
+            ]
+            inserts = [
+                {"symbol": name, "new_price": price}
+                for name, price in set_list.items()
+                if name not in existing
+            ]
+            if updates:
+                # Core table statement: the ORM bulk-update path insists on
+                # primary-key-addressed rows; we address by the unique
+                # `crypto` column instead and want plain executemany.
+                rates_table = Models.CryptocurreencyRates.__table__
+                await session.execute(
+                    update(rates_table)
+                    .where(rates_table.c.crypto == bindparam("symbol"))
+                    .values(price=bindparam("new_price")),
+                    updates,
+                )
+            if inserts:
+                await session.execute(
+                    insert(Models.CryptocurreencyRates).values(
+                        crypto=bindparam("symbol"), price=bindparam("new_price")
+                    ),
+                    inserts,
+                )
 
     async def select_listing_crypto() -> tuple:
         pool = await create_session_pool()
@@ -857,16 +881,46 @@ class DExecute:
                 # `if result:` was always true (Result object); a deleted or
                 # foreign payment id yields payment_info=None — return None.
                 if payment_info is not None:
-                    return PaymentInfo(
-                        payment_info.payment_title,
-                        payment_info.payment_type,
-                        payment_info.payment_currency,
-                        payment_info.payment_method,
-                        payment_info.payment_data,
-                    )
+                    return DExecute._payment_info_of(payment_info)
 
             finally:
                 await session.aclose()
+
+    @staticmethod
+    def _payment_info_of(row) -> PaymentInfo:
+        return PaymentInfo(
+            row.payment_title,
+            row.payment_type,
+            row.payment_currency,
+            row.payment_method,
+            row.payment_data,
+        )
+
+    async def select_payments_by_ids(id_user: int, payment_ids) -> dict:
+        """{payment_id: PaymentInfo} for records owned by id_user.
+
+        One IN query instead of a round-trip per payment method.
+        Unknown or foreign ids are simply absent from the result.
+        """
+        ids = []
+        for raw in payment_ids or []:
+            try:
+                ids.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        if not ids:
+            return {}
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.Payments).where(
+                    Models.Payments.id_user == id_user,
+                    Models.Payments.id.in_(ids),
+                )
+            )
+            return {
+                row.id: DExecute._payment_info_of(row) for row in result.scalars().all()
+            }
 
     async def select_user_p2p_market(id_user: int) -> tuple:
         pool = await create_session_pool()
@@ -1114,15 +1168,25 @@ class DExecute:
         async with pool.begin() as session:
             try:
                 result = await session.execute(
-                    select(Models.Advertisement).where(
-                        Models.Advertisement.crypto == cryptocurreny
-                    )
+                    select(func.count())
+                    .select_from(Models.Advertisement)
+                    .where(Models.Advertisement.crypto == cryptocurreny)
                 )
-                count_create_type_crypto = result.fetchall()
-                if count_create_type_crypto:
-                    return len(count_create_type_crypto)
+                count = result.scalar_one()
+                return count or None
             finally:
                 await session.aclose()
+
+    async def select_crypto_ad_counts() -> dict:
+        """{crypto: advertisement count} for every crypto, one GROUP BY query."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.Advertisement.crypto, func.count()).group_by(
+                    Models.Advertisement.crypto
+                )
+            )
+            return {crypto: count for crypto, count in result.all()}
 
     async def select_offer(id_offer: int, id_user: int | None = None) -> tuple | None:
         """Return the offer tuple, or None if it does not exist.

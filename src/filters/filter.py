@@ -151,3 +151,21 @@ async def one_crypto_rate(crypto, currency, datapro):
     # None means the symbol is not in cryptocurrency_rates yet; propagate it
     # instead of letting callers do arithmetic on None.
     return crypto_rate
+
+
+def crypto_rate_from_map(crypto, currency, rates_map):
+    """one_crypto_rate lookup against a pre-fetched {symbol: price} map.
+
+    Identical semantics to one_crypto_rate (including the 0 fallback for
+    unsupported currency/coin combos and None for not-yet-priced symbols),
+    but without a DB round-trip per coin.
+    """
+    if currency.lower() == "usd" and crypto == "USDT":
+        return 1
+    if (
+        (currency.lower() == "usd" and crypto != "USDT")
+        or currency.lower() == "rub"
+        or (currency.lower() != "usd" and crypto == "USDT")
+    ):
+        return rates_map.get(crypto + currency.replace("USD", "USDT"))
+    return 0

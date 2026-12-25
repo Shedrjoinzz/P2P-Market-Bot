@@ -116,6 +116,10 @@ async def processing_select_payment_info(id_user: int, _id: int) -> tuple | None
     return payment_info
 
 
+async def processing_select_payments_by_ids(id_user: int, payment_ids) -> dict:
+    return await DExecute.select_payments_by_ids(id_user, payment_ids)
+
+
 async def processing_update_payment_title(
     id_user: int, _id: int, payment_title: str
 ) -> None:
@@ -293,3 +297,7 @@ async def processing_select_count_create_type_crypto_advertisement(
         await DExecute.select_count_create_type_crypto_advertisement(cryptocurrency)
     )
     return countCreateTypeCryptoAdvertisement
+
+
+async def processing_select_crypto_ad_counts() -> dict:
+    return await DExecute.select_crypto_ad_counts()
