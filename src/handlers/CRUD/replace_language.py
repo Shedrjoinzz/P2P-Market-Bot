@@ -2,6 +2,7 @@ from aiogram import types
 from aiogram.dispatcher.filters import Text
 
 from loader import dp
+from src.database.model import normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
 from src.system.message_system import _messages
@@ -22,6 +23,13 @@ async def set_language_bot(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
     lang_code = call.data.split("_")[1]
+    if normalize_lang_code(lang_code) != lang_code:
+        # callback_data is client-controlled: never write/index an
+        # unsupported language (it would KeyError every later screen).
+        return await call.answer(
+            _messages["message"][user.lang_code]["unsupported_language"],
+            show_alert=True,
+        )
 
     await datapro.processing_update_language_bot(
         id_user=call.from_user.id, lang_code=lang_code

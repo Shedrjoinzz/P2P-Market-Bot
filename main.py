@@ -7,8 +7,10 @@ from aiogram.utils.exceptions import NetworkError, ValidationError
 from loader import bot, dp
 from src.database.dbsession import dispose_engine
 from src.handlers import *
+from src.processing import data_processing as datapro
 from src.settings.set_commands import set_default_commands
 from src.system.deal_expiry import while_expire_orders
+from src.system.message_system import _messages
 from src.system.middlewares.anti_spam import ThrottlingMiddleware
 from src.system.middlewares.update_currency import while_method_update
 
@@ -24,7 +26,7 @@ async def on_startup(dispatcher):
     global _rates_task, _orders_task
     _rates_task = asyncio.create_task(while_method_update(True))
     _orders_task = asyncio.create_task(while_expire_orders(True))
-    await set_default_commands(dispatcher)
+    await set_default_commands(dispatcher, _messages.get("commands", {}))
 
 
 async def on_shutdown(dispatcher):
@@ -53,13 +55,21 @@ async def global_error_handler(update, exception):
         update,
         exc_info=(type(exception), exception, exception.__traceback__),
     )
+    lang_code = "en"
+    try:
+        from_user = getattr(update, "from_user", None)
+        if from_user is not None:
+            user = await datapro.processing_select_all_info_user(from_user.id)
+            if user is not None:
+                lang_code = user.lang_code
+    except Exception:
+        logger.debug("Could not resolve language for error reply", exc_info=True)
+    text = _messages["message"][lang_code]["error_generic"]
     try:
         if isinstance(update, types.Message):
-            await update.answer("An error occurred. Please try again later.")
+            await update.answer(text)
         elif isinstance(update, types.CallbackQuery):
-            await update.answer(
-                "An error occurred. Please try again later.", show_alert=True
-            )
+            await update.answer(text, show_alert=True)
     except Exception:
         logger.debug("Failed to notify user about unhandled error", exc_info=True)
     return True

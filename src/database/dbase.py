@@ -21,6 +21,7 @@ from .model import (
     PaymentInfo,
     UserInfo,
     UserPaymentInfo,
+    normalize_lang_code,
     parse_payment_ids,
 )
 
@@ -205,7 +206,7 @@ class DExecute:
                         user.negative_reviews,
                         user.date,
                         user.currency,
-                        user.lang_code,
+                        normalize_lang_code(user.lang_code),
                     )
             finally:
                 await session.aclose()
@@ -237,7 +238,7 @@ class DExecute:
                         positive_reviews=args[4],
                         negative_reviews=args[5],
                         date=args[6],
-                        lang_code=args[7],
+                        lang_code=normalize_lang_code(args[7]),
                         currency=args[8],
                     )
                 )
@@ -609,6 +610,13 @@ class DExecute:
                 await session.aclose()
 
     async def update_language_bot(id_user: int, lang_code: str) -> None:
+        if normalize_lang_code(lang_code) != lang_code:
+            # Refuse unsupported codes instead of poisoning the stored
+            # language (every handler indexes _messages by it).
+            logger.warning(
+                "Refused unsupported lang_code %r for user %s", lang_code, id_user
+            )
+            return
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:

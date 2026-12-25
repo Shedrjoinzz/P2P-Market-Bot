@@ -86,6 +86,23 @@ def parse_payment_ids(raw) -> list[int]:
     return result
 
 
+SUPPORTED_LANG_CODES = frozenset({"ru", "en"})
+DEFAULT_LANG_CODE = "en"
+
+
+def normalize_lang_code(lang_code) -> str:
+    """Return a supported UI language code, falling back to English.
+
+    Values outside the supported set (legacy rows, or forged
+    callback_data in the language switcher) must never reach
+    _messages[...] indexing in handlers, which would KeyError on
+    every screen.
+    """
+    if isinstance(lang_code, str) and lang_code in SUPPORTED_LANG_CODES:
+        return lang_code
+    return DEFAULT_LANG_CODE
+
+
 class PaymentInfo(NamedTuple):
     """Order produced by select_payment_info."""
 
