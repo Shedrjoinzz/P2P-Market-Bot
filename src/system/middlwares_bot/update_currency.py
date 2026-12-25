@@ -15,7 +15,14 @@ async def _fetch_one_price(session, part: str):
             timeout=aiohttp.ClientTimeout(total=10),
         ) as response:
             data = await response.json()
-            return data["symbol"], float(data["price"])
+            price = data.get("price")
+            if price is None:
+                # Binance error payload ({"code": .., "msg": ..}) for pairs
+                # that do not exist; expected for many coin x fiat combos
+                # (cross derivation covers them), so keep it at debug level.
+                logger.debug("No Binance price for %s: %s", part, data)
+                return None
+            return data.get("symbol", part), float(price)
     except Exception:
         logger.warning("Failed to fetch price for %s", part, exc_info=True)
         return None
