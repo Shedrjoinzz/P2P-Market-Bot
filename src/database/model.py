@@ -1,4 +1,4 @@
-from sqlalchemy import Column, BigInteger, Integer, Text, Date, Numeric, Boolean, DOUBLE_PRECISION
+from sqlalchemy import Column, BigInteger, Integer, Text, Date, Numeric, Boolean, DOUBLE_PRECISION, UniqueConstraint
 from sqlalchemy.orm import declarative_base
 
 
@@ -9,7 +9,7 @@ class Models:
     class Users(Base):
         __tablename__ = 'users'
         id = Column(Integer, primary_key=True)
-        id_user = Column(BigInteger)
+        id_user = Column(BigInteger, unique=True)
         name = Column(Text)
         lastname = Column(Text)
         username = Column(Text)
@@ -50,7 +50,7 @@ class Models:
 
     class CryptocurreencyRates(Base):
         __tablename__ = 'cryptocurrency_rates'
-        crypto = Column(Text)
+        crypto = Column(Text, unique=True)
         id = Column(Integer, primary_key=True, autoincrement=True)
         price = Column(DOUBLE_PRECISION)
 
@@ -63,6 +63,7 @@ class Models:
 
     class CryptoBalance(Base):
         __tablename__ = 'crypto_balance'
+        __table_args__ = (UniqueConstraint('id_user', 'crypto', name='uq_crypto_balance_user_crypto'),)
         id = Column(Integer, primary_key=True)
         crypto = Column(Text)
         balance = Column(Numeric(precision=18, scale=8)) # точность 18, масштаб 8

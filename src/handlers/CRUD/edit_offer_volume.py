@@ -1,3 +1,5 @@
+import math
+
 from aiogram import types
 from aiogram.dispatcher.filters import Text
 from aiogram.dispatcher import FSMContext
@@ -24,12 +26,22 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
 
     _offer = await datapro.processing_select_offer(int(call_msg[1]))
 
+    if _offer is None:
+        await state.finish()
+        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+
     crypto_rate = await one_crypto_rate(_offer[1], _offer[2], datapro)
+
+    if crypto_rate is None:
+        await state.finish()
+        return await call.answer(_messages['message'][user[8]]['error_ad_crypto_rate'], show_alert=True)
 
     crypto_balance = _offer[4]
 
     if _offer[11] == 'sell':
-        crypto_balance = await datapro.prosessing_select_one_balance_user(call.from_user.id, _offer[1])
+        # Max editable volume = free balance + amount already escrowed in this ad.
+        free_balance = await datapro.prosessing_select_one_balance_user(call.from_user.id, _offer[1]) or 0
+        crypto_balance = float(free_balance) + float(_offer[4])
         
     currency_balance = f"{float(crypto_balance)*float(crypto_rate)}"
 
@@ -59,9 +71,27 @@ async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
         _id_offer = data['id_offer']
 
     _offer = await datapro.processing_select_offer(_id_offer)
+
+    if _offer is None:
+        await state.finish()
+        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+
     balance_user = await datapro.prosessing_select_one_balance_user(call.from_user.id, _offer[1])
 
-    await datapro.processing_update_crypto_volume_offer(call.from_user.id, _id_offer, balance_user)
+    if _offer[11] == 'sell':
+        # "Max" = free balance + already-escrowed volume; the DB layer debits
+        # only the delta, so the escrowed part is not charged twice.
+        target_volume = float(balance_user or 0) + float(_offer[4])
+    else:
+        target_volume = balance_user if balance_user is not None else _offer[4]
+
+    updated = await datapro.processing_update_crypto_volume_offer(call.from_user.id, _id_offer, target_volume)
+
+    if not updated:
+        await state.finish()
+        return await call.answer(_messages['message'][user[8]]['error_insufficient_balance'].format(
+            balance_user if balance_user is not None else 0, _offer[1]
+        ), show_alert=True)
 
     await call.answer(_messages['message'][user[8]]['success_edit_volume'], show_alert=False)
     await state.finish()
@@ -79,24 +109,39 @@ async def message_new_crypto_volume_offer(message: types.Message, state: FSMCont
 
     _offer = await datapro.processing_select_offer(_id_offer)
 
+    if _offer is None:
+        await state.finish()
+        return await message.answer(_messages['message'][user[8]]['offer_not_found'])
+
     balance_user = await datapro.prosessing_select_one_balance_user(message.from_user.id, _offer[1])
-    
+
     crypto_rate = await one_crypto_rate(_offer[1], _offer[2], datapro)
 
     min_crypto_count_ad, min_currency_count_ad = await amount_balance_min_and_max(_offer[1], user[7], crypto_rate)
 
+    if min_crypto_count_ad is None:
+        return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
+
     try:
         message_amount = float(message.text)
-        if _offer[11] == 'sell':
-            if message_amount > balance_user:
-                return await message.answer(_messages['message'][user[8]]['error_message_total_balance_max'].format(balance_user, _offer[1]))
+        if not math.isfinite(message_amount) or message_amount <= 0:
+            return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
 
-            if message_amount < min_crypto_count_ad:                
+        if _offer[11] == 'sell':
+            # No free-balance pre-check here: the DB layer atomically debits
+            # only the increase over the already-escrowed volume (and refunds
+            # decreases), so comparing against the free balance would reject
+            # valid edits. False below means the delta could not be covered.
+            if message_amount < min_crypto_count_ad:
                 return await message.answer(_messages['message'][user[8]]['error_message_total_balance_min'].format(min_crypto_count_ad, _offer[1], min_currency_count_ad))
     except Exception:
         return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
-    
-    await datapro.processing_update_crypto_volume_offer(message.from_user.id, _id_offer, message_amount)
+
+    updated = await datapro.processing_update_crypto_volume_offer(message.from_user.id, _id_offer, message_amount)
+
+    if not updated:
+        available = float(balance_user or 0) + float(_offer[4]) if _offer[11] == 'sell' else balance_user
+        return await message.answer(_messages['message'][user[8]]['error_message_total_balance_max'].format(available, _offer[1]))
  
     await message.answer(_messages['message'][user[8]]['success_edit_volume'],
                          reply_markup = await ikb.back_to_offer(user[8], _id_offer, page))

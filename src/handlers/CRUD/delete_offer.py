@@ -22,13 +22,15 @@ async def offer_delete(call: types.CallbackQuery):
 async def offer_delete_yes(call: types.CallbackQuery):
     call_msg = call.data.split('_')
 
-    offer = await datapro.processing_select_offer(int(call_msg[1]))
-    
-    await datapro.processing_minus_crypto_balance(call.from_user.id, offer[1], offer[4], method=False)
-
-    await datapro.processing_delete_offer(call.from_user.id, int(call_msg[1]))
-
     user = await datapro.processing_select_all_info_user(call.from_user.id)
+
+    # Atomic: refunds the escrow (sell ads only) and deletes in one transaction.
+    # The old code credited the full volume for every offer — including buy ads
+    # that were never debited — and crashed if the offer no longer existed.
+    deleted = await datapro.processing_delete_offer_with_refund(call.from_user.id, int(call_msg[1]))
+
+    if not deleted:
+        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
 
     await call.answer(_messages['message'][user[8]]['success_delete_offer'])
 

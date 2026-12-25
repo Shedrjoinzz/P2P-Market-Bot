@@ -3,6 +3,8 @@ from aiogram.dispatcher.filters import Text
 from aiogram.dispatcher import FSMContext
 from aiogram import exceptions
 
+import math
+
 from datetime import datetime
 
 
@@ -49,6 +51,9 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
         crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
 
     min_crypto_count_ad, min_currency_count_ad = await amount_balance_min_and_max(call_message[1], user[7], crypto_rate)
+
+    if min_crypto_count_ad is None:
+        return await call.answer(_messages['message'][user[8]]['error_ad_crypto_rate'], show_alert=True)
 
     if call_message[1] == "USDT":
         min_crypto_count_ad = 1
@@ -210,6 +215,8 @@ async def advertisement_user_cryptocurrency_rate_message(message: types.Message,
 
     try:
         user_crypto_rate = float(message.text)
+        if not math.isfinite(user_crypto_rate):
+            raise ValueError("rate must be finite")
         if _call_message == 'usd':
             min_crypto_rate_symbol_currency = f'${min_crypto_rate:.2f}'
             max_crypto_rate_symbol_currency = f'${max_crypto_rate:.2f}'
@@ -308,17 +315,25 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
 
     min_crypto_count_ad, min_currency_count_ad = await amount_balance_min_and_max(_crypto, user[7], crypto_rate)
 
+    if min_crypto_count_ad is None:
+        return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
+
     try:
         message_amount = float(message.text)
+        if not math.isfinite(message_amount) or message_amount <= 0:
+            return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
 
         if _type_add == 'sell':
-            if message_amount > balance_user:
-                return await message.answer(_messages['message'][user[8]]['error_message_total_balance_max'].format(balance_user, _crypto))
+            if balance_user is None or message_amount > balance_user:
+                return await message.answer(_messages['message'][user[8]]['error_message_total_balance_max'].format(balance_user if balance_user is not None else 0, _crypto))
 
             if message_amount < min_crypto_count_ad:                
                 return await message.answer(_messages['message'][user[8]]['error_message_total_balance_min'].format(min_crypto_count_ad, _crypto, min_currency_count_ad))
         
         crypto_limits = await datapro.processing_select_limitations_crypto(_crypto)
+
+        if _type_add == 'buy' and crypto_limits is None:
+            return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
 
         if _type_add == 'buy':
             if message_amount > crypto_limits[0]:
@@ -552,9 +567,9 @@ async def call_verification_and_confirmation(call: types.CallbackQuery, state: F
 
     for number, payment in enumerate(payment_method):
         pay = await datapro.processing_select_payment_info(call.from_user.id, int(payment))
-        account_number = ''
-        if account_number:
-            account_number = '*' + pay[0][-4:]
+        if pay is None:
+            continue
+        account_number = '*' + pay[4][-4:] if pay[4] else ''
         _payment_method += f'{number+1}) {pay[3]} {account_number}\n'
 
     _amount_time = ""
@@ -604,7 +619,10 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
 
     payment_method = ','.join(payment_method)
 
-    await datapro.processing_add_advertisement(crypto,
+    # Escrow is settled inside this call's single transaction: for sell ads the
+    # amount is atomically debited (balance >= count) together with the insert.
+    # False means insufficient balance / no balance row — nothing was created.
+    created = await datapro.processing_add_advertisement(crypto,
                                                currency,
                                                crypto_rates,
                                                count,
@@ -616,8 +634,13 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
                                                call.from_user.id,
                                                type_add,
                                                limit_deals)
-    # await datapro.processing_minus_crypto_balance(call.from_user.id, crypto, count)
-    
+    if not created:
+        await state.finish()
+        balance_user = await datapro.prosessing_select_one_balance_user(call.from_user.id, crypto)
+        return await call.answer(_messages['message'][user[8]]['error_insufficient_balance'].format(
+            balance_user if balance_user is not None else 0, crypto
+        ), show_alert=True)
+
     await state.finish()
     await call.answer(_messages['message'][user[8]]['alert_success_create_offer'], show_alert=False)
     await call.message.edit_text(_messages['message'][user[8]]['select_type_ad'],

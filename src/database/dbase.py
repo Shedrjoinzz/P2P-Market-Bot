@@ -1,4 +1,5 @@
 import asyncio
+from decimal import Decimal, InvalidOperation
 
 from datetime import datetime, timedelta
 
@@ -8,6 +9,17 @@ from sqlalchemy.exc import IntegrityError
 from .dbsession import create_session_pool
 from .model import Models
 from src.system import check_crypto
+
+
+def _to_decimal(value) -> Decimal | None:
+    """Convert user/DB numeric input to a finite Decimal, or None if invalid."""
+    if isinstance(value, bool):
+        return None
+    try:
+        dec = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    return dec if dec.is_finite() else None
 
 
 class DExecute:
@@ -123,24 +135,64 @@ class DExecute:
             finally:
                 await session.aclose()
 
-    async def update_crypto_balance(id_user: int, crypto: int, amount, method: bool) -> None:
+    async def update_crypto_balance(id_user: int, crypto: str, amount, method: bool = True) -> bool:
+        """Atomically debit (method=True) or credit (method=False) a balance.
+
+        The debit is a single conditional UPDATE guarded by ``balance >= amount``,
+        so concurrent debits cannot overdraw the account or lose an update
+        (the previous read-modify-write with floats could do both).
+        Returns False on insufficient funds / invalid amount / missing row (debit);
+        a credit creates the balance row if it does not exist yet.
+        """
+        amount_dec = _to_decimal(amount)
+        if amount_dec is None or amount_dec <= 0:
+            return False
+
         pool = await create_session_pool()
         async with pool.begin() as session:
-            try:
-                result = await session.execute(select(Models.CryptoBalance.balance).where(Models.CryptoBalance.id_user == id_user,
-                                                                         Models.CryptoBalance.crypto == crypto))
-                # print(result.scalar())
-                balance = result.scalar_one()
-                if method:
-                    await session.execute(update(Models.CryptoBalance).where(Models.CryptoBalance.id_user == id_user,
-                                                                            Models.CryptoBalance.crypto == crypto).values(balance=float(balance)-float(amount)))
-                if method == False:
-                    await session.execute(update(Models.CryptoBalance).where(Models.CryptoBalance.id_user == id_user,
-                                                                            Models.CryptoBalance.crypto == crypto).values(balance=float(balance)+float(amount)))
-                await session.commit()
-            finally:
-                await session.aclose()
+            if method:
+                result = await session.execute(
+                    update(Models.CryptoBalance)
+                    .where(
+                        Models.CryptoBalance.id_user == id_user,
+                        Models.CryptoBalance.crypto == crypto,
+                        Models.CryptoBalance.balance >= amount_dec,
+                    )
+                    .values(balance=Models.CryptoBalance.balance - amount_dec)
+                )
+                return result.rowcount == 1
 
+            result = await session.execute(
+                update(Models.CryptoBalance)
+                .where(
+                    Models.CryptoBalance.id_user == id_user,
+                    Models.CryptoBalance.crypto == crypto,
+                )
+                .values(balance=Models.CryptoBalance.balance + amount_dec)
+            )
+            if result.rowcount == 1:
+                return True
+
+            # No balance row yet: create it with the credited amount.
+            try:
+                await session.execute(
+                    insert(Models.CryptoBalance).values(
+                        id_user=id_user, crypto=crypto, balance=amount_dec
+                    )
+                )
+            except IntegrityError:
+                # A concurrent transaction created the row first; credit it instead.
+                await session.rollback()
+                result = await session.execute(
+                    update(Models.CryptoBalance)
+                    .where(
+                        Models.CryptoBalance.id_user == id_user,
+                        Models.CryptoBalance.crypto == crypto,
+                    )
+                    .values(balance=Models.CryptoBalance.balance + amount_dec)
+                )
+                return result.rowcount == 1
+            return True
 
     async def update_currency(set_list: dict) -> None:
         if set_list:
@@ -181,7 +233,7 @@ class DExecute:
         async with pool.begin() as session:
             try:
                 result = await session.execute(select(Models.Listing.name).where(Models.Listing.name == name)) # берём имя криптовалюты для проверки
-                is_cryptoname = result.scalar()
+                is_cryptoname = result.scalars().first()
                 if is_cryptoname: # если есть криптовалюта в бд то НЕ добавляем
                     return False
                 currenc = await check_crypto.check_current(name) # Если её нет в бд то проверяем на валидность отправляя запрос {name}RUB по API Binance
@@ -208,17 +260,19 @@ class DExecute:
 
 
     async def select_one_crypto_rates(cryptocurrency_rate):
+        """Return the stored price, or None if the symbol is not in the table yet.
+
+        scalar_one() used to raise NoResultFound for a not-yet-listed symbol,
+        crashing the handler; callers must handle None.
+        """
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
                 result = await session.execute(select(Models.CryptocurreencyRates.price).where(Models.CryptocurreencyRates.crypto == cryptocurrency_rate))
-                crypto_rate = result.scalar_one()
-                if crypto_rate:
-                    return crypto_rate
+                return result.scalar_one_or_none()
 
             finally:
                 await session.aclose()
-
 
     async def select_all_balances(id_user: int) -> list:
         pool = await create_session_pool()
@@ -306,32 +360,64 @@ class DExecute:
             id_user: int,
             type_add: str,
             limit_deals: list,
-            ) -> None:
+            ) -> bool:
+        """Create an advertisement, escrowing the seller's crypto for sell ads.
+
+        For ``type_add == "sell"`` the amount is debited from the seller's
+        balance in the *same transaction* as the insert, via a single
+        conditional UPDATE (``balance >= count``). If the balance is
+        insufficient or the balance row does not exist, nothing is inserted
+        and False is returned — closing the race where several sell ads could
+        be created against one balance (the debit used to be commented out
+        in the handler). Buy ads are not debited: the buyer pays in fiat.
+
+        Returns True only if the advertisement row was committed.
+        """
+        count_dec = _to_decimal(count)
+        rate_dec = _to_decimal(crypto_rates)
+        try:
+            limit_min_dec = _to_decimal(limit_deals[0])
+            limit_max_dec = _to_decimal(limit_deals[1])
+        except (TypeError, IndexError, KeyError):
+            return False
+        if None in (count_dec, rate_dec, limit_min_dec, limit_max_dec):
+            return False
+        if count_dec <= 0 or rate_dec <= 0 or limit_min_dec <= 0 or limit_max_dec < limit_min_dec:
+            return False
+
+        if isinstance(payment_method, (list, tuple)):
+            payment_method = ",".join(str(p) for p in payment_method)
+
         pool = await create_session_pool()
         async with pool.begin() as session:
-            try:
-                result = await session.execute(select(func.count()).where(Models.Advertisement.id_user == id_user))
-                
-                orders = result.scalar_one_or_none()
+            if type_add == "sell":
+                debit = await session.execute(
+                    update(Models.CryptoBalance)
+                    .where(
+                        Models.CryptoBalance.id_user == id_user,
+                        Models.CryptoBalance.crypto == crypto,
+                        Models.CryptoBalance.balance >= count_dec,
+                    )
+                    .values(balance=Models.CryptoBalance.balance - count_dec)
+                )
+                if debit.rowcount != 1:
+                    return False
 
-                await session.execute(insert(Models.Advertisement).values(
-                    crypto=crypto,
-                    currency=currency,
-                    crypto_rates=crypto_rates,
-                    count=count,
-                    payment_method=payment_method,
-                    amount_time=amount_time,
-                    date=date,
-                    advertisement=advertisement,
-                    status=status,
-                    id_user=id_user,
-                    type_add=type_add,
-                    limit_deals_min=limit_deals[0],
-                    limit_deals_max=limit_deals[1]))
-                await session.commit()
-            finally:
-                await session.aclose()
-
+            await session.execute(insert(Models.Advertisement).values(
+                crypto=crypto,
+                currency=currency,
+                crypto_rates=float(rate_dec),
+                count=count_dec,
+                payment_method=payment_method,
+                amount_time=amount_time,
+                date=date,
+                advertisement=advertisement,
+                status=status,
+                id_user=id_user,
+                type_add=type_add,
+                limit_deals_min=float(limit_min_dec),
+                limit_deals_max=float(limit_max_dec)))
+            return True
 
     async def select_payments_method(id_user: int, _all: bool) -> (tuple | None):
         pool = await create_session_pool()
@@ -339,7 +425,7 @@ class DExecute:
             try:
                 result = await session.execute(select(Models.Payments).where(Models.Payments.id_user == id_user))
                 if _all:
-                    user_payment = result.scalar()
+                    user_payment = result.scalars().first()
                     if user_payment:
                         return user_payment.payment_currency, user_payment.payment_data, user_payment.payment_method, user_payment.payment_title, user_payment.payment_type, user_payment.id
 
@@ -356,7 +442,9 @@ class DExecute:
             try:
                 result = await session.execute(select(Models.Payments).where(Models.Payments.id_user == id_user, Models.Payments.id == _id))
                 payment_info = result.scalar_one_or_none()
-                if result:
+                # `if result:` was always true (Result object); a deleted or
+                # foreign payment id yields payment_info=None — return None.
+                if payment_info is not None:
                     return payment_info.payment_title, payment_info.payment_type, payment_info.payment_currency, payment_info.payment_method, payment_info.payment_data
 
             finally:
@@ -368,7 +456,7 @@ class DExecute:
         async with pool.begin() as session:
             try:
                 result = await session.execute(select(Models.P2PMarketUser).where(Models.P2PMarketUser.id_user == id_user))
-                p2p_user_market = result.scalar()
+                p2p_user_market = result.scalars().first()
 
                 if p2p_user_market:
                     return p2p_user_market.agreement, p2p_user_market.currency_market
@@ -469,7 +557,7 @@ class DExecute:
             try:
                 result = await session.execute(select(Models.Advertisement).where(Models.Advertisement.id_user == id_user,
                                                                                   Models.Advertisement.crypto == crypto))
-                amount = result.scalar()
+                amount = result.scalars().first()
                 if amount:
                     return amount.count, amount.crypto
                 
@@ -527,13 +615,21 @@ class DExecute:
                 await session.aclose()
     
 
-    async def select_offer(id_offer: int) -> tuple:
+    async def select_offer(id_offer: int, id_user: int | None = None) -> tuple | None:
+        """Return the offer tuple, or None if it does not exist.
+
+        When ``id_user`` is given the offer must also belong to that user
+        (owner-scoped read; prevents enumerating other users' offers by id).
+        """
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                result = await session.execute(select(Models.Advertisement).where(Models.Advertisement.id == id_offer))
-                advertisement = result.scalar_one()
-                if advertisement:
+                stmt = select(Models.Advertisement).where(Models.Advertisement.id == id_offer)
+                if id_user is not None:
+                    stmt = stmt.where(Models.Advertisement.id_user == id_user)
+                result = await session.execute(stmt)
+                advertisement = result.scalar_one_or_none()
+                if advertisement is not None:
                     return (advertisement.id, advertisement.crypto, advertisement.currency, advertisement.crypto_rates,
                             advertisement.count, advertisement.payment_method, advertisement.amount_time, advertisement.date,
                             advertisement.advertisement, advertisement.status, advertisement.id_user, advertisement.type_add,
@@ -564,18 +660,71 @@ class DExecute:
             finally:
                 await session.aclose()
     
-    async def update_crypto_volume(id_user: int, id_offer: int, new_crypto_volume) -> None:
+    async def update_crypto_volume(id_user: int, id_offer: int, new_crypto_volume) -> bool:
+        """Change an offer's volume, settling the escrow difference atomically.
+
+        For sell offers: increasing the volume debits the difference from the
+        balance (conditional UPDATE, fails cleanly if insufficient), decreasing
+        refunds the difference. Returns False if the offer does not exist /
+        does not belong to the user / the extra escrow cannot be covered.
+        """
+        new_dec = _to_decimal(new_crypto_volume)
+        if new_dec is None or new_dec <= 0:
+            return False
+
         pool = await create_session_pool()
         async with pool.begin() as session:
-            try:
-                print(new_crypto_volume)
-                await session.execute(update(Models.Advertisement).where(
+            result = await session.execute(
+                select(Models.Advertisement)
+                .where(
                     Models.Advertisement.id_user == id_user,
-                    Models.Advertisement.id == id_offer).values(count=new_crypto_volume))
-                await session.commit()
-            finally:
-                await session.aclose()
-    
+                    Models.Advertisement.id == id_offer,
+                )
+                .with_for_update()
+            )
+            offer = result.scalar_one_or_none()
+            if offer is None:
+                return False
+
+            if offer.type_add == "sell":
+                old_dec = _to_decimal(offer.count)
+                if old_dec is None:
+                    return False
+                delta = new_dec - old_dec
+                if delta > 0:
+                    debit = await session.execute(
+                        update(Models.CryptoBalance)
+                        .where(
+                            Models.CryptoBalance.id_user == id_user,
+                            Models.CryptoBalance.crypto == offer.crypto,
+                            Models.CryptoBalance.balance >= delta,
+                        )
+                        .values(balance=Models.CryptoBalance.balance - delta)
+                    )
+                    if debit.rowcount != 1:
+                        return False
+                elif delta < 0:
+                    refund = -delta
+                    credited = await session.execute(
+                        update(Models.CryptoBalance)
+                        .where(
+                            Models.CryptoBalance.id_user == id_user,
+                            Models.CryptoBalance.crypto == offer.crypto,
+                        )
+                        .values(balance=Models.CryptoBalance.balance + refund)
+                    )
+                    if credited.rowcount == 0:
+                        await session.execute(
+                            insert(Models.CryptoBalance).values(
+                                id_user=id_user, crypto=offer.crypto, balance=refund
+                            )
+                        )
+
+            result = await session.execute(update(Models.Advertisement).where(
+                Models.Advertisement.id_user == id_user,
+                Models.Advertisement.id == id_offer).values(count=new_dec))
+            return result.rowcount == 1
+
     async def update_crypto_limit(id_user: int, id_offer: int, new_min_limit: float, new_max_limit: float) -> None:
         pool = await create_session_pool()
         async with pool.begin() as session:
@@ -623,13 +772,60 @@ class DExecute:
             finally:
                 await session.aclose()
 
-    
+
+    async def delete_offer_with_refund(id_user: int, id_offer: int) -> bool:
+        """Delete an offer and refund its escrow in one transaction.
+
+        Only sell offers hold escrow (debited at creation), so only they are
+        refunded — the old handler credited the full volume for *every*
+        deleted offer, including buy ads that were never debited.
+        Returns False (no refund, no delete) if the offer is missing or
+        belongs to another user; a repeated delete is therefore a no-op
+        instead of minting money twice.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.Advertisement)
+                .where(
+                    Models.Advertisement.id_user == id_user,
+                    Models.Advertisement.id == id_offer,
+                )
+                .with_for_update()
+            )
+            offer = result.scalar_one_or_none()
+            if offer is None:
+                return False
+
+            if offer.type_add == "sell":
+                amount = _to_decimal(offer.count) or Decimal("0")
+                if amount > 0:
+                    credited = await session.execute(
+                        update(Models.CryptoBalance)
+                        .where(
+                            Models.CryptoBalance.id_user == id_user,
+                            Models.CryptoBalance.crypto == offer.crypto,
+                        )
+                        .values(balance=Models.CryptoBalance.balance + amount)
+                    )
+                    if credited.rowcount == 0:
+                        await session.execute(
+                            insert(Models.CryptoBalance).values(
+                                id_user=id_user, crypto=offer.crypto, balance=amount
+                            )
+                        )
+
+            deleted = await session.execute(delete(Models.Advertisement).where(
+                Models.Advertisement.id_user == id_user,
+                Models.Advertisement.id == id_offer))
+            return deleted.rowcount == 1
+
     async def select_limitations_crypto(name: str) -> (tuple | None):
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
                 result = await session.execute(select(Models.LimitationsCrypto).where(Models.LimitationsCrypto.name == name))
-                limits = result.scalar()
+                limits = result.scalars().first()
                 if limits:
                     return limits.limit_buy, limits.limit_sell
             finally:

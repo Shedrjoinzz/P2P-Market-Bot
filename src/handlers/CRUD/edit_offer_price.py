@@ -19,6 +19,10 @@ async def call(call: types.CallbackQuery, state: FSMContext):
     
     offer = await datapro.processing_select_offer(id_offer)
 
+    if offer is None:
+        await state.finish()
+        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+
     await state.set_state(EditOfferPrice.new_crypto_rate.state)
 
     _type_add = offer[11]

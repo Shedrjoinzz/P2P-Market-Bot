@@ -3,31 +3,44 @@ import asyncio
 
 
 async def filter_decimal(num):
+    """Format a Decimal-compatible value without trailing zeros.
+
+    Raises ValueError on invalid input (the old bare ``except: pass`` left
+    ``dec`` unbound and crashed with UnboundLocalError). Callers rendering
+    legacy DB values should catch ValueError and fall back to str(value).
+    """
     try:
-        dec = decimal.Decimal(num)
-    except:
-        pass
-    
+        dec = num if isinstance(num, decimal.Decimal) else decimal.Decimal(str(num))
+    except (decimal.InvalidOperation, ValueError, TypeError) as exc:
+        raise ValueError(f"not a decimal number: {num!r}") from exc
+    if not dec.is_finite():
+        raise ValueError(f"not a finite decimal number: {num!r}")
+
     tup = dec.as_tuple()
     delta = len(tup.digits) + tup.exponent
     digits = ''.join(str(d) for d in tup.digits)
-    
+
     if delta <= 0:
         zeros = abs(tup.exponent) - len(tup.digits)
         val = '0.' + ('0'*zeros) + digits
-    
+
     else:
         val = digits[:delta] + ('0'*tup.exponent) + '.' + digits[delta:]
-    
-    val = val.rstrip('0')
-    
-    if val[-1] == '.':
-        val = val[:-1]
-    
-    return val
 
+    val = val.rstrip('0')
+
+    if val.endswith('.'):
+        val = val[:-1]
+
+    sign = '-' if dec.is_signed() and dec != 0 else ''
+    return sign + val
 
 async def amount_balance_min_and_max(crypto, currency_user, crypto_rate):
+    if not crypto_rate:
+        # Missing (None) or zero stored rate: callers must handle (None, None)
+        # instead of crashing on a division/comparison with None.
+        return None, None
+
     min_crypto_count_ad = None
     min_currency_count_ad = None
 
@@ -78,8 +91,9 @@ async def one_crypto_rate(crypto, currency, datapro):
 
 
 
-    if currency.lower() == "usd" and crypto != "USDT" or currency.lower() == "rub" or currency.lower() != "usd" and crypto == "USDT": 
+    if (currency.lower() == "usd" and crypto != "USDT") or currency.lower() == "rub" or (currency.lower() != "usd" and crypto == "USDT"): 
         crypto_rate = await datapro.processing_select_one_crypto_rates(_crypto_rate)
 
-    print(_crypto_rate, crypto_rate)
+    # None means the symbol is not in cryptocurrency_rates yet; propagate it
+    # instead of letting callers do arithmetic on None.
     return crypto_rate

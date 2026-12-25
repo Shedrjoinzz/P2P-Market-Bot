@@ -34,12 +34,22 @@ async def offer(call: types.CallbackQuery):
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    offer = await datapro.processing_select_offer(id_offer)
+    offer = await datapro.processing_select_offer(id_offer, call.from_user.id)
+
+    if offer is None:
+        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
 
     label_pay = ''
-    
+
     for index, payments in enumerate(offer[5].split(',')):
-        payment = await datapro.processing_select_payment_info(call.from_user.id, int(payments))
+        if not payments.strip():
+            continue
+        try:
+            payment = await datapro.processing_select_payment_info(call.from_user.id, int(payments))
+        except ValueError:
+            continue
+        if payment is None:
+            continue
         label_pay += f'{index+1}) {payment[3]} *{payment[4][-4:]}\n'
 
     key_method_time =  'time_min'
@@ -71,7 +81,10 @@ async def offer(call: types.CallbackQuery):
     label_isActive_advertisement = _messages['message'][user[8]][json_key_method_active]
 
 
-    valume = await filter_decimal(offer[4])
+    try:
+        valume = await filter_decimal(offer[4])
+    except ValueError:
+        valume = str(offer[4])
 
     type_add_message = _messages['button'][user[8]][offer[11]]
 

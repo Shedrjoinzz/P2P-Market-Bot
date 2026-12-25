@@ -21,9 +21,14 @@ async def call_edit_payment_offer(call: types.CallbackQuery, state: FSMContext):
 
     offer = await datapro.processing_select_offer(int(call_msg[1]))
 
+    if offer is None:
+        await state.finish()
+        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+
     list_payment_id = []
-    for i in offer[5].split(','):
-        list_payment_id.append(int(i))
+    for i in (offer[5] or '').split(','):
+        if i.strip():
+            list_payment_id.append(int(i))
 
     async with state.proxy() as data:
         data['id_offer'] = int(call_msg[1])

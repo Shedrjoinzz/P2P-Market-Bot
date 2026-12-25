@@ -23,6 +23,9 @@ async def call_give_payment(call: types.CallbackQuery):
 
     payment_info = await datapro.processing_select_payment_info(call.from_user.id, int(_id_payment))
 
+    if payment_info is None:
+        return await call.answer(_messages['message'][user[8]]['payment_not_found'], show_alert=True)
+
     title = payment_info[0]
     if title is None:
         title = _messages['message'][user[8]]['not_specific_title_payment']
