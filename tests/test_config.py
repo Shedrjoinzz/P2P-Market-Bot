@@ -23,10 +23,18 @@ class ConfigTests(unittest.TestCase):
             except RuntimeError as exc:
                 required = None
                 require_error = str(exc)
+            try:
+                db_required = config.require_database_url()
+                db_error = None
+            except RuntimeError as exc:
+                db_required = None
+                db_error = str(exc)
             return {
                 **{k: getattr(config, k) for k in ("BOT_TOKEN", "DATABASE_URL", "url")},
                 "required": required,
                 "require_error": require_error,
+                "db_required": db_required,
+                "db_error": db_error,
             }
         finally:
             for k, v in saved.items():
@@ -60,6 +68,38 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(
             values["DATABASE_URL"],
             "postgresql+asyncpg://alice:secret@db.local:5433/p2p",
+        )
+
+    def test_missing_database_url_is_none_and_require_raises(self):
+        # No localhost defaults any more: without DATABASE_URL/POSTGRES_*
+        # the URL stays None and require_database_url() explains what to set.
+        values = self._reload_with(
+            {},
+            removes=(
+                "DATABASE_URL", "DB_URL",
+                "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST",
+                "POSTGRES_DB", "POSTGRES_PORT",
+                "DB_USER", "DB_PASSWORD", "DB_HOST", "DB_NAME", "DB_PORT",
+            ),
+        )
+        self.assertIsNone(values["DATABASE_URL"])
+        self.assertIsNone(values["db_required"])
+        self.assertIn("DATABASE_URL", values["db_error"])
+        self.assertIn(".env.example", values["db_error"])
+
+    def test_postgres_password_is_url_quoted(self):
+        values = self._reload_with(
+            {
+                "POSTGRES_USER": "alice",
+                "POSTGRES_PASSWORD": "p@ss:word",
+                "POSTGRES_HOST": "db.local",
+                "POSTGRES_DB": "p2p",
+            },
+            removes=("DATABASE_URL", "DB_URL"),
+        )
+        self.assertEqual(
+            values["DATABASE_URL"],
+            "postgresql+asyncpg://alice:p%40ss%3Aword@db.local:5432/p2p",
         )
 
     def test_missing_token_raises_actionable_error(self):

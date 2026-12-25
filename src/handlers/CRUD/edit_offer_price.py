@@ -26,51 +26,51 @@ async def call(call: types.CallbackQuery, state: FSMContext):
 
     if offer is None:
         await state.finish()
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
     await state.set_state(EditOfferPrice.new_crypto_rate.state)
 
-    _type_add = offer[11]
+    _type_add = offer.type_add
 
-    _crypto = offer[1]
+    _crypto = offer.crypto
 
-    if offer[2] == 'USD':
-        _crypto = offer[1]+'USDT'
+    if offer.currency == 'USD':
+        _crypto = offer.crypto+'USDT'
 
     crypto_rate = 0
 
-    _crypto_rate = offer[1]+offer[2]
+    _crypto_rate = offer.crypto+offer.currency
 
 
-    if offer[2].lower() == "usd" and offer[1] == "USDT":
+    if offer.currency.lower() == "usd" and offer.crypto == "USDT":
         crypto_rate = 1
 
-    if offer[2].lower() == "usdt" and _crypto != "USDT" or offer[2].lower() == "rub" or offer[2].lower() != "usdt" and _crypto == "USDT": 
+    if offer.currency.lower() == "usdt" and _crypto != "USDT" or offer.currency.lower() == "rub" or offer.currency.lower() != "usdt" and _crypto == "USDT": 
         crypto_rate = await datapro.processing_select_one_crypto_rates(_crypto_rate)
 
     async with state.proxy() as data:
-        data['id_offer'] = offer[0]
+        data['id_offer'] = offer.id
         data['new_crypto_rate'] = crypto_rate
         data['page'] = call.data.split('_')[2]
 
     if crypto_rate is None:
         await state.finish()
-        return await call.answer(_messages['message'][user[8]]['error_ad_crypto_rate'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['error_ad_crypto_rate'], show_alert=True)
 
-    if offer[2].lower() == 'usd':
+    if offer.currency.lower() == 'usd':
         crypto_rate = f'${crypto_rate}'
-    if offer[2].lower() == 'rub':
+    if offer.currency.lower() == 'rub':
         crypto_rate = f'{crypto_rate}₽'
 
     try:
-        await call.message.edit_text(_messages['message'][user[8]]['select_currency_ad_rate_message'].format(
-            offer[2],
-            _messages['message'][user[8]][f'select_cryptocurrency_ad_type_message_{_type_add}'],
-            offer[1],
+        await call.message.edit_text(_messages['message'][user.lang_code]['select_currency_ad_rate_message'].format(
+            offer.currency,
+            _messages['message'][user.lang_code][f'select_cryptocurrency_ad_type_message_{_type_add}'],
+            offer.crypto,
             crypto_rate,
-            offer[1],
+            offer.crypto,
             crypto_rate
-        ), reply_markup = await ikb.edit_offer_crypto_rate(user[8], 'title_fixed_select', offer[0], int(call.data.split('_')[2])))
+        ), reply_markup = await ikb.edit_offer_crypto_rate(user.lang_code, 'title_fixed_select', offer.id, int(call.data.split('_')[2])))
     except Exception:
         logger.debug("Could not refresh edit-rate message", exc_info=True)
 
@@ -87,13 +87,13 @@ async def advertisement_user_cryptocurrency_rate_message(message: types.Message,
     if offer is None:
         user = await datapro.processing_select_all_info_user(message.from_user.id)
         await state.finish()
-        return await message.answer(_messages['message'][user[8]]['offer_not_found'])
+        return await message.answer(_messages['message'][user.lang_code]['offer_not_found'])
 
-    _type_add = offer[11]
+    _type_add = offer.type_add
 
-    call_message = offer[2]
+    call_message = offer.currency
 
-    _crypto = offer[1]
+    _crypto = offer.crypto
 
     user = await datapro.processing_select_all_info_user(message.from_user.id)
 
@@ -107,7 +107,7 @@ async def advertisement_user_cryptocurrency_rate_message(message: types.Message,
         crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
     
     if crypto_rate is None:
-        return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
+        return await message.answer(_messages['message'][user.lang_code]['error_ad_crypto_rate'])
 
     crypto_rate_devision = crypto_rate / 2
     min_crypto_rate = crypto_rate - crypto_rate_devision
@@ -128,14 +128,14 @@ async def advertisement_user_cryptocurrency_rate_message(message: types.Message,
             max_crypto_rate_symbol_currency = f'{max_crypto_rate:.2f}₽'
 
         if user_crypto_rate < min_crypto_rate or user_crypto_rate > max_crypto_rate:
-            return await message.answer(_messages['message'][user[8]]['message_ad_min_and_max_crypto_rate'].format(
+            return await message.answer(_messages['message'][user.lang_code]['message_ad_min_and_max_crypto_rate'].format(
                 min_crypto_rate_symbol_currency,
                 max_crypto_rate_symbol_currency
             ))
 
     except Exception:
         logger.exception("Invalid crypto rate input from user %s", message.from_user.id)
-        return await message.answer(_messages['message'][user[8]]['error_ad_crypto_rate'])
+        return await message.answer(_messages['message'][user.lang_code]['error_ad_crypto_rate'])
 
     async with state.proxy() as data:
         data['new_crypto_rate'] = user_crypto_rate
@@ -148,14 +148,14 @@ async def advertisement_user_cryptocurrency_rate_message(message: types.Message,
         crypto_rate = f'{crypto_rate}₽'
 
     
-    await message.answer(_messages['message'][user[8]]['select_currency_ad_rate_message'].format(
+    await message.answer(_messages['message'][user.lang_code]['select_currency_ad_rate_message'].format(
         call_message,
-        _messages['message'][user[8]][f'select_cryptocurrency_ad_type_message_{_type_add}'],
+        _messages['message'][user.lang_code][f'select_cryptocurrency_ad_type_message_{_type_add}'],
         _crypto,
         crypto_rate,
         _crypto,
         user_crypto_rate
-    ), reply_markup = await ikb.edit_offer_crypto_rate(user[8], False, id_offer, page))
+    ), reply_markup = await ikb.edit_offer_crypto_rate(user.lang_code, False, id_offer, page))
 
 
 @dp.callback_query_handler(Text(startswith='saveEditPrice_'), state=EditOfferPrice.new_crypto_rate.state)
@@ -169,6 +169,6 @@ async def call_save_edit_price(call: types.CallbackQuery, state: FSMContext):
 
     if not updated:
         user = await datapro.processing_select_all_info_user(call.from_user.id)
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
     await main_offer(call)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from src.settings.config import DATABASE_URL
+from src.settings.config import require_database_url
 
 # Один engine и один sessionmaker на процесс (раньше create_async_engine
 # вызывался на каждый запрос в DExecute, а pool никогда не диспоузился).
@@ -14,7 +14,7 @@ def get_engine():
     global _engine, _sessionmaker
     if _engine is None:
         _engine = create_async_engine(
-            DATABASE_URL,
+            require_database_url(),
             pool_pre_ping=True,
         )
         _sessionmaker = async_sessionmaker(

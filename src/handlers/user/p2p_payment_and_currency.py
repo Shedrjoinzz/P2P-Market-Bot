@@ -12,5 +12,5 @@ async def p2p_payment_currency(call: types.CallbackQuery):
     
     currency_market = await datapro.processing_select_user_p2p_market(call.from_user.id)
     
-    await call.message.edit_text(_messages['message'][user[8]]['p2p_currency_payment_message'],
-                                 reply_markup = await ikb.market_payment_currency(user[8], currency_market[1]))
+    await call.message.edit_text(_messages['message'][user.lang_code]['p2p_currency_payment_message'],
+                                 reply_markup = await ikb.market_payment_currency(user.lang_code, currency_market[1]))

@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tests.dbsupport import AsyncDbTestCase
 
 from src.database.dbase import DExecute
+from src.database.model import Models
 from src.processing import data_processing as datapro
 from src.system import check_crypto
 from utils.logger.factory import LoggerFactory, LoggerFavtory, loggers
@@ -62,10 +63,29 @@ class OwnerScopeTests(AsyncDbTestCase):
 
     async def test_update_payment_offer_validation(self):
         ad_id = await self._insert_ad(user=1)
+        for pid in (5, 7):
+            await self._insert(
+                Models.Payments,
+                id=pid, id_user=1, payment_method="1", payment_type="card",
+                payment_data="1234567890", payment_title="t", payment_currency="RUB",
+            )
+        await self._insert(
+            Models.Payments,
+            id=9, id_user=2, payment_method="1", payment_type="card",
+            payment_data="1234567890", payment_title="t", payment_currency="RUB",
+        )
         self.assertFalse(await DExecute.update_crypto_payment(1, ad_id, ""))
         self.assertFalse(await DExecute.update_crypto_payment(1, ad_id, "   "))
         self.assertFalse(await DExecute.update_crypto_payment(2, ad_id, "5"))
+        # Foreign payment id (owned by user 2) is rejected.
+        self.assertFalse(await DExecute.update_crypto_payment(1, ad_id, "5,9"))
+        self.assertFalse(await DExecute.update_crypto_payment(1, ad_id, [999]))
         self.assertTrue(await DExecute.update_crypto_payment(1, ad_id, "5,7"))
+        offer = await DExecute.select_offer(ad_id, id_user=1)
+        self.assertEqual(offer.payment_method, "[5, 7]")
+        self.assertTrue(await DExecute.update_crypto_payment(1, ad_id, [7]))
+        offer = await DExecute.select_offer(ad_id, id_user=1)
+        self.assertEqual(offer.payment_method, "[7]")
 
 
 class DeadCodeTests(unittest.TestCase):

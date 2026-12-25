@@ -19,8 +19,8 @@ async def my_offers(call: types.CallbackQuery):
     page = int(call.data.split('_')[1])
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    await call.message.edit_text(_messages['message'][user[8]]['offers_manager'],
-                                 reply_markup = await ikb.offers(user[8], datapro, call.from_user.id, page))
+    await call.message.edit_text(_messages['message'][user.lang_code]['offers_manager'],
+                                 reply_markup = await ikb.offers(user.lang_code, datapro, call.from_user.id, page))
 
 
 @dp.callback_query_handler(Text(startswith='BackFromEditOffer_'), state=[EditOfferPrice, EditOfferVolume, EditOfferLimit, EditOfferPayment, EditOfferTime])
@@ -41,11 +41,11 @@ async def offer(call: types.CallbackQuery):
     offer = await datapro.processing_select_offer(id_offer, call.from_user.id)
 
     if offer is None:
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
     label_pay = ''
 
-    for index, payments in enumerate(offer[5].split(',')):
+    for index, payments in enumerate(offer.payment_method.split(',')):
         if not payments.strip():
             continue
         try:
@@ -57,12 +57,12 @@ async def offer(call: types.CallbackQuery):
         label_pay += f'{index+1}) {payment[3]} *{payment[4][-4:]}\n'
 
     key_method_time =  'time_min'
-    if offer[6] == 1:
+    if offer.amount_time == 1:
         key_method_time = 'time_hour'
-    label_time = _messages['button'][user[8]][key_method_time].format(offer[6])
+    label_time = _messages['button'][user.lang_code][key_method_time].format(offer.amount_time)
 
 
-    status_offer = offer[8]
+    status_offer = offer.advertisement
 
     json_key_method_active = 'active_ad'
 
@@ -76,40 +76,40 @@ async def offer(call: types.CallbackQuery):
         if call_status_offer[2] == 'False':
             status_offer = True
 
-        await datapro.processing_update_status_offer(call.from_user.id, offer[0], status_offer)
+        await datapro.processing_update_status_offer(call.from_user.id, offer.id, status_offer)
 
     if status_offer == False:
         json_key_method_active = 'deactive_ad'
 
 
-    label_isActive_advertisement = _messages['message'][user[8]][json_key_method_active]
+    label_isActive_advertisement = _messages['message'][user.lang_code][json_key_method_active]
 
 
     try:
-        valume = await filter_decimal(offer[4])
+        valume = await filter_decimal(offer.count)
     except ValueError:
-        valume = str(offer[4])
+        valume = str(offer.count)
 
-    type_add_message = _messages['button'][user[8]][offer[11]]
+    type_add_message = _messages['button'][user.lang_code][offer.type_add]
 
     try:
-        await call.message.edit_text(_messages['message'][user[8]]['offer_info'].format(
-            offer[0],
-            offer[0],
+        await call.message.edit_text(_messages['message'][user.lang_code]['offer_info'].format(
+            offer.id,
+            offer.id,
             type_add_message,
-            offer[1],
-            offer[2],
-            offer[3],
-            offer[2],
+            offer.crypto,
+            offer.currency,
+            offer.crypto_rates,
+            offer.currency,
             valume,
-            offer[1],
-            offer[12],
-            offer[2],
-            offer[13],
-            offer[2],
+            offer.crypto,
+            offer.limit_deals_min,
+            offer.currency,
+            offer.limit_deals_max,
+            offer.currency,
             label_pay,
             label_time,
             label_isActive_advertisement
-        ), reply_markup = await ikb.view_offer(user[8], status_offer, offer[0], page))
+        ), reply_markup = await ikb.view_offer(user.lang_code, status_offer, offer.id, page))
     except Exception:
         logger.debug("Could not update offer message", exc_info=True)

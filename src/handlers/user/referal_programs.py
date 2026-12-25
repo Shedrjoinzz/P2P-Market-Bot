@@ -12,6 +12,6 @@ async def information_referal_program(call: types.CallbackQuery):
     
     referrals = await datapro.processing_select_all_referrals(call.from_user.id)
 
-    await call.message.edit_text(_messages['message'][user[8]]['referrals_information'].format(id_user=call.from_user.id, referrals=referrals),
-                                 reply_markup = await ikb.back_to_setting(user[8]))
+    await call.message.edit_text(_messages['message'][user.lang_code]['referrals_information'].format(id_user=call.from_user.id, referrals=referrals),
+                                 reply_markup = await ikb.back_to_setting(user.lang_code))
 

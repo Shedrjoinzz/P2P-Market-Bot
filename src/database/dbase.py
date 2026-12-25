@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from decimal import Decimal, InvalidOperation
 
@@ -8,7 +9,7 @@ from sqlalchemy import select, insert, update, delete, func
 from sqlalchemy.exc import IntegrityError
 
 from .dbsession import create_session_pool
-from .model import Models
+from .model import AmountCryptoInfo, BanInfo, Models, OfferInfo, P2pMarketInfo, PaymentInfo, UserInfo, UserPaymentInfo
 from src.system import check_crypto
 
 
@@ -24,6 +25,60 @@ def _to_decimal(value) -> Decimal | None:
     except (InvalidOperation, ValueError, TypeError):
         return None
     return dec if dec.is_finite() else None
+
+
+def parse_payment_ids(raw) -> list[int]:
+    """Normalise a stored payment-method value to a list of Payments ids.
+
+    New rows store a JSON array ("[3, 7]"); legacy rows are CSV ("3,7").
+    Callers may also pass a list/tuple of ids or a single id. Unparseable
+    entries are skipped; order is preserved, duplicates removed.
+    """
+    if raw is None or isinstance(raw, bool):
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    elif isinstance(raw, int):
+        items = [raw]
+    elif isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return []
+        if stripped.startswith('['):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                return []
+            if not isinstance(parsed, list):
+                return []
+            items = parsed
+        else:
+            items = stripped.split(',')
+    else:
+        return []
+    result: list[int] = []
+    for item in items:
+        if isinstance(item, bool):
+            continue
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if value not in result:
+            result.append(value)
+    return result
+
+
+async def _record_ledger(session, id_user, crypto, amount, reason, offer_id=None, idempotency_key=None) -> None:
+    """Append a ledger row inside the caller's transaction (signed amount)."""
+    await session.execute(insert(Models.LedgerTransaction).values(
+        id_user=id_user,
+        crypto=crypto,
+        amount=amount,
+        reason=reason,
+        offer_id=offer_id,
+        idempotency_key=idempotency_key,
+    ))
 
 
 class DExecute:
@@ -48,7 +103,7 @@ class DExecute:
                 user = result.scalar_one_or_none()
                 
                 if user:
-                    return user.id_user, user.name, user.lastname, user.username, user.positive_reviews, user.negative_reviews, user.date, user.currency, user.lang_code
+                    return UserInfo(user.id_user, user.name, user.lastname, user.username, user.positive_reviews, user.negative_reviews, user.date, user.currency, user.lang_code)
             finally:
                 await session.aclose()
 
@@ -60,7 +115,7 @@ class DExecute:
                 user = result.scalar_one_or_none()
 
                 if user:
-                    return user.id_user, user.discription, user.date
+                    return BanInfo(user.id_user, user.discription, user.date)
             finally:
                 await session.aclose()
 
@@ -172,7 +227,10 @@ class DExecute:
                     )
                     .values(balance=Models.CryptoBalance.balance - amount_dec)
                 )
-                return result.rowcount == 1
+                if result.rowcount == 1:
+                    await _record_ledger(session, id_user, crypto, -amount_dec, 'balance_debit')
+                    return True
+                return False
 
             result = await session.execute(
                 update(Models.CryptoBalance)
@@ -183,6 +241,7 @@ class DExecute:
                 .values(balance=Models.CryptoBalance.balance + amount_dec)
             )
             if result.rowcount == 1:
+                await _record_ledger(session, id_user, crypto, amount_dec, 'balance_credit')
                 return True
 
             # No balance row yet: create it with the credited amount.
@@ -203,7 +262,11 @@ class DExecute:
                     )
                     .values(balance=Models.CryptoBalance.balance + amount_dec)
                 )
-                return result.rowcount == 1
+                if result.rowcount == 1:
+                    await _record_ledger(session, id_user, crypto, amount_dec, 'balance_credit')
+                    return True
+                return False
+            await _record_ledger(session, id_user, crypto, amount_dec, 'balance_credit')
             return True
 
     async def update_currency(set_list: dict) -> None:
@@ -369,6 +432,7 @@ class DExecute:
             id_user: int,
             type_add: str,
             limit_deals: list,
+            idempotency_key: str | None = None,
             ) -> bool:
         """Create an advertisement, escrowing the seller's crypto for sell ads.
 
@@ -380,7 +444,14 @@ class DExecute:
         be created against one balance (the debit used to be commented out
         in the handler). Buy ads are not debited: the buyer pays in fiat.
 
-        Returns True only if the advertisement row was committed.
+        Payment ids are stored as a JSON array and must all belong to the
+        user. When ``idempotency_key`` is given, replaying the same creation
+        (double-tap / Telegram redelivery) returns True without inserting or
+        debiting again; the key is recorded in the ledger row written in the
+        same transaction (``escrow_debit`` for sell, ``offer_created`` for buy).
+
+        Returns True only if the advertisement row was committed (or the
+        idempotent replay of an already-committed creation).
         """
         count_dec = _to_decimal(count)
         rate_dec = _to_decimal(crypto_rates)
@@ -394,39 +465,81 @@ class DExecute:
         if count_dec <= 0 or rate_dec <= 0 or limit_min_dec <= 0 or limit_max_dec < limit_min_dec:
             return False
 
-        if isinstance(payment_method, (list, tuple)):
-            payment_method = ",".join(str(p) for p in payment_method)
+        payment_ids = parse_payment_ids(payment_method)
+        if not payment_ids:
+            logger.warning("add_advertisement rejected: no valid payment ids from user %s", id_user)
+            return False
 
         pool = await create_session_pool()
-        async with pool.begin() as session:
-            if type_add == "sell":
-                debit = await session.execute(
-                    update(Models.CryptoBalance)
-                    .where(
-                        Models.CryptoBalance.id_user == id_user,
-                        Models.CryptoBalance.crypto == crypto,
-                        Models.CryptoBalance.balance >= count_dec,
+        try:
+            async with pool.begin() as session:
+                if idempotency_key is not None:
+                    existing = await session.execute(
+                        select(Models.LedgerTransaction.id).where(
+                            Models.LedgerTransaction.idempotency_key == idempotency_key
+                        )
                     )
-                    .values(balance=Models.CryptoBalance.balance - count_dec)
+                    if existing.first() is not None:
+                        logger.info("add_advertisement replay ignored (idempotency_key=%s)", idempotency_key)
+                        return True
+
+                owned = await session.execute(
+                    select(Models.Payments.id).where(
+                        Models.Payments.id_user == id_user,
+                        Models.Payments.id.in_(payment_ids),
+                    )
                 )
-                if debit.rowcount != 1:
+                if set(owned.scalars().all()) != set(payment_ids):
+                    logger.warning(
+                        "add_advertisement rejected: payment ids %s not owned by user %s",
+                        payment_ids, id_user,
+                    )
                     return False
 
-            await session.execute(insert(Models.Advertisement).values(
-                crypto=crypto,
-                currency=currency,
-                crypto_rates=float(rate_dec),
-                count=count_dec,
-                payment_method=payment_method,
-                amount_time=amount_time,
-                date=date,
-                advertisement=advertisement,
-                status=status,
-                id_user=id_user,
-                type_add=type_add,
-                limit_deals_min=float(limit_min_dec),
-                limit_deals_max=float(limit_max_dec)))
-            return True
+                if type_add == "sell":
+                    debit = await session.execute(
+                        update(Models.CryptoBalance)
+                        .where(
+                            Models.CryptoBalance.id_user == id_user,
+                            Models.CryptoBalance.crypto == crypto,
+                            Models.CryptoBalance.balance >= count_dec,
+                        )
+                        .values(balance=Models.CryptoBalance.balance - count_dec)
+                    )
+                    if debit.rowcount != 1:
+                        return False
+
+                inserted = await session.execute(insert(Models.Advertisement).values(
+                    crypto=crypto,
+                    currency=currency,
+                    crypto_rates=float(rate_dec),
+                    count=count_dec,
+                    payment_method=json.dumps(payment_ids),
+                    amount_time=amount_time,
+                    date=date,
+                    advertisement=advertisement,
+                    status=status,
+                    id_user=id_user,
+                    type_add=type_add,
+                    limit_deals_min=float(limit_min_dec),
+                    limit_deals_max=float(limit_max_dec)).returning(Models.Advertisement.id))
+                new_offer_id = inserted.scalar_one()
+
+                if type_add == "sell":
+                    await _record_ledger(session, id_user, crypto, -count_dec, 'escrow_debit',
+                                         offer_id=new_offer_id, idempotency_key=idempotency_key)
+                else:
+                    await _record_ledger(session, id_user, crypto, Decimal("0"), 'offer_created',
+                                         offer_id=new_offer_id, idempotency_key=idempotency_key)
+                return True
+        except IntegrityError:
+            # A concurrent submission carrying the same idempotency key won
+            # the race (unique ledger key); the operation was already applied.
+            if idempotency_key is not None:
+                logger.warning("add_advertisement duplicate idempotency_key=%s; already applied", idempotency_key)
+                return True
+            logger.exception("add_advertisement integrity error")
+            return False
 
     async def select_payments_method(id_user: int, _all: bool) -> (tuple | None):
         pool = await create_session_pool()
@@ -436,7 +549,7 @@ class DExecute:
                 if _all:
                     user_payment = result.scalars().first()
                     if user_payment:
-                        return user_payment.payment_currency, user_payment.payment_data, user_payment.payment_method, user_payment.payment_title, user_payment.payment_type, user_payment.id
+                        return UserPaymentInfo(user_payment.payment_currency, user_payment.payment_data, user_payment.payment_method, user_payment.payment_title, user_payment.payment_type, user_payment.id)
 
                 if _all == False:
                     user_payment = result.fetchall()
@@ -454,7 +567,7 @@ class DExecute:
                 # `if result:` was always true (Result object); a deleted or
                 # foreign payment id yields payment_info=None — return None.
                 if payment_info is not None:
-                    return payment_info.payment_title, payment_info.payment_type, payment_info.payment_currency, payment_info.payment_method, payment_info.payment_data
+                    return PaymentInfo(payment_info.payment_title, payment_info.payment_type, payment_info.payment_currency, payment_info.payment_method, payment_info.payment_data)
 
             finally:
                 await session.aclose()
@@ -468,7 +581,7 @@ class DExecute:
                 p2p_user_market = result.scalars().first()
 
                 if p2p_user_market:
-                    return p2p_user_market.agreement, p2p_user_market.currency_market
+                    return P2pMarketInfo(p2p_user_market.agreement, p2p_user_market.currency_market)
 
             finally:
                 await session.aclose()
@@ -568,7 +681,7 @@ class DExecute:
                                                                                   Models.Advertisement.crypto == crypto))
                 amount = result.scalars().first()
                 if amount:
-                    return amount.count, amount.crypto
+                    return AmountCryptoInfo(amount.count, amount.crypto)
                 
             finally:
                 await session.aclose()
@@ -578,25 +691,59 @@ class DExecute:
         async with pool.begin() as session:
             try:
                 result = await session.execute(select(Models.Advertisement).order_by(Models.Advertisement.id).where(Models.Advertisement.id_user == id_user))
-                advertisement = result.fetchall()
+                advertisement = result.scalars().all()
                 if advertisement:
                     return advertisement
             finally:
                 await session.aclose()
 
-    async def select_advertisement_user_method(crypto: str, currency: str, payment_method: str, type_add: str) -> (tuple | None):
+    async def select_advertisement_user_method(crypto: str, currency: str, payment_method: str, type_add: str) -> (list | None):
+        """Active offers matching a PaymentsAdmin (catalogue) method id.
+
+        The buy/sell keyboards pass a PaymentsAdmin id, while advertisements
+        store *user payment record* ids (JSON). The old implementation
+        compared the catalogue id directly against those record ids —
+        different tables, so it could never match. Bridge through Payments
+        rows instead: a record matches when its stored method value
+        identifies the catalogue entry. (Payments.payment_method is legacy
+        free text — a localised method name — hence the candidate set.)
+        """
+        try:
+            admin_id = int(payment_method)
+        except (TypeError, ValueError):
+            admin_id = payment_method
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
+                admin_result = await session.execute(
+                    select(Models.PaymentsAdmin).where(Models.PaymentsAdmin.id == admin_id)
+                )
+                admin_row = admin_result.scalar_one_or_none()
+                candidates = {str(admin_id)}
+                if admin_row is not None and admin_row.name:
+                    candidates.add(admin_row.name)
+                    candidates.update(part for part in admin_row.name.split('_') if part)
+
+                payment_ids_result = await session.execute(
+                    select(Models.Payments.id).where(Models.Payments.payment_method.in_(candidates))
+                )
+                user_payment_ids = set(payment_ids_result.scalars().all())
+                if not user_payment_ids:
+                    return None
+
                 result = await session.execute(select(Models.Advertisement).order_by(Models.Advertisement.id).where(
                     Models.Advertisement.crypto == crypto,
                     Models.Advertisement.currency == currency,
-                    Models.Advertisement.payment_method == payment_method,
-                    Models.Advertisement.type_add == type_add
+                    Models.Advertisement.type_add == type_add,
+                    Models.Advertisement.advertisement.is_(True)
                     ))
-                advertisement = result.fetchall()
-                if advertisement:
-                    return advertisement
+                offers = result.scalars().all()
+                matched = [
+                    offer for offer in offers
+                    if user_payment_ids.intersection(parse_payment_ids(offer.payment_method))
+                ]
+                if matched:
+                    return matched
             finally:
                 await session.aclose()
 
@@ -638,7 +785,7 @@ class DExecute:
                 result = await session.execute(stmt)
                 advertisement = result.scalar_one_or_none()
                 if advertisement is not None:
-                    return (advertisement.id, advertisement.crypto, advertisement.currency, advertisement.crypto_rates,
+                    return OfferInfo(advertisement.id, advertisement.crypto, advertisement.currency, advertisement.crypto_rates,
                             advertisement.count, advertisement.payment_method, advertisement.amount_time, advertisement.date,
                             advertisement.advertisement, advertisement.status, advertisement.id_user, advertisement.type_add,
                             advertisement.limit_deals_min, advertisement.limit_deals_max)
@@ -699,6 +846,7 @@ class DExecute:
             if offer is None:
                 return False
 
+            delta = Decimal("0")
             if offer.type_add == "sell":
                 old_dec = _to_decimal(offer.count)
                 if old_dec is None:
@@ -736,7 +884,11 @@ class DExecute:
             result = await session.execute(update(Models.Advertisement).where(
                 Models.Advertisement.id_user == id_user,
                 Models.Advertisement.id == id_offer).values(count=new_dec))
-            return result.rowcount == 1
+            if result.rowcount != 1:
+                return False
+            if offer.type_add == "sell" and delta != 0:
+                await _record_ledger(session, id_user, offer.crypto, -delta, 'escrow_adjust', offer_id=id_offer)
+            return True
 
     async def update_crypto_limit(id_user: int, id_offer: int, new_min_limit, new_max_limit) -> bool:
         """Update deal limits; False on invalid range or foreign/missing offer."""
@@ -755,16 +907,34 @@ class DExecute:
             finally:
                 await session.aclose()
 
-    async def update_crypto_payment(id_user: int, id_offer: int, new_payment: str) -> bool:
-        """Update payment methods; False on empty value or foreign/missing offer."""
-        if not isinstance(new_payment, str) or not new_payment.strip():
+    async def update_crypto_payment(id_user: int, id_offer: int, new_payment) -> bool:
+        """Update payment methods (stored as a JSON id array).
+
+        False on empty/invalid value, payment ids not owned by the user,
+        or a foreign/missing offer. Legacy CSV strings are still accepted
+        and normalised to JSON.
+        """
+        payment_ids = parse_payment_ids(new_payment)
+        if not payment_ids:
             return False
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
+                owned = await session.execute(
+                    select(Models.Payments.id).where(
+                        Models.Payments.id_user == id_user,
+                        Models.Payments.id.in_(payment_ids),
+                    )
+                )
+                if set(owned.scalars().all()) != set(payment_ids):
+                    logger.warning(
+                        "update_crypto_payment rejected: payment ids %s not owned by user %s",
+                        payment_ids, id_user,
+                    )
+                    return False
                 result = await session.execute(update(Models.Advertisement).where(
                     Models.Advertisement.id_user == id_user,
-                    Models.Advertisement.id == id_offer).values(payment_method=new_payment))
+                    Models.Advertisement.id == id_offer).values(payment_method=json.dumps(payment_ids)))
                 await session.commit()
                 return result.rowcount == 1
             finally:
@@ -843,7 +1013,13 @@ class DExecute:
             deleted = await session.execute(delete(Models.Advertisement).where(
                 Models.Advertisement.id_user == id_user,
                 Models.Advertisement.id == id_offer))
-            return deleted.rowcount == 1
+            if deleted.rowcount != 1:
+                return False
+            if offer.type_add == "sell":
+                refund_amount = _to_decimal(offer.count) or Decimal("0")
+                if refund_amount > 0:
+                    await _record_ledger(session, id_user, offer.crypto, refund_amount, 'escrow_refund', offer_id=id_offer)
+            return True
 
     async def select_limitations_crypto(name: str) -> (tuple | None):
         pool = await create_session_pool()

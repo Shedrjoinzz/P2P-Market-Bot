@@ -60,7 +60,7 @@ async def global_error_handler(update, exception):
 
 def start_bot():
     dp.middleware.setup(ThrottlingMiddleware())
-    executor.start_polling(dp, on_startup=on_startup, on_shutdown=on_shutdown, skip_updates=False)
+    executor.start_polling(dp, on_startup=on_startup, on_shutdown=on_shutdown, skip_updates=True)
     
 if __name__ == "__main__":
     try:

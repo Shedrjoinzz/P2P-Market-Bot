@@ -10,5 +10,5 @@ from src.processing import data_processing as datapro
 async def back_main_menu(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    await call.message.edit_text(_messages['message'][user[8]]['old_user'],
-                        reply_markup= await ikb.main_menu(lang_code=user[8]))
+    await call.message.edit_text(_messages['message'][user.lang_code]['old_user'],
+                        reply_markup= await ikb.main_menu(lang_code=user.lang_code))

@@ -1,15 +1,88 @@
-from sqlalchemy import Column, BigInteger, Integer, Text, Date, Numeric, Boolean, DOUBLE_PRECISION, UniqueConstraint
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import NamedTuple
+
+from sqlalchemy import Column, BigInteger, Integer, Text, Date, DateTime, Numeric, Boolean, DOUBLE_PRECISION, UniqueConstraint, func
 from sqlalchemy.orm import declarative_base
 
 
 Base = declarative_base()
 
 
+# Typed rows returned by DExecute select methods. They are tuples, so
+# positional access keeps working during migration, but new code should
+# prefer attribute access (user.lang_code instead of user[8]).
+class UserInfo(NamedTuple):
+    id_user: int
+    name: str | None
+    lastname: str | None
+    username: str | None
+    positive_reviews: int | None
+    negative_reviews: int | None
+    date: date | None
+    currency: str | None
+    lang_code: str | None
+
+
+class BanInfo(NamedTuple):
+    id_user: int
+    discription: str | None
+    date: date | None
+
+
+class PaymentInfo(NamedTuple):
+    """Order produced by select_payment_info."""
+    payment_title: str | None
+    payment_type: str | None
+    payment_currency: str | None
+    payment_method: str | None
+    payment_data: str | None
+
+
+class UserPaymentInfo(NamedTuple):
+    """Order produced by select_payments_method(_all=True)."""
+    payment_currency: str | None
+    payment_data: str | None
+    payment_method: str | None
+    payment_title: str | None
+    payment_type: str | None
+    id: int
+
+
+class P2pMarketInfo(NamedTuple):
+    agreement: bool | None
+    currency_market: str | None
+
+
+class OfferInfo(NamedTuple):
+    id: int
+    crypto: str | None
+    currency: str | None
+    crypto_rates: float | None
+    count: Decimal | None
+    payment_method: str | None
+    amount_time: int | None
+    date: date | None
+    advertisement: bool | None
+    status: bool | None
+    id_user: int
+    type_add: str | None
+    limit_deals_min: float | None
+    limit_deals_max: float | None
+
+
+class AmountCryptoInfo(NamedTuple):
+    count: Decimal | None
+    crypto: str | None
+
+
 class Models:
     class Users(Base):
         __tablename__ = 'users'
         id = Column(Integer, primary_key=True)
-        id_user = Column(BigInteger, unique=True)
+        id_user = Column(BigInteger, unique=True, index=True, nullable=False)
         name = Column(Text)
         lastname = Column(Text)
         username = Column(Text)
@@ -50,7 +123,7 @@ class Models:
 
     class CryptocurreencyRates(Base):
         __tablename__ = 'cryptocurrency_rates'
-        crypto = Column(Text, unique=True)
+        crypto = Column(Text, unique=True, nullable=False)
         id = Column(Integer, primary_key=True, autoincrement=True)
         price = Column(DOUBLE_PRECISION)
 
@@ -65,9 +138,26 @@ class Models:
         __tablename__ = 'crypto_balance'
         __table_args__ = (UniqueConstraint('id_user', 'crypto', name='uq_crypto_balance_user_crypto'),)
         id = Column(Integer, primary_key=True)
-        crypto = Column(Text)
-        balance = Column(Numeric(precision=18, scale=8)) # точность 18, масштаб 8
-        id_user = Column(BigInteger)
+        crypto = Column(Text, nullable=False)
+        balance = Column(Numeric(precision=18, scale=8), nullable=False) # точность 18, масштаб 8
+        id_user = Column(BigInteger, nullable=False)
+
+    class LedgerTransaction(Base):
+        """Append-only journal of every balance/escrow movement.
+
+        ``amount`` is signed from the user's perspective (negative = debit).
+        ``idempotency_key`` is unique when present: replaying the same
+        operation (double-tap, Telegram redelivery) must not debit twice.
+        """
+        __tablename__ = 'ledger_transactions'
+        id = Column(Integer, primary_key=True, autoincrement=True)
+        id_user = Column(BigInteger, nullable=False, index=True)
+        crypto = Column(Text, nullable=False)
+        amount = Column(Numeric(precision=18, scale=8), nullable=False)
+        reason = Column(Text, nullable=False)
+        offer_id = Column(Integer, nullable=True, index=True)
+        idempotency_key = Column(Text, nullable=True, unique=True)
+        created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     class Orders(Base):
         __tablename__ = 'orders'
@@ -88,6 +178,7 @@ class Models:
         currency = Column(Text)
         crypto_rates = Column(DOUBLE_PRECISION)
         count = Column(Numeric(precision=18, scale=8))
+        # JSON array of Payments row ids, e.g. "[3, 7]" (legacy rows may be CSV).
         payment_method = Column(Text)
         amount_time = Column(Integer)
         date = Column(Date)

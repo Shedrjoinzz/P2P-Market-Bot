@@ -26,8 +26,8 @@ async def market_menu(lang_code, datapro, id_user):
     _activate = 0
 
     if select_ad:
-        for i in select_ad:
-            if i[0].advertisement == True and i[0].status == True:
+        for ad in select_ad:
+            if ad.advertisement and ad.status:
                 _activate += 1
             _count += 1
 
@@ -391,13 +391,13 @@ async def market_sell(lang_code, datapro, id_user):
     if user_p2p_currency:
         for cryptocurrency in crypto_listing:
             user_max_rates_sell = await datapro.processing_select_count_create_type_crypto_advertisement(cryptocurrency)
-            crypto_rate = await one_crypto_rate(cryptocurrency, user_p2p_currency[1], datapro)
+            crypto_rate = await one_crypto_rate(cryptocurrency, user_p2p_currency.currency_market, datapro)
             crypto_rate_and_currency_char = f"{crypto_rate}"
 
-            if user_p2p_currency[1] == 'USD':
+            if user_p2p_currency.currency_market == 'USD':
                 crypto_rate_and_currency_char = f"${crypto_rate_and_currency_char}"
 
-            if user_p2p_currency[1] == 'RUB':
+            if user_p2p_currency.currency_market == 'RUB':
                 crypto_rate_and_currency_char = f"{crypto_rate_and_currency_char}₽"
 
             if user_max_rates_sell is None:
@@ -430,23 +430,22 @@ async def offers(lang_code, datapro, id_user, page_id):
     if select_advertisement:
         current_page_items = select_advertisement[start_index:end_index]
 
-        for advertisement_m in current_page_items:
-            for advertisement in advertisement_m:
+        for advertisement in current_page_items:
 
-                if advertisement.currency == 'USD':
-                    crypto_rates = f'${advertisement.crypto_rates}'
+            if advertisement.currency == 'USD':
+                crypto_rates = f'${advertisement.crypto_rates}'
 
-                if advertisement.currency == 'RUB':
-                    crypto_rates = f'{advertisement.crypto_rates}₽'
-                volume = await filter_decimal(advertisement.count)
+            if advertisement.currency == 'RUB':
+                crypto_rates = f'{advertisement.crypto_rates}₽'
+            volume = await filter_decimal(advertisement.count)
 
-                symbol_status_offer = '🔘'
-                
-                if advertisement.advertisement:
-                    symbol_status_offer = '🟢'
+            symbol_status_offer = '🔘'
+            
+            if advertisement.advertisement:
+                symbol_status_offer = '🟢'
 
-                in3 = InlineKeyboardButton(text=f"{symbol_status_offer} {_messages['button'][lang_code][advertisement.type_add]} • {volume} • {advertisement.crypto} • {crypto_rates}", callback_data=f'openOfferEdit_{advertisement.id}_{page}')
-                inline_markup.add(in3)
+            in3 = InlineKeyboardButton(text=f"{symbol_status_offer} {_messages['button'][lang_code][advertisement.type_add]} • {volume} • {advertisement.crypto} • {crypto_rates}", callback_data=f'openOfferEdit_{advertisement.id}_{page}')
+            inline_markup.add(in3)
 
         if page > 1:
             prev_button = InlineKeyboardButton(text=f'⬅️', callback_data=f'page:{page-1}')

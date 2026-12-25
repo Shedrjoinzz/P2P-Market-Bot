@@ -49,7 +49,7 @@ class ThrottlingMiddleware(BaseMiddleware):
     async def _resolve_lang(self, user_id, fallback=None):
         user = await datapro.processing_select_all_info_user(user_id)
         if user:
-            return user[8]
+            return user.lang_code
         return fallback if fallback in _messages.get('message', {}) else 'en'
 
     async def _active_ban_text(self, user_id, lang_code):
@@ -62,8 +62,8 @@ class ThrottlingMiddleware(BaseMiddleware):
             return None
         info_ban = await datapro.processing_select_info_ban_user(user_id)
         text = self._text(lang_code, 'ban')
-        if info_ban and len(info_ban) >= 2 and info_ban[1]:
-            text += f'\n\n<b>Description ban:</b>\n<i>-{info_ban[1]}</i>'
+        if info_ban and len(info_ban) >= 2 and info_ban.discription:
+            text += f'\n\n<b>Description ban:</b>\n<i>-{info_ban.discription}</i>'
         return text
 
     async def _throttle(self, lang_code, notify):

@@ -18,8 +18,9 @@ import src.settings.config as _config
 importlib.reload(_config)  # config may already be loaded with an empty token by earlier test modules
 from src.system.middlwares_bot import anti_spam
 from src.system.middlwares_bot.anti_spam import ThrottlingMiddleware
+from src.database.model import BanInfo, UserInfo
 
-USER_EN = (1, "A", None, "@a", 0, 0, None, "usd", "en")
+USER_EN = UserInfo(1, "A", None, "@a", 0, 0, None, "usd", "en")
 
 
 def make_throttled(exceeded=1):
@@ -73,7 +74,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
             ),
             mock.patch.object(
                 anti_spam.datapro, "processing_select_info_ban_user",
-                mock.AsyncMock(return_value=(42, "spam", None)),
+                mock.AsyncMock(return_value=BanInfo(42, "spam", None)),
             ),
             mock.patch("src.system.middlwares_bot.anti_spam.asyncio.sleep", new=mock.AsyncMock()),
         ]

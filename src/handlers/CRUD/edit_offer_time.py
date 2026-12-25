@@ -27,17 +27,17 @@ async def offer_edit_payment_time(call: types.CallbackQuery, state: FSMContext):
 
     if offer is None:
         await state.finish()
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
     async with state.proxy() as data:
         data['id_offer'] = int(call_msg[1])
-        data['new_time'] = offer[6]
+        data['new_time'] = offer.amount_time
         data['page'] = int(call_msg[2])
 
-    _time = f'newTimerDeals_{offer[6]}'
+    _time = f'newTimerDeals_{offer.amount_time}'
 
-    await call.message.edit_text(_messages['message'][user[8]]['select_time_deals'],
-                                 reply_markup = await ikb.edit_offer_time(user[8], _time, int(call_msg[1]), int(call_msg[2])))
+    await call.message.edit_text(_messages['message'][user.lang_code]['select_time_deals'],
+                                 reply_markup = await ikb.edit_offer_time(user.lang_code, _time, int(call_msg[1]), int(call_msg[2])))
 
 
 @dp.callback_query_handler(Text(startswith='newTimerDeals_'), state=EditOfferTime.new_time.state)
@@ -50,9 +50,9 @@ async def set_new_timer_deals(call: types.CallbackQuery, state: FSMContext):
     try:
         new_time = int(call_msg[1])
     except (ValueError, IndexError):
-        return await call.answer(_messages['message'][user[8]]['error_invalid_value'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['error_invalid_value'], show_alert=True)
     if new_time <= 0:
-        return await call.answer(_messages['message'][user[8]]['error_invalid_value'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['error_invalid_value'], show_alert=True)
 
     async with state.proxy() as data:
         id_offer = data['id_offer']
@@ -60,8 +60,8 @@ async def set_new_timer_deals(call: types.CallbackQuery, state: FSMContext):
         page = data['page']
 
     try:
-        await call.message.edit_text(_messages['message'][user[8]]['select_time_deals'],
-                                    reply_markup = await ikb.edit_offer_time(user[8], call.data, id_offer, page))
+        await call.message.edit_text(_messages['message'][user.lang_code]['select_time_deals'],
+                                    reply_markup = await ikb.edit_offer_time(user.lang_code, call.data, id_offer, page))
     except exceptions.MessageNotModified:
         logger.debug("Timer selection message not modified")
 
@@ -79,9 +79,9 @@ async def save_edit_offer_time(call: types.CallbackQuery, state: FSMContext):
     await state.finish()
 
     if not updated:
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
-    await call.answer(_messages['message'][user[8]]['success_edit_payment'], show_alert = False)
+    await call.answer(_messages['message'][user.lang_code]['success_edit_payment'], show_alert = False)
     
     await main_offer(call)    
 

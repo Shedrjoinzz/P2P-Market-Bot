@@ -17,13 +17,13 @@ async def call_wallet(call: types.CallbackQuery):
     rows = ""
 
     if balances is None:
-        return await call.message.edit_text(_messages['message'][user[8]]['wallet'].format(_messages['message'][user[8]]['none_balances']),
-                                            reply_markup=await ikb.selection_wallet(user[8]))
+        return await call.message.edit_text(_messages['message'][user.lang_code]['wallet'].format(_messages['message'][user.lang_code]['none_balances']),
+                                            reply_markup=await ikb.selection_wallet(user.lang_code))
 
     usdt_balance = None
 
     for balance in balances:
-        currency = user[7].upper()
+        currency = user.currency.upper()
         for crypto in crypto_currency:
             
             if balance[0] in crypto[0]:
@@ -45,5 +45,5 @@ async def call_wallet(call: types.CallbackQuery):
     if usdt_balance:
         rows += f"· <b>{usdt_balance[0]}:</b> {usdt_balance[1]:.8f} (${float(usdt_balance[1]):.2f})\n\n"
 
-    await call.message.edit_text(_messages['message'][user[8]]['wallet'].format(rows),
-                                 reply_markup=await ikb.selection_wallet(user[8]))
+    await call.message.edit_text(_messages['message'][user.lang_code]['wallet'].format(rows),
+                                 reply_markup=await ikb.selection_wallet(user.lang_code))

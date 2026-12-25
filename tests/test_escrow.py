@@ -38,6 +38,15 @@ class EscrowTests(unittest.IsolatedAsyncioTestCase):
         dbsession._sessionmaker = async_sessionmaker(
             bind=self.engine, class_=AsyncSession, expire_on_commit=False
         )
+        await self._insert_payment()
+
+    async def _insert_payment(self, payment_id=1, user=1):
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            await session.execute(insert(Models.Payments).values(
+                id=payment_id, id_user=user, payment_method="1",
+                payment_type="card", payment_data="1234567890",
+                payment_title="t", payment_currency="RUB"))
 
     async def asyncTearDown(self):
         await self.engine.dispose()

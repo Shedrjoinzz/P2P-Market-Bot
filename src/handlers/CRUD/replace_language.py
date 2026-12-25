@@ -11,8 +11,8 @@ from src.handlers.keyboards import inline_keyboards as ikb
 async def replace_language_bot(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
     
-    await call.message.edit_text(_messages['message'][user[8]]['select_language_bot'],
-                                 reply_markup=await ikb.select_language_bot(user[8]))
+    await call.message.edit_text(_messages['message'][user.lang_code]['select_language_bot'],
+                                 reply_markup=await ikb.select_language_bot(user.lang_code))
     
 
 @dp.callback_query_handler(Text(startswith="selectLanguageBot_"))

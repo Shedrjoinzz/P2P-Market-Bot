@@ -14,8 +14,8 @@ async def offer_delete(call: types.CallbackQuery):
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    await call.message.edit_text(_messages['message'][user[8]]['delete_offer'],
-                                 reply_markup = await ikb.delete_offer(user[8], int(call_msg[1]), int(call_msg[2])))
+    await call.message.edit_text(_messages['message'][user.lang_code]['delete_offer'],
+                                 reply_markup = await ikb.delete_offer(user.lang_code, int(call_msg[1]), int(call_msg[2])))
 
 
 @dp.callback_query_handler(Text(startswith='offerDeleteYes_'))
@@ -30,12 +30,12 @@ async def offer_delete_yes(call: types.CallbackQuery):
     deleted = await datapro.processing_delete_offer_with_refund(call.from_user.id, int(call_msg[1]))
 
     if not deleted:
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
-    await call.answer(_messages['message'][user[8]]['success_delete_offer'])
+    await call.answer(_messages['message'][user.lang_code]['success_delete_offer'])
 
-    await call.message.edit_text(_messages['message'][user[8]]['offers_manager'],
-                                 reply_markup = await ikb.offers(user[8], datapro, call.from_user.id, int(call_msg[2])))
+    await call.message.edit_text(_messages['message'][user.lang_code]['offers_manager'],
+                                 reply_markup = await ikb.offers(user.lang_code, datapro, call.from_user.id, int(call_msg[2])))
 
 
 @dp.callback_query_handler(Text(startswith='offerDeleteNo_'))

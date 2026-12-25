@@ -106,7 +106,8 @@ async def processing_add_advertisement(
             status: bool,
             id_user: int,
             type_add: str,
-            limit_deals: list
+            limit_deals: list,
+            idempotency_key: str | None = None
             ) -> bool:
     return await DExecute.add_advertisement(
             crypto,
@@ -120,7 +121,8 @@ async def processing_add_advertisement(
             status,
             id_user,
             type_add,
-            limit_deals)
+            limit_deals,
+            idempotency_key)
 
 async def processing_minus_crypto_balance(id_user: int, crypto: str, amount, method=True) -> bool:
     return await DExecute.update_crypto_balance(id_user, crypto, amount, method)
@@ -157,7 +159,7 @@ async def processing_update_crypto_volume_offer(id_user: int, id_offer: int, new
 async def processing_update_limit_offer(id_user: int, id_offer: int, new_min_limit, new_max_limit) -> bool:
     return await DExecute.update_crypto_limit(id_user, id_offer, new_min_limit, new_max_limit)
 
-async def processing_update_payment_offer(id_user: int, id_offer: int, new_payment: str) -> bool:
+async def processing_update_payment_offer(id_user: int, id_offer: int, new_payment) -> bool:
     return await DExecute.update_crypto_payment(id_user, id_offer, new_payment)
 
 async def processing_update_time_offer(id_user: int, id_offer: int, new_time) -> bool:

@@ -25,26 +25,26 @@ async def advertisement_limit(call: types.CallbackQuery, state: FSMContext):
 
     if offer is None:
         await state.finish()
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
     async with state.proxy() as data:
         data['id_offer'] = int(call_msg[1])
         data['page'] = int(call_msg[2])
 
-    _currency = offer[2]
-    _crypto = offer[1]
+    _currency = offer.currency
+    _crypto = offer.crypto
 
     crypto_rate = await one_crypto_rate(_crypto, _currency, datapro)
 
-    message_amount =  offer[4]
+    message_amount =  offer.count
 
     min_limit, max_limit, message_amount_currency, _amount_currency = await limits(_currency, _crypto, crypto_rate, message_amount)
 
     if min_limit is None:
         await state.finish()
-        return await call.answer(_messages['message'][user[8]]['error_ad_crypto_rate'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['error_ad_crypto_rate'], show_alert=True)
 
-    await call.message.edit_text(_messages['message'][user[8]]['message_limit_ad_orders'].format(
+    await call.message.edit_text(_messages['message'][user.lang_code]['message_limit_ad_orders'].format(
         _currency,
         min_limit,
         _amount_currency,
@@ -57,7 +57,7 @@ async def advertisement_limit(call: types.CallbackQuery, state: FSMContext):
         _currency,
         max_limit,
         _currency
-    ), reply_markup = await ikb.edit_offer_limit(user[8], offer[12], _amount_currency, max_limit, call_msg[1], call_msg[2]))
+    ), reply_markup = await ikb.edit_offer_limit(user.lang_code, offer.limit_deals_min, _amount_currency, max_limit, call_msg[1], call_msg[2]))
 
 
 @dp.callback_query_handler(Text(startswith='EditOfferLimit_'), state=EditOfferLimit.states)
@@ -72,16 +72,16 @@ async def call_edit_limit(call: types.CallbackQuery, state: FSMContext):
     new_min = parse_finite_positive_float(call_msg[1]) if len(call_msg) > 2 else None
     new_max = parse_finite_positive_float(call_msg[2]) if len(call_msg) > 2 else None
     if new_min is None or new_max is None or new_min > new_max:
-        return await call.answer(_messages['message'][user[8]]['error_min_max_limit'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['error_min_max_limit'], show_alert=True)
 
     updated = await datapro.processing_update_limit_offer(call.from_user.id, id_offer, new_min, new_max)
 
     if not updated:
         await state.finish()
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
-    await call.message.edit_text(_messages['message'][user[8]]['success_edit_limit'],
-                                 reply_markup = await ikb.back_to_offer(user[8], id_offer, page))
+    await call.message.edit_text(_messages['message'][user.lang_code]['success_edit_limit'],
+                                 reply_markup = await ikb.back_to_offer(user.lang_code, id_offer, page))
 @dp.message_handler(state=EditOfferLimit.new_limit_deals.state)
 async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     async with state.proxy() as data:
@@ -93,10 +93,10 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     if offer is None:
         user = await datapro.processing_select_all_info_user(message.from_user.id)
         await state.finish()
-        return await message.answer(_messages['message'][user[8]]['offer_not_found'])
+        return await message.answer(_messages['message'][user.lang_code]['offer_not_found'])
 
-    _currency = offer[2]
-    _crypto = offer[1]
+    _currency = offer.currency
+    _crypto = offer.crypto
 
     user = await datapro.processing_select_all_info_user(message.from_user.id)
 
@@ -107,7 +107,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     try:
         parsed_limits = parse_limit_range(message.text)
         if parsed_limits is None:
-            return await message.answer(_messages['message'][user[8]]['error_ad_limit'].format(
+            return await message.answer(_messages['message'][user.lang_code]['error_ad_limit'].format(
                 _currency
             ))
         user_min_limit, user_max_limit = parsed_limits
@@ -115,28 +115,28 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
         min_limit, max_limit, message_amount_currency, _amount_currency = await limits(_currency, _crypto, crypto_rate, message_amount)
 
         if min_limit is None:
-            return await message.answer(_messages['message'][user[8]]['error_ad_limit'].format(
+            return await message.answer(_messages['message'][user.lang_code]['error_ad_limit'].format(
                 _currency
             ))
 
         if min_limit > user_min_limit:
-            return await message.answer(_messages['message'][user[8]]['error_min_limit'].format(
+            return await message.answer(_messages['message'][user.lang_code]['error_min_limit'].format(
                 min_limit,
                 _currency
             ))
 
         elif user_min_limit > user_max_limit or min_limit > user_max_limit:
-            return await message.answer(_messages['message'][user[8]]['error_min_max_limit'])
+            return await message.answer(_messages['message'][user.lang_code]['error_min_max_limit'])
 
         elif max_limit < user_max_limit:
-            return await message.answer(_messages['message'][user[8]]['error_max_limit'].format(
+            return await message.answer(_messages['message'][user.lang_code]['error_max_limit'].format(
                 max_limit,
                 _currency
             ))
 
     except Exception:
         logger.exception("Failed to validate new limits from user %s", message.from_user.id)
-        return await message.answer(_messages['message'][user[8]]['error_ad_limit'].format(
+        return await message.answer(_messages['message'][user.lang_code]['error_ad_limit'].format(
             _currency
         ))
 
@@ -144,6 +144,6 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
 
     if not updated:
         await state.finish()
-        return await message.answer(_messages['message'][user[8]]['offer_not_found'])
-    await message.answer(_messages['message'][user[8]]['success_edit_limit'], 
-                                 reply_markup = await ikb.back_to_offer(user[8], id_offer, page))
+        return await message.answer(_messages['message'][user.lang_code]['offer_not_found'])
+    await message.answer(_messages['message'][user.lang_code]['success_edit_limit'], 
+                                 reply_markup = await ikb.back_to_offer(user.lang_code, id_offer, page))

@@ -9,6 +9,7 @@ from src.system.message_system import _messages
 from src.states.state import EditOfferPayment
 from loader import dp
 from src.processing import data_processing as datapro
+from src.database.dbase import parse_payment_ids
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.handlers.user.offers import offer as main_offer
 
@@ -27,25 +28,26 @@ async def call_edit_payment_offer(call: types.CallbackQuery, state: FSMContext):
 
     if offer is None:
         await state.finish()
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
-    list_payment_id = []
-    for i in (offer[5] or '').split(','):
-        if i.strip():
-            list_payment_id.append(int(i))
+    list_payment_id = parse_payment_ids(offer.payment_method)
 
     async with state.proxy() as data:
         data['id_offer'] = int(call_msg[1])
         data['new_payment'] = list_payment_id
         data['page'] = int(call_msg[2])
 
-    await call.message.edit_text(_messages['message'][user[8]]['select_payments_method_sell'], 
-                                 reply_markup = await ikb.edit_offer_payment(user[8], call.from_user.id, offer[2], list_payment_id, datapro, call_msg[1], call_msg[2]))
+    await call.message.edit_text(_messages['message'][user.lang_code]['select_payments_method_sell'], 
+                                 reply_markup = await ikb.edit_offer_payment(user.lang_code, call.from_user.id, offer.currency, list_payment_id, datapro, call_msg[1], call_msg[2]))
     
 
 @dp.callback_query_handler(Text(startswith='editOfferPayment_'), state=EditOfferPayment.new_payment.state)
 async def call_set_offer_payment(call: types.CallbackQuery, state: FSMContext):
     payment_id = int(call.data.split('_')[1])
+
+    if await datapro.processing_select_payment_info(call.from_user.id, payment_id) is None:
+        user = await datapro.processing_select_all_info_user(call.from_user.id)
+        return await call.answer(_messages['message'][user.lang_code]['payment_not_found'], show_alert=True)
 
     async with state.proxy() as data:
         _payment_method = data.get('new_payment', [])  # Получаем текущий список способов оплаты
@@ -70,11 +72,11 @@ async def call_set_offer_payment(call: types.CallbackQuery, state: FSMContext):
 
     if offer is None:
         await state.finish()
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
     try:
-        await call.message.edit_text(_messages['message'][user[8]]['select_payments_method_sell'], 
-                                    reply_markup = await ikb.edit_offer_payment(user[8], call.from_user.id, offer[2], new_payment, datapro, id_offer, page))
+        await call.message.edit_text(_messages['message'][user.lang_code]['select_payments_method_sell'], 
+                                    reply_markup = await ikb.edit_offer_payment(user.lang_code, call.from_user.id, offer.currency, new_payment, datapro, id_offer, page))
     except exceptions.MessageNotModified:
         logger.debug("Payment selection message not modified")
 
@@ -88,15 +90,15 @@ async def save_edit_offer_payment(call: types.CallbackQuery, state: FSMContext):
     async with state.proxy() as data:
         new_payment = data['new_payment']
 
-    new_payment = ','.join(list(map(str, new_payment)))
+    new_payment = list(new_payment)  # DB layer validates ownership and stores JSON
 
     updated = await datapro.processing_update_payment_offer(call.from_user.id, id_offer, new_payment)
 
     await state.finish()
 
     if not updated:
-        return await call.answer(_messages['message'][user[8]]['offer_not_found'], show_alert=True)
+        return await call.answer(_messages['message'][user.lang_code]['offer_not_found'], show_alert=True)
 
-    await call.answer(_messages['message'][user[8]]['success_edit_payment'], show_alert = False)
+    await call.answer(_messages['message'][user.lang_code]['success_edit_payment'], show_alert = False)
 
     await main_offer(call)

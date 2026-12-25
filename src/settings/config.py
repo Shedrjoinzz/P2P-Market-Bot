@@ -40,21 +40,40 @@ if Path.cwd() != BASE_DIR:
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
 
 
-def _build_database_url() -> str:
+def _build_database_url() -> str | None:
     direct = os.getenv("DATABASE_URL") or os.getenv("DB_URL")
     if direct:
         return direct
 
-    user = os.getenv("POSTGRES_USER") or os.getenv("DB_USER") or "postgres"
-    password = os.getenv("POSTGRES_PASSWORD") or os.getenv("DB_PASSWORD") or ""
-    host = os.getenv("POSTGRES_HOST") or os.getenv("DB_HOST") or "localhost"
+    # No silent localhost defaults: either pass DATABASE_URL or provide
+    # every POSTGRES_* part explicitly. Credentials are URL-quoted.
+    user = os.getenv("POSTGRES_USER") or os.getenv("DB_USER")
+    password = os.getenv("POSTGRES_PASSWORD") or os.getenv("DB_PASSWORD")
+    host = os.getenv("POSTGRES_HOST") or os.getenv("DB_HOST")
     port = os.getenv("POSTGRES_PORT") or os.getenv("DB_PORT") or "5432"
-    name = os.getenv("POSTGRES_DB") or os.getenv("DB_NAME") or "p2p_market"
-    auth = f"{user}:{password}" if password else user
+    name = os.getenv("POSTGRES_DB") or os.getenv("DB_NAME")
+    if not user or not password or not host or not name:
+        return None
+
+    from urllib.parse import quote
+
+    auth = f"{quote(user, safe='')}:{quote(password, safe='')}"
     return f"postgresql+asyncpg://{auth}@{host}:{port}/{name}"
 
 
-DATABASE_URL: str = _build_database_url()
+DATABASE_URL: str | None = _build_database_url()
+
+
+def require_database_url() -> str:
+    """Fail fast with an actionable message instead of a cryptic driver error."""
+    if not DATABASE_URL:
+        raise RuntimeError(
+            "DATABASE_URL is not set and POSTGRES_* variables are incomplete. "
+            "Copy .env.example to .env (cp .env.example .env) and set DATABASE_URL "
+            "(e.g. postgresql+asyncpg://user:password@host:5432/dbname), or all of "
+            "POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST and POSTGRES_DB."
+        )
+    return DATABASE_URL
 
 # Обратная совместимость: dbsession/старый код импортируют именно `url`.
 url = DATABASE_URL
