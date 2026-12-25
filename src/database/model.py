@@ -91,6 +91,25 @@ class AmountCryptoInfo(NamedTuple):
     crypto: str | None
 
 
+class OrderInfo(NamedTuple):
+    id: int
+    offer_id: int | None
+    buyer_id: int | None
+    seller_id: int | None
+    status: str | None
+    type_order: str | None
+    crypto: str | None
+    currency: str | None
+    crypto_rate: float | None
+    count: Decimal | None
+    amount_fiat: Decimal | None
+    payment_id: int | None
+    time_deals: int | None
+    expires_at: datetime | None
+    created_at: datetime | None
+    updated_at: datetime | None
+
+
 class Models:
     class Users(Base):
         __tablename__ = "users"
@@ -182,14 +201,33 @@ class Models:
     class Orders(Base):
         __tablename__ = "orders"
         id = Column(Integer, primary_key=True)
-        id_user = Column(BigInteger)
-        type_order = Column(Text)
+        id_user = Column(BigInteger)  # legacy column: buyer id (kept for compat)
+        offer_id = Column(Integer, index=True)
+        buyer_id = Column(BigInteger, index=True)
+        seller_id = Column(BigInteger, index=True)
+        status = Column(
+            Text,
+            nullable=False,
+            default="created",
+            server_default="created",
+            index=True,
+        )
+        idempotency_key = Column(Text, nullable=True, unique=True)
+        type_order = Column(Text)  # snapshot of offer type_add: "sell" | "buy"
         crypto = Column(Text)
-        payment_method = Column(Text)
+        currency = Column(Text)
+        payment_method = Column(Text)  # legacy: str(payment_id)
+        payment_id = Column(Integer)
         crypto_rate = Column(DOUBLE_PRECISION)
         count = Column(Numeric(precision=18, scale=8))
+        amount_fiat = Column(Numeric(precision=18, scale=8))
         time_deals = Column(Integer)
         limit_deals = Column(Text)
+        expires_at = Column(DateTime(timezone=True), index=True)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
+        )
+        updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
     class Advertisement(Base):
         __tablename__ = "advertisement"
