@@ -15,11 +15,13 @@ Schedule with cron, e.g. daily at 03:00 (adjust paths):
 import argparse
 import gzip
 import logging
+import os
 import shutil
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote, urlparse, urlunparse
 
 from src.settings.config import require_database_url
 
@@ -29,6 +31,22 @@ logger = logging.getLogger(__name__)
 def libpq_uri(url: str) -> str:
     """Strip the SQLAlchemy dialect so libpq/pg_dump accepts the URI."""
     return url.replace("+asyncpg", "").replace("+aiosqlite", "")
+
+
+def split_libpq(url: str):
+    """(URI without password, password or None) for the pg_dump call.
+
+    The password must not travel in argv (visible in `ps` to every local
+    user); the caller passes it via the PGPASSWORD environment variable.
+    """
+    parsed = urlparse(libpq_uri(url))
+    password = unquote(parsed.password) if parsed.password else None
+    netloc = parsed.hostname or ""
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+    if parsed.username:
+        netloc = f"{parsed.username}@{netloc}"
+    return urlunparse(parsed._replace(netloc=netloc)), password
 
 
 def main(argv=None) -> int:
@@ -52,18 +70,17 @@ def main(argv=None) -> int:
 
     logger.info("pg_dump -> %s", target)
     try:
+        db_uri, db_password = split_libpq(require_database_url())
+        pg_env = dict(os.environ)
+        if db_password:
+            pg_env["PGPASSWORD"] = db_password
         with gzip.open(target, "wb", compresslevel=6) as gz:
             proc = subprocess.run(
-                [
-                    pg_dump,
-                    "--dbname",
-                    libpq_uri(require_database_url()),
-                    "--format",
-                    "plain",
-                ],
+                [pg_dump, "--dbname", db_uri, "--format", "plain"],
                 stdout=gz,
                 stderr=subprocess.PIPE,
                 text=True,
+                env=pg_env,
             )
     except FileNotFoundError:
         logger.error("pg_dump not found in PATH; install postgresql-client")

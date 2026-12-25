@@ -1,3 +1,4 @@
+import html
 import logging
 import math
 import uuid
@@ -875,16 +876,24 @@ async def call_verification_and_confirmation(
         if not data.get("create_idempotency_key"):
             data["create_idempotency_key"] = uuid.uuid4().hex
 
+    payment_records = await datapro.processing_select_payments_by_ids(
+        call.from_user.id, payment_method
+    )
+
     _payment_method = ""
 
     for number, payment in enumerate(payment_method):
-        pay = await datapro.processing_select_payment_info(
-            call.from_user.id, int(payment)
-        )
+        try:
+            pay = payment_records.get(int(payment))
+        except (TypeError, ValueError):
+            continue
         if pay is None:
             continue
         account_number = "*" + pay.payment_data[-4:] if pay.payment_data else ""
-        _payment_method += f"{number+1}) {pay.payment_method} {account_number}\n"
+        _payment_method += (
+            f"{number+1}) {html.escape(str(pay.payment_method or ''))} "
+            f"{html.escape(account_number)}\n"
+        )
 
     _amount_time = ""
 

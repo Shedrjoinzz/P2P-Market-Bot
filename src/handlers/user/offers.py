@@ -1,3 +1,4 @@
+import html
 import logging
 
 from aiogram import types
@@ -62,20 +63,26 @@ async def offer(call: types.CallbackQuery):
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
 
-    label_pay = ""
-
-    for index, payments in enumerate(offer.payment_method.split(",")):
-        if not payments.strip():
-            continue
+    parsed_ids = []
+    for raw_id in offer.payment_method.split(","):
         try:
-            payment = await datapro.processing_select_payment_info(
-                call.from_user.id, int(payments)
-            )
+            parsed_ids.append(int(raw_id))
         except ValueError:
+            parsed_ids.append(None)
+    records = await datapro.processing_select_payments_by_ids(
+        call.from_user.id, [pid for pid in parsed_ids if pid is not None]
+    )
+
+    label_pay = ""
+    for index, payment_id in enumerate(parsed_ids):
+        if payment_id is None:
             continue
+        payment = records.get(payment_id)
         if payment is None:
             continue
-        label_pay += f"{index+1}) {payment[3]} *{payment[4][-4:]}\n"
+        method_label = html.escape(str(payment[3] or ""))
+        masked = html.escape(str((payment[4] or "")[-4:]))
+        label_pay += f"{index+1}) {method_label} *{masked}\n"
 
     key_method_time = "time_min"
     if offer.amount_time == 1:

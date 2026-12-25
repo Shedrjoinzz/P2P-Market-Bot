@@ -7,6 +7,7 @@ fully client-controlled, so nothing here trusts ids from the client
 beyond using them as lookup keys.
 """
 
+import html
 import logging
 import uuid
 from decimal import Decimal
@@ -36,9 +37,13 @@ def _status_text(lang_code, status):
 
 async def _offer_payment_records(offer):
     """(payment_id, label) pairs for the offer owner's payment records."""
+    payment_ids = parse_payment_ids(offer.payment_method)
+    records_by_id = await datapro.processing_select_payments_by_ids(
+        offer.id_user, payment_ids
+    )
     records = []
-    for payment_id in parse_payment_ids(offer.payment_method):
-        record = await datapro.processing_select_payment_info(offer.id_user, payment_id)
+    for payment_id in payment_ids:
+        record = records_by_id.get(payment_id)
         if record is None:
             continue
         masked = "*" + record.payment_data[-4:] if record.payment_data else ""
@@ -54,8 +59,16 @@ async def _order_text(order, user_id, lang_code):
     # The fiat account always belongs to the offer owner.
     owner_id = order.buyer_id if order.type_order == "buy" else order.seller_id
     payment = await datapro.processing_select_payment_info(owner_id, order.payment_id)
-    payment_method = payment.payment_method if payment else "—"
-    payment_data = payment.payment_data if payment and payment.payment_data else "—"
+    # payment_data is free-form user input rendered into an HTML message
+    # shown to the counterparty: escape it (phishing/markup injection).
+    payment_method = (
+        html.escape(payment.payment_method)
+        if payment and payment.payment_method
+        else "—"
+    )
+    payment_data = (
+        html.escape(payment.payment_data) if payment and payment.payment_data else "—"
+    )
     side_key = "deal_side_sell" if order.type_order == "sell" else "deal_side_buy"
 
     if order.status == "created":
