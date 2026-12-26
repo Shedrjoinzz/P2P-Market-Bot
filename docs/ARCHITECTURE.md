@@ -78,14 +78,16 @@ system/check_crypto.py                 Binance-клиент (валидация 
 - **`DExecute` — тонкий фасад** поверх repo-модулей
   (`users_repo`/`payments_repo`/`ads_repo`/`orders_repo`/`listing_repo`
   + общие хелперы в `_common.py`); god class распилен (PR #5).
-- **`inline_keyboards.py`** (~1050 строк) и **`create_advertisement.py`**
-  (~1000 строк, одна FSM-цепочка) — монолиты по одной теме.
+- **`inline_keyboards.py`** — шим-реэкспорт тематических модулей
+  клавиатур (`wallet_`/`menu_`/`market_`/`advertisement_`/`payment_`/
+  `deal_keyboards.py` + `_markup.py`); **`create_advertisement.py`**
+  распилен по этапам FSM (PR #14/#16).
 - **FSM без `REDIS_URL` живёт в памяти процесса** (`MemoryStorage`):
   один инстанс, состояние теряется при рестарте. С `REDIS_URL`
   включается `RedisStorage` (aiogram 3, redis.asyncio) — состояние
   переживает рестарт и шарится между инстансами.
-- **Колонка `ban_system.discription`** — опечатка в имени колонки БД;
-  переименование требует миграции, оставлена ради совместимости.
+- **Колонка `ban_system.discription`** переименована в `description`
+  миграцией `0008` (PR #12).
 - **Мидлварь + хендлеры дважды читают пользователя** (мидлварь — для
   языка/бана, хендлер — для своих нужд). Кандидат: проброс юзера через
   `data` мидлварей при росте нагрузки.
