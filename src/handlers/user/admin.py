@@ -23,6 +23,7 @@ from aiogram.filters import Command
 from loader import router
 from src.processing import data_processing as datapro
 from src.settings.config import ADMIN_IDS
+from src.system import coin_registry
 from src.system.message_system import _messages
 from src.system.order_notifications import notify_order_event
 
@@ -129,12 +130,7 @@ async def call_hotwallet(message: types.Message):
     if wallet is None:
         return await message.answer("HD_WALLET_SEED is not configured")
     lines = [messages["hot_wallet_title"], ""]
-    for coin, network in (
-        ("BTC", "BTC"),
-        ("USDT", "TRON"),
-        ("ETH", "ETH"),
-        ("USDT", "ETH"),
-    ):
+    for coin, network in coin_registry.ROUTES:
         lines.append(
             f"{coin}/{network}: <code>{wallet.hot_address(coin, network)}</code>"
         )
@@ -154,12 +150,7 @@ async def call_mainwallet(message: types.Message):
     if wallet is None:
         return await message.answer("HD_WALLET_SEED is not configured")
     lines = [messages["main_wallet_title"], ""]
-    for coin, network in (
-        ("BTC", "BTC"),
-        ("USDT", "TRON"),
-        ("ETH", "ETH"),
-        ("USDT", "ETH"),
-    ):
+    for coin, network in coin_registry.ROUTES:
         lines.append(
             f"{coin}/{network}: <code>{wallet.main_address(coin, network)}</code>"
         )

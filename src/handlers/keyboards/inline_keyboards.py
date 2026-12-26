@@ -1,22 +1,17 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.filters.filter import crypto_rate_from_map, filter_decimal
+from src.system import coin_registry
 from src.system.message_system import _messages
-
-_WITHDRAW_NETWORKS = {"USDT": ("TRON", "ETH")}
 
 
 def withdraw_network_label(coin: str, network: str) -> str:
-    if coin == "USDT" and network == "TRON":
-        return "TRON (TRC-20)"
-    if coin == "USDT" and network == "ETH":
-        return "Ethereum (ERC-20)"
-    return network
+    return coin_registry.withdraw_label(coin, network)
 
 
 def withdraw_coins_keyboard(lang_code: str):
     builder = _MarkupBuilder()
-    for coin in ("BTC", "USDT", "ETH"):
+    for coin in coin_registry.WITHDRAW_COINS:
         builder.add(
             InlineKeyboardButton(text=coin, callback_data=f"withdraw_coin_{coin}")
         )
@@ -25,7 +20,7 @@ def withdraw_coins_keyboard(lang_code: str):
 
 def withdraw_networks_keyboard(coin: str, lang_code: str):
     builder = _MarkupBuilder()
-    for network in _WITHDRAW_NETWORKS.get(coin, ()):
+    for network in coin_registry.withdraw_networks(coin):
         builder.add(
             InlineKeyboardButton(
                 text=withdraw_network_label(coin, network),
@@ -178,13 +173,7 @@ async def crypto_deposit(lang_code, datapro):
 
 def deposit_network_label(coin: str, network: str) -> str:
     """Human label for a deposit route, e.g. USDT on Ethereum."""
-    labels = {
-        ("BTC", "BTC"): "Bitcoin",
-        ("USDT", "TRON"): "TRON (TRC-20)",
-        ("USDT", "ETH"): "Ethereum (ERC-20)",
-        ("ETH", "ETH"): "Ethereum",
-    }
-    return labels.get((coin, network), network)
+    return coin_registry.deposit_label(coin, network)
 
 
 async def select_deposit_network(lang_code, coin, networks):

@@ -25,6 +25,7 @@ import unicodedata
 from Crypto.Hash import RIPEMD160, keccak
 
 from src.settings.config import HD_WALLET_SEED
+from src.system.coin_registry import DEPOSIT_ROUTES
 
 logger = logging.getLogger(__name__)
 
@@ -252,14 +253,8 @@ def sign_digest(priv: int, digest: bytes):
     return r, s, recid
 
 
-# Deposit routes: coin -> networks (chains) it can be received on.
-# Derivation indices are allocated per NETWORK (chain): the ETH and
-# USDT-on-ETH routes share one Ethereum address per user.
-DEPOSIT_ROUTES = {
-    "BTC": ("BTC",),
-    "USDT": ("TRON", "ETH"),
-    "ETH": ("ETH",),
-}
+# DEPOSIT_ROUTES is re-exported from coin_registry (imported above):
+# derivation dispatch below and legacy importers rely on it here.
 
 
 def deposit_networks(coin: str) -> tuple:
