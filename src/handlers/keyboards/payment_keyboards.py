@@ -1,0 +1,198 @@
+from aiogram.types import InlineKeyboardButton
+
+from src.database.dbase import DExecute
+from src.handlers.keyboards._markup import _MarkupBuilder
+from src.system.message_system import _messages
+
+
+async def select_payments_admin(lang_code, currency):
+    inline_markup = _MarkupBuilder()
+    payments = await DExecute.select_payments()
+    for payment in payments:
+        pay = ""
+        _type = ""
+
+        if lang_code == "ru":
+            pay = payment[0].name.split("_")[1]
+            _type = payment[0].type.split("_")[1]
+
+        if lang_code == "en":
+            pay = payment[0].name.split("_")[0]
+            _type = payment[0].type.split("_")[0]
+
+        if lang_code != "ru" and lang_code != "en":
+            pay = payment[0].name.split("_")[0]
+            _type = payment[0].type.split("_")[0]
+
+        if currency in payment[0].currency:
+            in1 = InlineKeyboardButton(
+                text=f"{pay}", callback_data=f"addPaymentsAdmin_{pay}_{_type}"
+            )
+            inline_markup.add(in1)
+
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["cancel_state"],
+        callback_data="cancel_add_payment_method",
+    )
+    inline_markup.add(in2)
+    return inline_markup.build()
+
+
+async def select_all_payment_user(lang_code, id_user):
+    inline_markup = _MarkupBuilder()
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["add_new_payment"],
+        callback_data="add_payment_method",
+    )
+    inline_markup.add(in1)
+
+    numeb = await DExecute.select_payments_method(id_user, _all=False)
+
+    for i in numeb:
+        account_number = "*" + i[0].payment_data[-4:]
+        if not i[0].payment_title is None:
+            account_number = "• " + i[0].payment_title
+
+        in2 = InlineKeyboardButton(
+            text=f"{i[0].payment_method} {account_number}",
+            callback_data=f"givePayment_{i[0].id}",
+        )
+        inline_markup.add(in2)
+
+    in3 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data="payment_currency"
+    )
+    inline_markup.add(in3)
+    return inline_markup.build()
+
+
+async def state_add_payments_back(lang_code):
+    inline_markup = _MarkupBuilder()
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["cancel_state"],
+        callback_data="cancel_add_payment_method",
+    )
+    inline_markup.add(in1)
+    return inline_markup.build()
+
+
+async def skip_add_title_payments(lang_code):
+    inline_markup = _MarkupBuilder()
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["skip"], callback_data="skip"
+    )
+    inline_markup.add(in1)
+    return inline_markup.build()
+
+
+async def menu_payment_nav(lang_code, _id):
+    inline_markup = _MarkupBuilder()
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["edit_title_payment"],
+        callback_data=f"editPayment_{_id}",
+    )
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["delete_payment"],
+        callback_data=f"deletePayment_{_id}",
+    )
+    in3 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data=f"payment_method"
+    )
+    inline_markup.add(in1, in2)
+    inline_markup.add(in3)
+    return inline_markup.build()
+
+
+async def cancel_edit_payment(lang_code):
+    inline_markup = _MarkupBuilder()
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["cancel_state"],
+        callback_data="cancel_edit_payment",
+    )
+    inline_markup.add(in1)
+    return inline_markup.build()
+
+
+async def is_delete_payment(lang_code, _id):
+    inline_markup = _MarkupBuilder()
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["yes"], callback_data=f"yesDelete_{_id}"
+    )
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["no"], callback_data=f"givePayment_{_id}"
+    )
+    in3 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data=f"givePayment_{_id}"
+    )
+    inline_markup.add(in1, in2)
+    inline_markup.add(in3)
+    return inline_markup.build()
+
+
+async def select_advertisement_payment(lang_code, id_user, payment_id, currency):
+    inline_markup = _MarkupBuilder()
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["add_new_payment"],
+        callback_data="add_payment_method_state",
+    )
+    inline_markup.add(in1)
+
+    numeb = await DExecute.select_payments_method(id_user, _all=False)
+
+    for i in numeb:
+        if i[0].payment_currency == currency:
+            account_number = "*" + i[0].payment_data[-4:]
+            if not i[0].payment_title is None:
+                account_number = "- " + i[0].payment_title
+
+            in2 = InlineKeyboardButton(
+                text=f"{i[0].payment_method} {account_number}",
+                callback_data=f"advertisementPayment_{i[0].id}",
+            )
+            for pay_id in payment_id:
+                if in2.callback_data == f"advertisementPayment_{pay_id}":
+                    in2.text = f"• {in2.text} •"
+                else:
+                    in2.text = f"{in2.text}"
+
+            inline_markup.add(in2)
+
+    if payment_id != [] and payment_id != "none":
+        in3 = InlineKeyboardButton(
+            text=_messages["button"][lang_code]["continue"],
+            callback_data="continue_advertisement",
+        )
+        inline_markup.add(in3)
+
+    in4 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["cancel_state"],
+        callback_data="Advertisement_cancel",
+    )
+    inline_markup.add(in4)
+    return inline_markup.build()
+
+
+async def select_sell_payment_method_type(
+    lang_code, type_p2p_char, call_prev_data, side="sell"
+):
+    inline_markup = _MarkupBuilder()
+    pay = await DExecute.select_payments()
+
+    _index = 0
+    if lang_code == "ru":
+        _index = 1
+
+    for i in pay:
+        if type_p2p_char in i[0].currency:
+            in1 = InlineKeyboardButton(
+                text=i[0].name.split("_")[_index],
+                callback_data=f"p2pTypePayments_{call_prev_data}_{i[0].id}_{side}",
+            )
+            inline_markup.add(in1)
+
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data=side
+    )
+    inline_markup.add(in2)
+
+    return inline_markup.build()

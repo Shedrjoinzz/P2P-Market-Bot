@@ -1,0 +1,85 @@
+from aiogram.types import InlineKeyboardButton
+
+from src.handlers.keyboards._markup import _MarkupBuilder
+from src.system.message_system import _messages
+
+
+async def deal_offer_view(lang_code, offer_id):
+    inline_markup = _MarkupBuilder(row_width=2)
+    in1 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["accept_offer"],
+        callback_data=f"acceptOffer_{offer_id}",
+    )
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data="market"
+    )
+    inline_markup.add(in1, in2)
+    return inline_markup.build()
+
+
+async def deal_payment_keyboard(lang_code, records):
+    inline_markup = _MarkupBuilder()
+    for payment_id, label in records:
+        in1 = InlineKeyboardButton(
+            text=label, callback_data=f"dealPayment_{payment_id}"
+        )
+        inline_markup.add(in1)
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data="market"
+    )
+    inline_markup.add(in2)
+    return inline_markup.build()
+
+
+async def orders_history(lang_code, orders):
+    inline_markup = _MarkupBuilder()
+    messages = _messages["message"][lang_code]
+    for order in orders:
+        status_text = messages.get(f"deal_status_{order.status}", order.status)
+        in1 = InlineKeyboardButton(
+            text=f"#{order.id} • {order.crypto} {order.count} • {status_text}",
+            callback_data=f"viewOrder_{order.id}",
+        )
+        inline_markup.add(in1)
+    in2 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["back"], callback_data="market"
+    )
+    inline_markup.add(in2)
+    return inline_markup.build()
+
+
+async def order_view(lang_code, order, role):
+    inline_markup = _MarkupBuilder(row_width=2)
+    buttons = _messages["button"][lang_code]
+    if order.status == "created":
+        if role == "buyer":
+            inline_markup.add(
+                InlineKeyboardButton(
+                    text=buttons["i_paid"],
+                    callback_data=f"confirmPayment_{order.id}",
+                )
+            )
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=buttons["cancel_deal"],
+                callback_data=f"cancelOrder_{order.id}",
+            )
+        )
+    elif order.status == "paid":
+        if role == "seller":
+            inline_markup.add(
+                InlineKeyboardButton(
+                    text=buttons["i_received"],
+                    callback_data=f"confirmReceipt_{order.id}",
+                )
+            )
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=buttons["open_dispute"],
+                callback_data=f"disputeOrder_{order.id}",
+            )
+        )
+    inline_markup.add(
+        InlineKeyboardButton(text=buttons["p2p_order"], callback_data="order_history")
+    )
+    return inline_markup.build()
