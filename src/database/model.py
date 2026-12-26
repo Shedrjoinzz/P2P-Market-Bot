@@ -173,6 +173,17 @@ class OrderInfo(NamedTuple):
     updated_at: datetime | None
 
 
+class DepositTxInfo(NamedTuple):
+    id: int
+    txid: str | None
+    network: str | None
+    coin: str | None
+    address: str | None
+    id_user: int | None
+    amount: Decimal | None
+    status: str | None
+
+
 class ListingInfo(NamedTuple):
     name: str | None
     status: bool | None
@@ -346,3 +357,44 @@ class Models:
         name = Column(Text)
         limit_buy = Column(Numeric(precision=18, scale=8))
         limit_sell = Column(Numeric(precision=18, scale=8))
+
+    class DepositAddress(Base):
+        """Per-user on-chain deposit address (HD derivation index)."""
+
+        __tablename__ = "deposit_addresses"
+        id = Column(Integer, primary_key=True)
+        id_user = Column(BigInteger, nullable=False)
+        coin = Column(Text, nullable=False)  # BTC / USDT
+        network = Column(Text, nullable=False)  # BTC / TRON
+        address = Column(Text, nullable=False, unique=True)
+        derivation_index = Column(Integer, nullable=False)
+        date = Column(Date, nullable=False)
+
+        __table_args__ = (
+            UniqueConstraint(
+                "id_user", "coin", "network", name="uq_deposit_address_user_coin"
+            ),
+        )
+
+    class DepositTransaction(Base):
+        """One on-chain transfer seen by the deposit monitor.
+
+        status: pending (seen, awaiting confirmations) -> credited
+        (balance credited exactly once, in the same transaction).
+        """
+
+        __tablename__ = "deposit_transactions"
+        id = Column(Integer, primary_key=True)
+        txid = Column(Text, nullable=False)
+        network = Column(Text, nullable=False)  # BTC / TRON
+        coin = Column(Text, nullable=False)  # BTC / USDT
+        address = Column(Text, nullable=False)
+        id_user = Column(BigInteger, nullable=False)
+        amount = Column(Numeric(precision=18, scale=8), nullable=False)
+        status = Column(Text, nullable=False)  # pending | credited
+        date = Column(Date, nullable=False)
+        credited_date = Column(Date)
+
+        __table_args__ = (
+            UniqueConstraint("txid", "network", name="uq_deposit_tx_network"),
+        )
