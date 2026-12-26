@@ -1,6 +1,8 @@
 from .CRUD import (
     add_payment,
     create_advertisement,
+    create_advertisement_amount,
+    create_advertisement_confirm,
     delete_offer,
     delete_payment,
     edit_offer_limit,
@@ -40,6 +42,8 @@ __all__ = (
     "crypto_withdraw",
     "back_menu",
     "create_advertisement",
+    "create_advertisement_amount",
+    "create_advertisement_confirm",
     "crypto_deposit",
     "deals",
     "delete_payment",
