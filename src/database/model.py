@@ -6,7 +6,6 @@ from decimal import Decimal
 from typing import NamedTuple
 
 from sqlalchemy import (
-    DOUBLE_PRECISION,
     BigInteger,
     Boolean,
     Column,
@@ -137,7 +136,7 @@ class OfferInfo(NamedTuple):
     id: int
     crypto: str | None
     currency: str | None
-    crypto_rates: float | None
+    crypto_rates: Decimal | None
     count: Decimal | None
     payment_method: str | None
     amount_time: int | None
@@ -146,8 +145,8 @@ class OfferInfo(NamedTuple):
     status: bool | None
     id_user: int
     type_add: str | None
-    limit_deals_min: float | None
-    limit_deals_max: float | None
+    limit_deals_min: Decimal | None
+    limit_deals_max: Decimal | None
 
 
 class AmountCryptoInfo(NamedTuple):
@@ -164,7 +163,7 @@ class OrderInfo(NamedTuple):
     type_order: str | None
     crypto: str | None
     currency: str | None
-    crypto_rate: float | None
+    crypto_rate: Decimal | None
     count: Decimal | None
     amount_fiat: Decimal | None
     payment_id: int | None
@@ -227,7 +226,7 @@ class Models:
         __tablename__ = "cryptocurrency_rates"
         crypto = Column(Text, unique=True, nullable=False)
         id = Column(Integer, primary_key=True, autoincrement=True)
-        price = Column(DOUBLE_PRECISION)
+        price = Column(Numeric(24, 8))
 
     class Listing(Base):
         __tablename__ = "crypto_listing"
@@ -288,7 +287,7 @@ class Models:
         currency = Column(Text)
         payment_method = Column(Text)  # legacy: str(payment_id)
         payment_id = Column(Integer)
-        crypto_rate = Column(DOUBLE_PRECISION)
+        crypto_rate = Column(Numeric(24, 8))
         count = Column(Numeric(precision=18, scale=8))
         amount_fiat = Column(Numeric(precision=18, scale=8))
         time_deals = Column(Integer)
@@ -304,7 +303,7 @@ class Models:
         id = Column(Integer, primary_key=True)
         crypto = Column(Text)
         currency = Column(Text)
-        crypto_rates = Column(DOUBLE_PRECISION)
+        crypto_rates = Column(Numeric(24, 8))
         count = Column(Numeric(precision=18, scale=8))
         # JSON array of Payments row ids, e.g. "[3, 7]" (legacy rows may be CSV).
         payment_method = Column(Text)
@@ -314,8 +313,8 @@ class Models:
         status = Column(Boolean)
         id_user = Column(BigInteger)
         type_add = Column(Text)
-        limit_deals_min = Column(DOUBLE_PRECISION)
-        limit_deals_max = Column(DOUBLE_PRECISION)
+        limit_deals_min = Column(Numeric(24, 8))
+        limit_deals_max = Column(Numeric(24, 8))
 
     class Payments(Base):
         __tablename__ = "payments_sell_method"
