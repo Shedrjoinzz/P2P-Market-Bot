@@ -86,7 +86,9 @@ def parse_payment_ids(raw) -> list[int]:
     return result
 
 
-SUPPORTED_LANG_CODES = frozenset({"ru", "en", "uk", "kk", "es"})
+SUPPORTED_LANG_CODES = frozenset(
+    {"ru", "en", "uk", "kk", "es", "uz", "az", "tr", "pt", "id"}
+)
 DEFAULT_LANG_CODE = "en"
 
 

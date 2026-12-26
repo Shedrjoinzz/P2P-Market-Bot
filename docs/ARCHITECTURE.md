@@ -47,7 +47,7 @@ system/check_crypto.py                 Binance-клиент (валидация 
   задача цен (10 с): пары из листинга → Binance v3 → кросс-курсы через
   USDT → bulk-upsert.
 - `src/system/deal_expiry.py` — фоновая задача истечения сделок (60 с).
-- `src/system/ban_system.py`, `message_system.py` (тексты RU/EN/UK/KK/ES;
+- `src/system/ban_system.py`, `message_system.py` (тексты RU/EN/UK/KK/ES/UZ/AZ/TR/PT/ID;
   `lang_code` нормализуется в DB-слое — `normalize_lang_code` в `model.py`:
   чтение неподдерживаемых значений даёт `en` (варианты регистра/региона
   вида `uk-UA` приводятся к базовому коду), запись — только

@@ -27,7 +27,7 @@ async def start_handler(message: types.Message):
         ref_id = list_start_message[0]
         currency = "rub"
 
-        if code_lang not in ("ru", "en", "uk", "kk"):
+        if code_lang not in ("ru", "en", "uk", "kk", "uz", "az"):
             currency = "usd"
 
         await datapro.processing_insert_new_user(

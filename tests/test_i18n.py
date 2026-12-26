@@ -97,6 +97,11 @@ class NormalizeLangCodeTests(unittest.TestCase):
         self.assertEqual(normalize_lang_code("uk"), "uk")
         self.assertEqual(normalize_lang_code("kk"), "kk")
         self.assertEqual(normalize_lang_code("es"), "es")
+        self.assertEqual(normalize_lang_code("uz"), "uz")
+        self.assertEqual(normalize_lang_code("az"), "az")
+        self.assertEqual(normalize_lang_code("tr"), "tr")
+        self.assertEqual(normalize_lang_code("pt"), "pt")
+        self.assertEqual(normalize_lang_code("id"), "id")
 
     def test_case_and_region_variants_normalize(self):
         self.assertEqual(normalize_lang_code("RU"), "ru")
@@ -104,6 +109,9 @@ class NormalizeLangCodeTests(unittest.TestCase):
         self.assertEqual(normalize_lang_code("uk-UA"), "uk")
         self.assertEqual(normalize_lang_code("es_ES"), "es")
         self.assertEqual(normalize_lang_code(" kk-KZ "), "kk")
+        self.assertEqual(normalize_lang_code("PT-BR"), "pt")
+        self.assertEqual(normalize_lang_code("uz-UZ"), "uz")
+        self.assertEqual(normalize_lang_code("TR"), "tr")
 
     def test_unsupported_fall_back_to_en(self):
         for bad in (None, "", "de", "xx-YY", 42, ["ru"]):
@@ -149,7 +157,10 @@ class SetCommandsTests(unittest.IsolatedAsyncioTestCase):
         await set_default_commands(dp, _messages.get("commands", {}))
         calls = dp.bot.set_my_commands.await_args_list
         languages = {call.kwargs.get("language_code") for call in calls}
-        self.assertEqual(languages, {"ru", "en", "uk", "kk", "es", None})
+        self.assertEqual(
+            languages,
+            {"ru", "en", "uk", "kk", "es", "uz", "az", "tr", "pt", "id", None},
+        )
         descriptions = {
             call.kwargs.get("language_code"): call.args[0][0].description
             for call in calls
