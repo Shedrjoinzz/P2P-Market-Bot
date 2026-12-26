@@ -192,6 +192,25 @@ def btc_deposit_address(seed: bytes, index: int) -> str:
     return _btc_address(derive_priv(seed, path))
 
 
+def _eth_address(priv: int) -> str:
+    """Ethereum address: 0x || keccak256(uncompressed pubkey)[-20:]."""
+    x, y = _point_mul(priv)
+    pub = x.to_bytes(32, "big") + y.to_bytes(32, "big")
+    return "0x" + keccak.new(digest_bits=256).update(pub).digest()[-20:].hex()
+
+
+def eth_deposit_address(seed: bytes, index: int) -> str:
+    """Ethereum address at m/44'/60'/0'/0/index (lowercase hex)."""
+    path = [
+        44 | _HARDENED,
+        60 | _HARDENED,
+        0 | _HARDENED,
+        0,
+        index,
+    ]
+    return _eth_address(derive_priv(seed, path))
+
+
 def tron_deposit_address(seed: bytes, index: int) -> str:
     """Tron address at m/44'/195'/0'/0/index."""
     path = [
@@ -204,8 +223,19 @@ def tron_deposit_address(seed: bytes, index: int) -> str:
     return _tron_address(derive_priv(seed, path))
 
 
-# Coins accepted for on-chain deposits -> chain/network label.
-DEPOSIT_COINS = {"BTC": "BTC", "USDT": "TRON"}
+# Deposit routes: coin -> networks (chains) it can be received on.
+# Derivation indices are allocated per NETWORK (chain): the ETH and
+# USDT-on-ETH routes share one Ethereum address per user.
+DEPOSIT_ROUTES = {
+    "BTC": ("BTC",),
+    "USDT": ("TRON", "ETH"),
+    "ETH": ("ETH",),
+}
+
+
+def deposit_networks(coin: str) -> tuple:
+    """Networks a coin can be deposited on (empty = unsupported)."""
+    return DEPOSIT_ROUTES.get(coin, ())
 
 
 class HdWallet:
@@ -214,12 +244,15 @@ class HdWallet:
     def __init__(self, mnemonic: str):
         self._seed = seed_from_mnemonic(mnemonic)
 
-    def address(self, coin: str, index: int) -> str:
-        if coin == "BTC":
+    def address(self, coin: str, network: str, index: int) -> str:
+        """Address for a (coin, network) route at a chain allocation index."""
+        if (coin, network) == ("BTC", "BTC"):
             return btc_deposit_address(self._seed, index)
-        if coin == "USDT":
+        if (coin, network) == ("USDT", "TRON"):
             return tron_deposit_address(self._seed, index)
-        raise ValueError(f"unsupported deposit coin: {coin}")
+        if network == "ETH" and coin in ("ETH", "USDT"):
+            return eth_deposit_address(self._seed, index)
+        raise ValueError(f"unsupported deposit route: {coin} on {network}")
 
 
 _wallet: HdWallet | None = None

@@ -27,7 +27,9 @@ from loader import bot
 from src.processing import data_processing as datapro
 from src.settings.config import (
     DEPOSIT_CONFIRMATIONS_BTC,
+    DEPOSIT_CONFIRMATIONS_ETH,
     DEPOSIT_CONFIRMATIONS_TRON,
+    ETH_RPC_URL,
     TRONGRID_API_KEY,
 )
 from src.system.message_system import _messages
@@ -43,6 +45,8 @@ _TRON_HEAD_URL = "https://api.trongrid.io/wallet/getnowblock"
 _TRON_TXS_URL = "https://api.trongrid.io/v1/accounts/{address}/transactions/trc20"
 _TRON_TX_INFO_URL = "https://api.trongrid.io/wallet/gettransactioninfobyid"
 USDT_TRON_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+_ETH_BLOCKSCOUT_URL = "https://eth.blockscout.com/api/v2"
+USDT_ETH_CONTRACT = "0xdAC17F958D2ee523a220620699459007C13D8313"
 
 
 # -- pure parsers (unit-tested, no I/O) -----------------------------------
@@ -118,6 +122,76 @@ def parse_tron_incoming(payload, address):
     return out
 
 
+def _hash_of(obj) -> str:
+    """Lowercased address hash from a Blockscout address object/string."""
+    if isinstance(obj, dict):
+        return str(obj.get("hash") or "").lower()
+    return str(obj or "").lower()
+
+
+def parse_eth_incoming(payload, address):
+    """[(txid, amount_eth, block_number|None)] native transfers TO address."""
+    addr = address.lower()
+    out = []
+    for tx in (payload or {}).get("items", []):
+        if _hash_of(tx.get("to")) != addr:
+            continue
+        if tx.get("status") == "error":
+            continue
+        value = int(tx.get("value") or 0)
+        if value <= 0:
+            continue
+        block = tx.get("block_number")
+        out.append(
+            (
+                tx.get("hash"),
+                Decimal(value) / Decimal(10**18),
+                int(block) if block is not None else None,
+            )
+        )
+    return out
+
+
+def parse_erc20_incoming(payload, address, contract):
+    """[(txid, amount, block_number|None)] ERC-20 transfers TO address.
+
+    txid carries the log index when Blockscout provides it: one tx
+    can contain two transfers to the same address, and the DB unique
+    key is (txid, network).
+    """
+    addr = address.lower()
+    contract = contract.lower()
+    out = []
+    for transfer in (payload or {}).get("items", []):
+        token = transfer.get("token") or {}
+        token_addr = str(
+            token.get("address_hash") or token.get("address") or ""
+        ).lower()
+        if token_addr != contract:
+            continue
+        if _hash_of(transfer.get("to")) != addr:
+            continue
+        total = transfer.get("total") or {}
+        value = total.get("value", transfer.get("value"))
+        if value is None:
+            continue
+        decimals = int(total.get("decimals") or token.get("decimals") or 6)
+        amount = Decimal(int(value)) / (Decimal(10) ** decimals)
+        if amount <= 0:
+            continue
+        txid = (
+            transfer.get("tx_hash")
+            or transfer.get("transaction_hash")
+            or transfer.get("hash")
+        )
+        log_index = transfer.get("log_index")
+        if txid and log_index is not None:
+            txid = f"{txid}:{log_index}"
+        block = transfer.get("block_number")
+        out.append((txid, amount, int(block) if block is not None else None))
+    return out
+
+
 # -- chain API helpers ------------------------------------------------------
 
 
@@ -140,6 +214,23 @@ def _tron_headers():
 async def _btc_tip_height(session):
     tip = await _get_json(session, _BTC_TIP_URL)
     return int(tip) if isinstance(tip, int) else None
+
+
+async def _eth_head_number(session):
+    """Latest Ethereum block number via JSON-RPC (eth_blockNumber)."""
+    try:
+        async with session.post(
+            ETH_RPC_URL,
+            json={"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as response:
+            if response.status != 200:
+                return None
+            data = await response.json()
+        return int(data["result"], 16)
+    except Exception:
+        logger.debug("eth_blockNumber failed", exc_info=True)
+        return None
 
 
 async def _tron_head_number(session):
@@ -223,26 +314,72 @@ async def _process_tron(session, id_user, address, head_number):
             await _credit_and_notify(row_id)
 
 
+async def _process_eth(session, id_user, address, head_number):
+    """Native ETH + USDT(ERC-20) transfers to one Ethereum address."""
+    base = f"{_ETH_BLOCKSCOUT_URL}/addresses/{address}"
+    native = await _get_json(session, base + "/transactions?page_size=50")
+    for txid, amount, block in parse_eth_incoming(native, address):
+        if not txid:
+            continue
+        row_id = await datapro.processing_record_deposit_tx(
+            txid, "ETH", "ETH", address, id_user, amount
+        )
+        if (
+            row_id is not None
+            and block is not None
+            and head_number is not None
+            and head_number - block >= DEPOSIT_CONFIRMATIONS_ETH
+        ):
+            await _credit_and_notify(row_id)
+    transfers = await _get_json(
+        session, base + "/token-transfers?page_size=50&type=ERC-20"
+    )
+    for txid, amount, block in parse_erc20_incoming(
+        transfers, address, USDT_ETH_CONTRACT
+    ):
+        if not txid:
+            continue
+        row_id = await datapro.processing_record_deposit_tx(
+            txid, "ETH", "USDT", address, id_user, amount
+        )
+        if (
+            row_id is not None
+            and block is not None
+            and head_number is not None
+            and head_number - block >= DEPOSIT_CONFIRMATIONS_ETH
+        ):
+            await _credit_and_notify(row_id)
+
+
 async def _cycle(session):
-    addresses = await datapro.processing_select_all_deposit_addresses()
-    if not addresses:
+    rows = await datapro.processing_select_all_deposit_addresses()
+    if not rows:
         return
-    tip_height = head_number = None
-    if any(network == "BTC" for _u, _c, network, _a in addresses):
+    # One check per unique (network, address): ETH-coin and
+    # USDT-on-ETH rows share a single Ethereum address per user.
+    unique = {}
+    for id_user, _coin, network, address in rows:
+        unique.setdefault((network, address), id_user)
+    tip_height = tron_head = eth_head = None
+    networks = {network for network, _addr in unique}
+    if "BTC" in networks:
         tip_height = await _btc_tip_height(session)
-    if any(network == "TRON" for _u, _c, network, _a in addresses):
-        head_number = await _tron_head_number(session)
+    if "TRON" in networks:
+        tron_head = await _tron_head_number(session)
+    if "ETH" in networks:
+        eth_head = await _eth_head_number(session)
 
     semaphore = asyncio.Semaphore(_CONCURRENCY)
 
-    async def process(row):
-        id_user, _coin, network, address = row
+    async def process(network, address, id_user):
         async with semaphore:
             try:
                 if network == "BTC":
                     await _process_btc(session, id_user, address, tip_height)
                 elif network == "TRON":
-                    await _process_tron(session, id_user, address, head_number)
+                    await _process_tron(session, id_user, address, tron_head)
+                elif network == "ETH":
+                    await _process_eth(session, id_user, address, eth_head)
             except Exception:
                 logger.debug(
                     "deposit processing failed for %s %s",
@@ -251,7 +388,9 @@ async def _cycle(session):
                     exc_info=True,
                 )
 
-    await asyncio.gather(*(process(row) for row in addresses))
+    await asyncio.gather(
+        *(process(network, address, uid) for (network, address), uid in unique.items())
+    )
 
 
 async def while_deposits(enabled):

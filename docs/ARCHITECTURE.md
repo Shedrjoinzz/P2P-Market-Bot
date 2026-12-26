@@ -93,7 +93,8 @@ system/check_crypto.py                 Binance-клиент (валидация 
   языка/бана, хендлер — для своих нужд). Кандидат: проброс юзера через
   `data` мидлварей при росте нагрузки.
 - **Он-чейн: автоматизирован только приём.** Депозиты BTC/USDT-TRON
-  мониторит `deposit_monitor` (mempool.space / TronGrid), зачисление —
+  и ETH/USDT-ETH мониторит `deposit_monitor` (mempool.space /
+  TronGrid / Blockscout), зачисление —
   ровно один раз по (txid, network) в `deposits_repo`. Вывод и свип
   средств с HD-адресов на основной кошелёк не автоматизированы;
   мастер-сид живёт только в `HD_WALLET_SEED` серверного `.env`.

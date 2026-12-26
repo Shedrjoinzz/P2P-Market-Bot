@@ -316,25 +316,49 @@ def processing_onchain_deposits_enabled() -> bool:
     return wallet_hd.get_wallet() is not None
 
 
-async def processing_get_deposit_address(id_user: int, coin: str) -> str | None:
-    """Per-user HD deposit address for supported coins, or None.
+def processing_deposit_networks(coin: str) -> tuple:
+    """Networks (chains) a coin can be deposited on; () = manual only."""
+    if wallet_hd.get_wallet() is None:
+        return ()
+    return wallet_hd.deposit_networks(coin)
 
-    None when on-chain deposits are disabled (no HD_WALLET_SEED) or
-    the coin has no on-chain deposit path yet -- callers fall back to
-    manual deposits via support. Index allocation + insert retry on
-    the address unique constraint keeps concurrent first-deposits
-    for two users from ever sharing an address.
+
+async def processing_get_deposit_address(
+    id_user: int, coin: str, network: str | None = None
+) -> str | None:
+    """Per-user HD deposit address for a (coin, network) route, or None.
+
+    None when deposits are disabled, the route is unsupported, or
+    (with multiple routes and no network given) the caller must first
+    ask the user which network -- handlers use
+    ``processing_deposit_networks`` for that. Indices are allocated
+    per chain, so ETH and USDT-on-ETH share the user's Ethereum
+    address. Allocation + insert retry on the address unique
+    constraint keeps concurrent first-deposits for two users from
+    ever sharing an address.
     """
     wallet = wallet_hd.get_wallet()
-    network = wallet_hd.DEPOSIT_COINS.get(coin)
-    if wallet is None or network is None:
+    if wallet is None:
+        return None
+    routes = wallet_hd.deposit_networks(coin)
+    if network is None:
+        if len(routes) != 1:
+            return None
+        network = routes[0]
+    if network not in routes:
         return None
     existing = await DExecute.select_deposit_address(id_user, coin, network)
     if existing is not None:
         return existing
+    on_chain = await DExecute.select_deposit_address_on_chain(id_user, network)
+    if on_chain is not None:
+        # Same chain, other coin: the address is shared (ETH coin and
+        # USDT-on-ETH receive on one address), so no second row --
+        # the monitor routes by asset type, not by row coin.
+        return on_chain[0]
     for _attempt in range(3):
-        index = await DExecute.allocate_deposit_index(coin, network)
-        address = wallet.address(coin, index)
+        index = await DExecute.allocate_deposit_index(network)
+        address = wallet.address(coin, network, index)
         if await DExecute.insert_deposit_address(
             id_user, coin, network, address, index
         ):

@@ -145,6 +145,35 @@ async def crypto_deposit(lang_code, datapro):
     return inline_markup.build()
 
 
+def deposit_network_label(coin: str, network: str) -> str:
+    """Human label for a deposit route, e.g. USDT on Ethereum."""
+    labels = {
+        ("BTC", "BTC"): "Bitcoin",
+        ("USDT", "TRON"): "TRON (TRC-20)",
+        ("USDT", "ETH"): "Ethereum (ERC-20)",
+        ("ETH", "ETH"): "Ethereum",
+    }
+    return labels.get((coin, network), network)
+
+
+async def select_deposit_network(lang_code, coin, networks):
+    """Network picker for coins depositable on several chains."""
+    inline_markup = _MarkupBuilder()
+    for network in networks:
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=deposit_network_label(coin, network),
+                callback_data=f"depositNet_{coin}_{network}",
+            )
+        )
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["back"], callback_data="deposit"
+        )
+    )
+    return inline_markup.build()
+
+
 async def selection_wallet(lang_code):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
