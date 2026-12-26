@@ -120,14 +120,14 @@ async def limits(_currency, _crypto, crypto_rate, message_amount):
     if _currency == "RUB":
         min_limit = 100
         max_limit = 5_000_000
-        message_amount_currency = f"{(crypto_rate * float(message_amount)):.2f}₽"
-        _amount_currency = crypto_rate * float(message_amount)
+        message_amount_currency = f"{(float(crypto_rate) * float(message_amount)):.2f}₽"
+        _amount_currency = float(crypto_rate) * float(message_amount)
 
     if _currency == "USD":
         min_limit = 2
         max_limit = 100_000
-        message_amount_currency = f"${(crypto_rate*float(message_amount)):.2f}"
-        _amount_currency = crypto_rate * float(message_amount)
+        message_amount_currency = f"${(float(crypto_rate) * float(message_amount)):.2f}"
+        _amount_currency = float(crypto_rate) * float(message_amount)
         if _crypto == "USDT":
             message_amount_currency = f"${message_amount:.2f}"
             _amount_currency = message_amount

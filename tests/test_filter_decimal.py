@@ -5,7 +5,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.filters.filter import amount_balance_min_and_max, filter_decimal
+from decimal import Decimal
+
+from src.filters.filter import amount_balance_min_and_max, filter_decimal, limits
 
 
 class FilterDecimalTests(unittest.TestCase):
@@ -49,3 +51,31 @@ class AmountBalanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LimitsDecimalRateTests(unittest.TestCase):
+    """Regression: stored rates are Decimal (Numeric columns) while the
+    entered amount is a float — limits() multiplied them directly and
+    crashed with TypeError on the max-amount paths."""
+
+    def test_rub_with_decimal_rate(self):
+        min_limit, max_limit, currency_text, amount = asyncio.run(
+            limits("RUB", "BTC", Decimal("9000000"), "0.5")
+        )
+        self.assertEqual((min_limit, max_limit), (100, 5_000_000))
+        self.assertEqual(currency_text, "4500000.00₽")
+        self.assertEqual(amount, 4_500_000.0)
+
+    def test_usd_with_decimal_rate(self):
+        _min, _max, currency_text, amount = asyncio.run(
+            limits("USD", "ETH", Decimal("3000"), 2)
+        )
+        self.assertEqual(currency_text, "$6000.00")
+        self.assertEqual(amount, 6000.0)
+
+    def test_usd_usdt_uses_amount_as_is(self):
+        _min, _max, currency_text, amount = asyncio.run(
+            limits("USD", "USDT", Decimal("1"), Decimal("25"))
+        )
+        self.assertEqual(currency_text, "$25.00")
+        self.assertEqual(amount, Decimal("25"))
