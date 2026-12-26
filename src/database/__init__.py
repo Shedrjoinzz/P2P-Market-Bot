@@ -1,5 +1,3 @@
-from . import dbase
-from . import dbsession
-from . import model
+from . import dbase, dbsession, model
 
-__all__ = ('dbase', 'dbsession', 'model')
+__all__ = ("dbase", "dbsession", "model")

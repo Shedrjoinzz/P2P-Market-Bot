@@ -1,0 +1,262 @@
+"""Deal/order flow: reservation, roles, escrow moves, expiry, idempotency."""
+
+import sys
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from sqlalchemy import select, update
+
+from src.database import dbsession
+from src.database.dbase import DExecute
+from src.database.model import Models
+from tests.dbsupport import AsyncDbTestCase
+
+
+def dec(value):
+    return Decimal(str(value))
+
+
+class DealFlowTests(AsyncDbTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # user 1 plans to be the seller/offer owner, user 2 the counterparty.
+        await self._insert(
+            Models.Payments,
+            id=1,
+            id_user=1,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="1111222233334444",
+            payment_title="t",
+            payment_currency="RUB",
+        )
+        await self._insert(
+            Models.Payments,
+            id=2,
+            id_user=2,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="5555666677778888",
+            payment_title="t",
+            payment_currency="RUB",
+        )
+
+    async def _balance(self, user=1, crypto="BTC"):
+        balance = await DExecute.select_one_balance_user(user, crypto)
+        return None if balance is None else dec(balance)
+
+    async def _ledger(self):
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.LedgerTransaction).order_by(Models.LedgerTransaction.id)
+            )
+            return result.scalars().all()
+
+    async def _create_ad(self, *, type_add="sell", count="1.0", user=1, payment=1):
+        ok = await DExecute.add_advertisement(
+            crypto="BTC",
+            currency="RUB",
+            crypto_rates=60000,
+            count=count,
+            payment_method=[payment],
+            amount_time=15,
+            date=date(2024, 1, 1),
+            advertisement=True,
+            status=False,
+            id_user=user,
+            type_add=type_add,
+            limit_deals=[100, 100000],
+        )
+        self.assertTrue(ok)
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.Advertisement.id).order_by(Models.Advertisement.id.desc())
+            )
+            return result.scalars().first()
+
+    async def _offer_count(self, ad_id):
+        offer = await DExecute.select_offer(ad_id)
+        return dec(offer.count)
+
+    async def test_sell_order_full_lifecycle(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        self.assertEqual(await self._balance(user=1), Decimal("0.5"))
+
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk1")
+        self.assertIsNotNone(order)
+        self.assertEqual(order.status, "created")
+        self.assertEqual((order.buyer_id, order.seller_id), (2, 1))
+        self.assertEqual(dec(order.amount_fiat), Decimal("24000"))
+        self.assertEqual(await self._offer_count(ad_id), Decimal("0.6"))
+
+        # Seller cannot confirm receipt before payment; seller cannot "pay".
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 1, "confirm_receipt")
+        )
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 1, "confirm_payment")
+        )
+        # Strangers cannot act at all.
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 99, "confirm_payment")
+        )
+
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_payment"))
+        # Replays and late cancels are rejected by the state machine.
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 2, "confirm_payment")
+        )
+        self.assertFalse(await DExecute.transition_order(order.id, 2, "cancel"))
+
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_receipt"))
+        done = await DExecute.select_order(order.id)
+        self.assertEqual(done.status, "completed")
+        self.assertEqual(await self._balance(user=2), Decimal("0.4"))
+
+        reasons = [(r.id_user, r.reason, dec(r.amount)) for r in await self._ledger()]
+        self.assertIn((1, "escrow_debit", Decimal("-1.0")), reasons)
+        self.assertIn((1, "order_reserved", Decimal("0")), reasons)
+        self.assertIn((2, "escrow_release", Decimal("0.4")), reasons)
+
+    async def test_buy_order_cancel_refunds_seller_escrow(self):
+        await self._set_balance("1.0", user=2)
+        ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
+        # Buy ad owner (user 1) is the crypto buyer; actor user 2 sells.
+        order = await DExecute.create_order(ad_id, 2, "0.5", 1, idempotency_key="dk2")
+        self.assertIsNotNone(order)
+        self.assertEqual((order.buyer_id, order.seller_id), (1, 2))
+        self.assertEqual(await self._balance(user=2), Decimal("0.5"))
+        self.assertEqual(await self._offer_count(ad_id), Decimal("1.5"))
+
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "cancel"))
+
+        self.assertEqual(await self._balance(user=2), Decimal("1.0"))
+        self.assertEqual(await self._offer_count(ad_id), Decimal("2.0"))
+        self.assertEqual((await DExecute.select_order(order.id)).status, "cancelled")
+        reasons = [(r.id_user, r.reason, dec(r.amount)) for r in await self._ledger()]
+        self.assertIn((2, "order_escrow_debit", Decimal("-0.5")), reasons)
+        self.assertIn((2, "escrow_refund", Decimal("0.5")), reasons)
+
+    async def test_buy_order_completion_credits_offer_owner(self):
+        await self._set_balance("1.0", user=2)
+        ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
+        order = await DExecute.create_order(ad_id, 2, "0.5", 1, idempotency_key="dk3")
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_payment"))
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_receipt"))
+        self.assertEqual(await self._balance(user=1), Decimal("0.5"))
+        self.assertEqual(await self._balance(user=2), Decimal("0.5"))
+
+    async def test_create_order_rejections(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+
+        # Oversell beyond available volume.
+        self.assertIsNone(await DExecute.create_order(ad_id, 2, "2.0", 1))
+        # Own offer.
+        self.assertIsNone(await DExecute.create_order(ad_id, 1, "0.1", 1))
+        # Payment record owned by the actor, not the offer owner.
+        self.assertIsNone(await DExecute.create_order(ad_id, 2, "0.1", 2))
+        # Unknown payment / invalid amounts.
+        self.assertIsNone(await DExecute.create_order(ad_id, 2, "0.1", 999))
+        self.assertIsNone(await DExecute.create_order(ad_id, 2, "0", 1))
+        self.assertIsNone(await DExecute.create_order(ad_id, 2, float("nan"), 1))
+        self.assertIsNone(await DExecute.create_order(99999, 2, "0.1", 1))
+        self.assertEqual(await self._offer_count(ad_id), Decimal("1.0"))
+
+        # Inactive offer cannot be accepted.
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            await session.execute(
+                update(Models.Advertisement)
+                .where(Models.Advertisement.id == ad_id)
+                .values(advertisement=False)
+            )
+        self.assertIsNone(await DExecute.create_order(ad_id, 2, "0.1", 1))
+
+    async def test_create_order_insufficient_seller_funds_buy_offer(self):
+        # Actor (seller) has no BTC balance row at all for a buy offer.
+        ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
+        self.assertIsNone(await DExecute.create_order(ad_id, 2, "0.5", 1))
+        self.assertEqual(await self._offer_count(ad_id), Decimal("2.0"))
+
+    async def test_idempotent_replay_single_reservation(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        first = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk1")
+        second = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk1")
+        self.assertEqual(first.id, second.id)
+        self.assertEqual(await self._offer_count(ad_id), Decimal("0.6"))
+        reserved = [r for r in await self._ledger() if r.reason == "order_reserved"]
+        self.assertEqual(len(reserved), 1)
+
+    async def test_expire_orders_releases_reservation(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk9")
+        self.assertEqual(await self._offer_count(ad_id), Decimal("0.6"))
+
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            await session.execute(
+                update(Models.Orders)
+                .where(Models.Orders.id == order.id)
+                .values(expires_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+            )
+        self.assertEqual(await DExecute.expire_orders(), 1)
+        self.assertEqual((await DExecute.select_order(order.id)).status, "expired")
+        self.assertEqual(await self._offer_count(ad_id), Decimal("1.0"))
+        # Second sweep is a no-op.
+        self.assertEqual(await DExecute.expire_orders(), 0)
+
+    async def test_dispute_freezes_escrow(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk5")
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_payment"))
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "dispute"))
+        self.assertEqual((await DExecute.select_order(order.id)).status, "disputed")
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 1, "confirm_receipt")
+        )
+        self.assertFalse(await DExecute.transition_order(order.id, 1, "cancel"))
+        self.assertEqual(await self._balance(user=2), None)
+
+    async def test_delete_and_volume_guards_with_active_order(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk7")
+
+        self.assertFalse(await DExecute.delete_offer_with_refund(1, ad_id))
+        self.assertFalse(await DExecute.update_crypto_volume(1, ad_id, "0.9"))
+        self.assertEqual(await self._balance(user=1), Decimal("0.5"))
+
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "cancel"))
+        # Reservation restored; delete now refunds the full remaining escrow.
+        self.assertTrue(await DExecute.delete_offer_with_refund(1, ad_id))
+        self.assertEqual(await self._balance(user=1), Decimal("1.5"))
+
+    async def test_select_user_orders_and_scoping(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk8")
+
+        self.assertEqual(
+            [o.id for o in await DExecute.select_user_orders(2)], [order.id]
+        )
+        self.assertEqual(
+            [o.id for o in await DExecute.select_user_orders(1)], [order.id]
+        )
+        self.assertEqual(await DExecute.select_user_orders(99), [])
+        self.assertIsNone(await DExecute.select_order(order.id, id_user=99))
+        self.assertIsNotNone(await DExecute.select_order(order.id, id_user=2))
+
+
+if __name__ == "__main__":
+    unittest.main()

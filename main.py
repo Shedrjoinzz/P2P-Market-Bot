@@ -1,30 +1,98 @@
+import asyncio
+import logging
+
 from aiogram import executor, types
 from aiogram.utils.exceptions import NetworkError, ValidationError
 
-import logging
-import asyncio
-
-from loader import dp, bot
-from src.settings.set_commands import set_default_commands
+from loader import bot, dp
+from src.database.dbsession import dispose_engine
 from src.handlers import *
-from src.system.middlwares_bot.anti_spam import ThrottlingMiddleware
-from src.system.middlwares_bot.update_currency import while_method_update
+from src.processing import data_processing as datapro
+from src.settings.set_commands import set_default_commands
+from src.system.deal_expiry import while_expire_orders
+from src.system.message_system import _messages
+from src.system.middlewares.anti_spam import ThrottlingMiddleware
+from src.system.middlewares.update_currency import while_method_update
 
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+_rates_task = None
+_orders_task = None
 
 
 async def on_startup(dispatcher):
-    asyncio.create_task(while_method_update(True))
-    await set_default_commands(dispatcher)
+    global _rates_task, _orders_task
+    _rates_task = asyncio.create_task(while_method_update(True))
+    _orders_task = asyncio.create_task(while_expire_orders(True))
+    await set_default_commands(dispatcher, _messages.get("commands", {}))
+
+
+async def on_shutdown(dispatcher):
+    global _rates_task, _orders_task
+    for task in (_rates_task, _orders_task):
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+    _rates_task = None
+    _orders_task = None
+    await dispose_engine()
+
+
+@dp.errors_handler()
+async def global_error_handler(update, exception):
+    """Log any unhandled handler/middleware exception and notify the user.
+
+    aiogram calls this for exceptions escaping handlers; returning True
+    marks the update as handled so polling keeps going.
+    """
+    logger.error(
+        "Unhandled exception while processing update: %s",
+        update,
+        exc_info=(type(exception), exception, exception.__traceback__),
+    )
+    lang_code = "en"
+    try:
+        from_user = getattr(update, "from_user", None)
+        if from_user is not None:
+            user = await datapro.processing_select_all_info_user(from_user.id)
+            if user is not None:
+                lang_code = user.lang_code
+    except Exception:
+        logger.debug("Could not resolve language for error reply", exc_info=True)
+    text = _messages["message"][lang_code]["error_generic"]
+    try:
+        if isinstance(update, types.Message):
+            await update.answer(text)
+        elif isinstance(update, types.CallbackQuery):
+            await update.answer(text, show_alert=True)
+    except Exception:
+        logger.debug("Failed to notify user about unhandled error", exc_info=True)
+    return True
+
+
+# Registered at import time (like LoggingMiddleware in loader.py) so
+# every entry point polling dp gets ban + anti-flood enforcement, not
+# only the __main__ path through start_bot().
+dp.middleware.setup(ThrottlingMiddleware())
+
 
 def start_bot():
-    dp.middleware.setup(ThrottlingMiddleware())
-    executor.start_polling(dp, on_startup=on_startup, skip_updates=False)
-    
+    executor.start_polling(
+        dp, on_startup=on_startup, on_shutdown=on_shutdown, skip_updates=True
+    )
+
+
 if __name__ == "__main__":
     try:
         start_bot()
     except NetworkError:
-        print('ОЩИБКА: Не удается подключиться к хосту, проверьте подключение к интернету')
+        logger.error(
+            "ОЩИБКА: Не удается подключиться к хосту, проверьте подключение к интернету"
+        )
     except ValidationError:
-        print('Токен недействителен!\nУкажите ТОКЕН!')
+        logger.error("Токен недействителен!\nУкажите ТОКЕН!")

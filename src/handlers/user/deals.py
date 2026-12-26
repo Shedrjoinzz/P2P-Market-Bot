@@ -1,0 +1,361 @@
+"""Deal (order) flow: accepting offers and driving orders through their
+lifecycle. Browsing/payment-method selection lives in sell.py/buy.py.
+
+Every mutating callback re-loads the order scoped to the caller and lets
+the DB layer enforce roles and the current status — callback_data is
+fully client-controlled, so nothing here trusts ids from the client
+beyond using them as lookup keys.
+"""
+
+import html
+import logging
+import uuid
+from decimal import Decimal
+
+from aiogram import exceptions, types
+from aiogram.dispatcher import FSMContext
+from aiogram.dispatcher.filters import Text
+
+from loader import dp
+from src.database.model import parse_payment_ids
+from src.filters.filter import parse_finite_positive_float
+from src.handlers.keyboards import inline_keyboards as ikb
+from src.processing import data_processing as datapro
+from src.states.state import DealAccept
+from src.system.message_system import _messages
+
+logger = logging.getLogger(__name__)
+
+
+def _role(order, user_id):
+    return "buyer" if order.buyer_id == user_id else "seller"
+
+
+def _status_text(lang_code, status):
+    return _messages["message"][lang_code].get(f"deal_status_{status}", status)
+
+
+async def _offer_payment_records(offer):
+    """(payment_id, label) pairs for the offer owner's payment records."""
+    payment_ids = parse_payment_ids(offer.payment_method)
+    records_by_id = await datapro.processing_select_payments_by_ids(
+        offer.id_user, payment_ids
+    )
+    records = []
+    for payment_id in payment_ids:
+        record = records_by_id.get(payment_id)
+        if record is None:
+            continue
+        masked = "*" + record.payment_data[-4:] if record.payment_data else ""
+        label = f"{record.payment_method} {masked}".strip()
+        records.append((payment_id, label))
+    return records
+
+
+async def _order_text(order, user_id, lang_code):
+    messages = _messages["message"][lang_code]
+    role = _role(order, user_id)
+    counterparty = order.seller_id if role == "buyer" else order.buyer_id
+    # The fiat account always belongs to the offer owner.
+    owner_id = order.buyer_id if order.type_order == "buy" else order.seller_id
+    payment = await datapro.processing_select_payment_info(owner_id, order.payment_id)
+    # payment_data is free-form user input rendered into an HTML message
+    # shown to the counterparty: escape it (phishing/markup injection).
+    payment_method = (
+        html.escape(payment.payment_method)
+        if payment and payment.payment_method
+        else "—"
+    )
+    payment_data = (
+        html.escape(payment.payment_data) if payment and payment.payment_data else "—"
+    )
+    side_key = "deal_side_sell" if order.type_order == "sell" else "deal_side_buy"
+
+    if order.status == "created":
+        hint_key = (
+            "order_hint_buyer_created"
+            if role == "buyer"
+            else "order_hint_seller_created"
+        )
+    elif order.status == "paid":
+        hint_key = (
+            "order_hint_seller_paid" if role == "seller" else "order_hint_buyer_paid"
+        )
+    elif order.status == "disputed":
+        hint_key = "order_hint_disputed"
+    else:
+        hint_key = "order_hint_final"
+
+    expires_line = ""
+    if order.status == "created" and order.expires_at is not None:
+        expires_line = messages["order_expires_line"].format(
+            expires=order.expires_at.strftime("%Y-%m-%d %H:%M")
+        )
+
+    return messages["order_info"].format(
+        order_id=order.id,
+        status=_status_text(lang_code, order.status),
+        side=messages[side_key],
+        count=order.count,
+        crypto=order.crypto,
+        fiat=order.amount_fiat,
+        currency=order.currency,
+        rate=order.crypto_rate,
+        payment_method=payment_method,
+        payment_data=payment_data,
+        counterparty=counterparty,
+        expires_line=expires_line,
+        hint=messages[hint_key],
+    )
+
+
+async def _show_order(call, order, user_id, lang_code, alert=None):
+    text = await _order_text(order, user_id, lang_code)
+    markup = await ikb.order_view(lang_code, order, _role(order, user_id))
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except exceptions.MessageNotModified:
+        logger.debug("Order message not modified for order %s", order.id)
+    if alert:
+        await call.answer(alert, show_alert=False)
+
+
+@dp.callback_query_handler(text="order_history")
+async def call_order_history(call: types.CallbackQuery):
+    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    lang_code = user.lang_code
+    orders = await datapro.processing_select_user_orders(call.from_user.id)
+    text_key = "orders_title" if orders else "orders_empty"
+    await call.message.edit_text(
+        _messages["message"][lang_code][text_key],
+        reply_markup=await ikb.orders_history(lang_code, orders),
+    )
+
+
+@dp.callback_query_handler(Text(startswith="viewOrder_"))
+async def call_view_order(call: types.CallbackQuery):
+    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    lang_code = user.lang_code
+    try:
+        order_id = int(call.data.split("_")[1])
+    except ValueError:
+        return await call.answer(
+            _messages["message"][lang_code]["order_not_found"], show_alert=True
+        )
+    order = await datapro.processing_select_order(order_id, id_user=call.from_user.id)
+    if order is None:
+        return await call.answer(
+            _messages["message"][lang_code]["order_not_found"], show_alert=True
+        )
+    await _show_order(call, order, call.from_user.id, lang_code)
+
+
+@dp.callback_query_handler(Text(startswith="viewOffer_"))
+async def call_view_offer(call: types.CallbackQuery):
+    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    try:
+        offer_id = int(call.data.split("_")[1])
+    except ValueError:
+        return await call.answer(messages["offer_not_found"], show_alert=True)
+    offer = await datapro.processing_select_offer(offer_id)
+    if offer is None or not offer.advertisement:
+        return await call.answer(messages["offer_not_found"], show_alert=True)
+    if offer.id_user == call.from_user.id:
+        return await call.answer(messages["error_deal_own_offer"], show_alert=True)
+    records = await _offer_payment_records(offer)
+    payment_lines = "\n".join(f"• {label}" for _, label in records) or "—"
+    side_key = "deal_side_sell" if offer.type_add == "sell" else "deal_side_buy"
+    text = messages["deal_offer_info"].format(
+        offer_id=offer.id,
+        side=messages[side_key],
+        rate=offer.crypto_rates,
+        currency=offer.currency,
+        count=offer.count,
+        crypto=offer.crypto,
+        min=offer.limit_deals_min,
+        max=offer.limit_deals_max,
+        payment_lines=payment_lines,
+    )
+    await call.message.edit_text(
+        text, reply_markup=await ikb.deal_offer_view(lang_code, offer.id)
+    )
+
+
+@dp.callback_query_handler(Text(startswith="acceptOffer_"))
+async def call_accept_offer(call: types.CallbackQuery, state: FSMContext):
+    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    try:
+        offer_id = int(call.data.split("_")[1])
+    except ValueError:
+        return await call.answer(messages["offer_not_found"], show_alert=True)
+    offer = await datapro.processing_select_offer(offer_id)
+    if offer is None or not offer.advertisement:
+        return await call.answer(messages["offer_not_found"], show_alert=True)
+    if offer.id_user == call.from_user.id:
+        return await call.answer(messages["error_deal_own_offer"], show_alert=True)
+    records = await _offer_payment_records(offer)
+    if not records:
+        logger.warning("acceptOffer: offer %s has no usable payment records", offer_id)
+        return await call.answer(messages["error_deal_create"], show_alert=True)
+    await state.set_state(DealAccept.payment.state)
+    async with state.proxy() as data:
+        data["offer_id"] = offer_id
+    await call.message.edit_text(
+        messages["select_deal_payment"],
+        reply_markup=await ikb.deal_payment_keyboard(lang_code, records),
+    )
+
+
+@dp.callback_query_handler(
+    Text(startswith="dealPayment_"), state=DealAccept.payment.state
+)
+async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
+    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    try:
+        payment_id = int(call.data.split("_")[1])
+    except ValueError:
+        return await call.answer(messages["payment_not_found"], show_alert=True)
+    async with state.proxy() as data:
+        offer_id = data.get("offer_id")
+    offer = await datapro.processing_select_offer(offer_id) if offer_id else None
+    if (
+        offer is None
+        or offer.id_user == call.from_user.id
+        or payment_id not in parse_payment_ids(offer.payment_method)
+        or await datapro.processing_select_payment_info(offer.id_user, payment_id)
+        is None
+    ):
+        await state.finish()
+        return await call.answer(messages["payment_not_found"], show_alert=True)
+
+    await state.set_state(DealAccept.amount.state)
+    async with state.proxy() as data:
+        data["payment_id"] = payment_id
+        data["idempotency_key"] = uuid.uuid4().hex
+
+    markup = types.InlineKeyboardMarkup()
+    markup.add(
+        types.InlineKeyboardButton(
+            text=_messages["button"][lang_code]["back"], callback_data="market"
+        )
+    )
+    await call.message.edit_text(
+        messages["enter_deal_amount"].format(
+            offer.currency, offer.limit_deals_min, offer.limit_deals_max
+        ),
+        reply_markup=markup,
+    )
+
+
+@dp.message_handler(state=DealAccept.amount.state)
+async def call_deal_amount(message: types.Message, state: FSMContext):
+    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+
+    fiat_amount = parse_finite_positive_float(message.text)
+    if fiat_amount is None:
+        return await message.answer(messages["error_invalid_value"])
+
+    async with state.proxy() as data:
+        offer_id = data.get("offer_id")
+        payment_id = data.get("payment_id")
+        idempotency_key = data.get("idempotency_key")
+
+    offer = await datapro.processing_select_offer(offer_id) if offer_id else None
+    if (
+        offer is None
+        or not offer.advertisement
+        or offer.id_user == message.from_user.id
+    ):
+        await state.finish()
+        return await message.answer(messages["error_deal_create"])
+
+    limits_error = messages["error_deal_amount_limits"].format(
+        offer.limit_deals_min, offer.limit_deals_max, offer.currency
+    )
+    fiat_dec = Decimal(str(fiat_amount))
+    rate_dec = Decimal(str(offer.crypto_rates))
+    min_dec = Decimal(str(offer.limit_deals_min or 0))
+    max_dec = Decimal(str(offer.limit_deals_max or 0))
+    if rate_dec <= 0 or fiat_dec < min_dec or (max_dec > 0 and fiat_dec > max_dec):
+        return await message.answer(limits_error)
+
+    crypto_amount = fiat_dec / rate_dec
+    if crypto_amount > Decimal(str(offer.count or 0)):
+        return await message.answer(limits_error)
+
+    order = await datapro.processing_create_order(
+        offer_id,
+        message.from_user.id,
+        crypto_amount,
+        payment_id,
+        idempotency_key=idempotency_key,
+    )
+    await state.finish()
+    if order is None:
+        return await message.answer(messages["error_deal_create"])
+
+    text = await _order_text(order, message.from_user.id, lang_code)
+    await message.answer(
+        text,
+        reply_markup=await ikb.order_view(
+            lang_code, order, _role(order, message.from_user.id)
+        ),
+    )
+
+
+async def _transition(call: types.CallbackQuery, action: str, alert_key: str):
+    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    try:
+        order_id = int(call.data.split("_")[1])
+    except ValueError:
+        return await call.answer(messages["order_not_found"], show_alert=True)
+    order = await datapro.processing_select_order(order_id, id_user=call.from_user.id)
+    if order is None:
+        return await call.answer(messages["order_not_found"], show_alert=True)
+    updated = await datapro.processing_transition_order(
+        order_id, call.from_user.id, action
+    )
+    if not updated:
+        return await call.answer(messages["error_deal_state"], show_alert=True)
+    if action == "dispute":
+        logger.warning(
+            "Order %s disputed by user %s (escrow frozen)",
+            order_id,
+            call.from_user.id,
+        )
+    fresh = await datapro.processing_select_order(order_id, id_user=call.from_user.id)
+    if fresh is None:
+        return await call.answer(messages["order_not_found"], show_alert=True)
+    await _show_order(
+        call, fresh, call.from_user.id, lang_code, alert=messages[alert_key]
+    )
+
+
+@dp.callback_query_handler(Text(startswith="confirmPayment_"))
+async def call_confirm_payment(call: types.CallbackQuery):
+    await _transition(call, "confirm_payment", "payment_confirmed_alert")
+
+
+@dp.callback_query_handler(Text(startswith="confirmReceipt_"))
+async def call_confirm_receipt(call: types.CallbackQuery):
+    await _transition(call, "confirm_receipt", "deal_completed_alert")
+
+
+@dp.callback_query_handler(Text(startswith="cancelOrder_"))
+async def call_cancel_order(call: types.CallbackQuery):
+    await _transition(call, "cancel", "cancel_deal_alert")
+
+
+@dp.callback_query_handler(Text(startswith="disputeOrder_"))
+async def call_dispute_order(call: types.CallbackQuery):
+    await _transition(call, "dispute", "dispute_opened_alert")

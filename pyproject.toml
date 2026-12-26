@@ -1,0 +1,16 @@
+[tool.black]
+line-length = 88
+target-version = ["py311"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+# Gate = syntax-critical pyflakes + import sorting. F401 (unused imports)
+# is intentionally not enforced: handler modules are imported for their
+# aiogram registration side effects (see main.py), so "unused" imports
+# are load-bearing. Black owns formatting and line endings.
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

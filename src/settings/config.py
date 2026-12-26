@@ -1,3 +1,107 @@
-BOT_TOKEN = '6961999389:AAGWJcNSaLhlX346q3nuXPkVHeVtlC6r5r8'
+"""Настройки бота из переменных окружения / файла .env.
 
-url = 'postgresql+asyncpg://postgres:0Vagif15@localhost:5432/data'
+Секреты (токен бота, пароль БД) больше не хранятся в коде.
+Порядок загрузки: реальные переменные окружения имеют приоритет над .env.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+
+
+def _load_dotenv(path: Path) -> None:
+    """Подгрузить .env, не затирая уже заданные переменные окружения."""
+    if not path.is_file():
+        return
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(path, override=False)
+        return
+    except ImportError:
+        pass  # минимальный fallback-парсер KEY=VALUE ниже
+
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        os.environ.setdefault(key, value)
+
+
+_load_dotenv(BASE_DIR / ".env")
+if Path.cwd() != BASE_DIR:
+    _load_dotenv(Path.cwd() / ".env")
+
+BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
+
+
+def _parse_admin_ids() -> set[int]:
+    """Telegram user ids allowed to use admin commands (/addcoin etc.).
+
+    Empty by default: nobody is an admin until ADMIN_IDS is set explicitly.
+    """
+    result = set()
+    for part in os.getenv("ADMIN_IDS", "").replace(";", ",").split(","):
+        part = part.strip()
+        if part.isdigit():
+            result.add(int(part))
+    return result
+
+
+ADMIN_IDS: set[int] = _parse_admin_ids()
+
+
+def _build_database_url() -> str | None:
+    direct = os.getenv("DATABASE_URL") or os.getenv("DB_URL")
+    if direct:
+        return direct
+
+    # No silent localhost defaults: either pass DATABASE_URL or provide
+    # every POSTGRES_* part explicitly. Credentials are URL-quoted.
+    user = os.getenv("POSTGRES_USER") or os.getenv("DB_USER")
+    password = os.getenv("POSTGRES_PASSWORD") or os.getenv("DB_PASSWORD")
+    host = os.getenv("POSTGRES_HOST") or os.getenv("DB_HOST")
+    port = os.getenv("POSTGRES_PORT") or os.getenv("DB_PORT") or "5432"
+    name = os.getenv("POSTGRES_DB") or os.getenv("DB_NAME")
+    if not user or not password or not host or not name:
+        return None
+
+    from urllib.parse import quote
+
+    auth = f"{quote(user, safe='')}:{quote(password, safe='')}"
+    return f"postgresql+asyncpg://{auth}@{host}:{port}/{name}"
+
+
+DATABASE_URL: str | None = _build_database_url()
+
+
+def require_database_url() -> str:
+    """Fail fast with an actionable message instead of a cryptic driver error."""
+    if not DATABASE_URL:
+        raise RuntimeError(
+            "DATABASE_URL is not set and POSTGRES_* variables are incomplete. "
+            "Copy .env.example to .env (cp .env.example .env) and set DATABASE_URL "
+            "(e.g. postgresql+asyncpg://user:password@host:5432/dbname), or all of "
+            "POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST and POSTGRES_DB."
+        )
+    return DATABASE_URL
+
+
+# Обратная совместимость: dbsession/старый код импортируют именно `url`.
+url = DATABASE_URL
+
+
+def require_bot_token() -> str:
+    """Fail fast with an actionable message instead of a cryptic aiogram error."""
+    if not BOT_TOKEN:
+        raise RuntimeError(
+            "BOT_TOKEN is not set. Copy .env.example to .env "
+            "(cp .env.example .env) and fill in a fresh token from @BotFather."
+        )
+    return BOT_TOKEN

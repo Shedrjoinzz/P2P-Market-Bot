@@ -1,15 +1,190 @@
-from sqlalchemy import Column, BigInteger, Integer, Text, Date, Numeric, Boolean, DOUBLE_PRECISION
-from sqlalchemy.orm import declarative_base
+from __future__ import annotations
 
+import json
+from datetime import date, datetime
+from decimal import Decimal
+from typing import NamedTuple
+
+from sqlalchemy import (
+    DOUBLE_PRECISION,
+    BigInteger,
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Integer,
+    Numeric,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
 
 
+# Typed rows returned by DExecute select methods. They are tuples, so
+# positional access keeps working during migration, but new code should
+# prefer attribute access (user.lang_code instead of user[8]).
+class UserInfo(NamedTuple):
+    id_user: int
+    name: str | None
+    lastname: str | None
+    username: str | None
+    positive_reviews: int | None
+    negative_reviews: int | None
+    date: date | None
+    currency: str | None
+    lang_code: str | None
+
+
+class BanInfo(NamedTuple):
+    id_user: int
+    discription: str | None
+    date: date | None
+
+
+def parse_payment_ids(raw) -> list[int]:
+    """Normalise a stored payment-method value to a list of Payments ids.
+
+    New rows store a JSON array ("[3, 7]"); legacy rows are CSV ("3,7").
+    Callers may also pass a list/tuple of ids or a single id. Unparseable
+    entries are skipped; order is preserved, duplicates removed.
+    """
+    if raw is None or isinstance(raw, bool):
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    elif isinstance(raw, int):
+        items = [raw]
+    elif isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                return []
+            if not isinstance(parsed, list):
+                return []
+            items = parsed
+        else:
+            items = stripped.split(",")
+    else:
+        return []
+    result: list[int] = []
+    for item in items:
+        if isinstance(item, bool):
+            continue
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if value not in result:
+            result.append(value)
+    return result
+
+
+SUPPORTED_LANG_CODES = frozenset(
+    {"ru", "en", "uk", "kk", "es", "uz", "az", "tr", "pt", "id"}
+)
+DEFAULT_LANG_CODE = "en"
+
+
+def normalize_lang_code(lang_code) -> str:
+    """Return a supported UI language code, falling back to English.
+
+    Values outside the supported set (legacy rows, or forged
+    callback_data in the language switcher) must never reach
+    _messages[...] indexing in handlers, which would KeyError on
+    every screen.
+    """
+    if isinstance(lang_code, str):
+        candidate = lang_code.strip().lower().replace("_", "-").split("-", 1)[0]
+        if candidate in SUPPORTED_LANG_CODES:
+            return candidate
+    return DEFAULT_LANG_CODE
+
+
+class PaymentInfo(NamedTuple):
+    """Order produced by select_payment_info."""
+
+    payment_title: str | None
+    payment_type: str | None
+    payment_currency: str | None
+    payment_method: str | None
+    payment_data: str | None
+
+
+class UserPaymentInfo(NamedTuple):
+    """Order produced by select_payments_method(_all=True)."""
+
+    payment_currency: str | None
+    payment_data: str | None
+    payment_method: str | None
+    payment_title: str | None
+    payment_type: str | None
+    id: int
+
+
+class P2pMarketInfo(NamedTuple):
+    agreement: bool | None
+    currency_market: str | None
+
+
+class OfferInfo(NamedTuple):
+    id: int
+    crypto: str | None
+    currency: str | None
+    crypto_rates: float | None
+    count: Decimal | None
+    payment_method: str | None
+    amount_time: int | None
+    date: date | None
+    advertisement: bool | None
+    status: bool | None
+    id_user: int
+    type_add: str | None
+    limit_deals_min: float | None
+    limit_deals_max: float | None
+
+
+class AmountCryptoInfo(NamedTuple):
+    count: Decimal | None
+    crypto: str | None
+
+
+class OrderInfo(NamedTuple):
+    id: int
+    offer_id: int | None
+    buyer_id: int | None
+    seller_id: int | None
+    status: str | None
+    type_order: str | None
+    crypto: str | None
+    currency: str | None
+    crypto_rate: float | None
+    count: Decimal | None
+    amount_fiat: Decimal | None
+    payment_id: int | None
+    time_deals: int | None
+    expires_at: datetime | None
+    created_at: datetime | None
+    updated_at: datetime | None
+
+
+class ListingInfo(NamedTuple):
+    name: str | None
+    status: bool | None
+    date: date | None
+
+
 class Models:
     class Users(Base):
-        __tablename__ = 'users'
+        __tablename__ = "users"
         id = Column(Integer, primary_key=True)
-        id_user = Column(BigInteger)
+        id_user = Column(BigInteger, unique=True, index=True, nullable=False)
         name = Column(Text)
         lastname = Column(Text)
         username = Column(Text)
@@ -20,27 +195,27 @@ class Models:
         currency = Column(Text)
 
     class RefSystem(Base):
-        __tablename__ = 'ref_system'
+        __tablename__ = "ref_system"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         id_ref = Column(BigInteger)
         date = Column(Date)
 
     class BanSystem(Base):
-        __tablename__ = 'ban_system'
+        __tablename__ = "ban_system"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         discription = Column(Text)
         date = Column(Date)
 
     class Deals(Base):
-        __tablename__ = 'deals'
+        __tablename__ = "deals"
         id = Column(Integer, primary_key=True)
         id_one = Column(BigInteger)
         id_two = Column(BigInteger)
 
     class TransactionHistory(Base):
-        __tablename__ = 'transaction_history'
+        __tablename__ = "transaction_history"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         name = Column(Text)
@@ -48,45 +223,90 @@ class Models:
         quantity = Column(BigInteger)
         _type = Column(Integer)
 
-    class CryptocurreencyRates(Base):
-        __tablename__ = 'cryptocurrency_rates'
-        crypto = Column(Text)
+    class CryptocurrencyRates(Base):
+        __tablename__ = "cryptocurrency_rates"
+        crypto = Column(Text, unique=True, nullable=False)
         id = Column(Integer, primary_key=True, autoincrement=True)
         price = Column(DOUBLE_PRECISION)
 
     class Listing(Base):
-        __tablename__ = 'crypto_listing'
+        __tablename__ = "crypto_listing"
         id = Column(Integer, primary_key=True)
-        name = Column(Text)
+        name = Column(Text, unique=True, nullable=False)
         date = Column(Date)
         status = Column(Boolean)
 
     class CryptoBalance(Base):
-        __tablename__ = 'crypto_balance'
+        __tablename__ = "crypto_balance"
+        __table_args__ = (
+            UniqueConstraint("id_user", "crypto", name="uq_crypto_balance_user_crypto"),
+        )
         id = Column(Integer, primary_key=True)
-        crypto = Column(Text)
-        balance = Column(Numeric(precision=18, scale=8)) # точность 18, масштаб 8
-        id_user = Column(BigInteger)
+        crypto = Column(Text, nullable=False)
+        balance = Column(
+            Numeric(precision=18, scale=8), nullable=False
+        )  # точность 18, масштаб 8
+        id_user = Column(BigInteger, nullable=False)
+
+    class LedgerTransaction(Base):
+        """Append-only journal of every balance/escrow movement.
+
+        ``amount`` is signed from the user's perspective (negative = debit).
+        ``idempotency_key`` is unique when present: replaying the same
+        operation (double-tap, Telegram redelivery) must not debit twice.
+        """
+
+        __tablename__ = "ledger_transactions"
+        id = Column(Integer, primary_key=True, autoincrement=True)
+        id_user = Column(BigInteger, nullable=False, index=True)
+        crypto = Column(Text, nullable=False)
+        amount = Column(Numeric(precision=18, scale=8), nullable=False)
+        reason = Column(Text, nullable=False)
+        offer_id = Column(Integer, nullable=True, index=True)
+        idempotency_key = Column(Text, nullable=True, unique=True)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
+        )
 
     class Orders(Base):
-        __tablename__ = 'orders'
+        __tablename__ = "orders"
         id = Column(Integer, primary_key=True)
-        id_user = Column(BigInteger)
-        type_order = Column(Text)
+        id_user = Column(BigInteger)  # legacy column: buyer id (kept for compat)
+        offer_id = Column(Integer, index=True)
+        buyer_id = Column(BigInteger, index=True)
+        seller_id = Column(BigInteger, index=True)
+        status = Column(
+            Text,
+            nullable=False,
+            default="created",
+            server_default="created",
+            index=True,
+        )
+        idempotency_key = Column(Text, nullable=True, unique=True)
+        type_order = Column(Text)  # snapshot of offer type_add: "sell" | "buy"
         crypto = Column(Text)
-        payment_method = Column(Text)
+        currency = Column(Text)
+        payment_method = Column(Text)  # legacy: str(payment_id)
+        payment_id = Column(Integer)
         crypto_rate = Column(DOUBLE_PRECISION)
         count = Column(Numeric(precision=18, scale=8))
+        amount_fiat = Column(Numeric(precision=18, scale=8))
         time_deals = Column(Integer)
         limit_deals = Column(Text)
+        expires_at = Column(DateTime(timezone=True), index=True)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
+        )
+        updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
     class Advertisement(Base):
-        __tablename__ = 'advertisement'
+        __tablename__ = "advertisement"
         id = Column(Integer, primary_key=True)
         crypto = Column(Text)
         currency = Column(Text)
         crypto_rates = Column(DOUBLE_PRECISION)
         count = Column(Numeric(precision=18, scale=8))
+        # JSON array of Payments row ids, e.g. "[3, 7]" (legacy rows may be CSV).
         payment_method = Column(Text)
         amount_time = Column(Integer)
         date = Column(Date)
@@ -98,7 +318,7 @@ class Models:
         limit_deals_max = Column(DOUBLE_PRECISION)
 
     class Payments(Base):
-        __tablename__ = 'payments_sell_method'
+        __tablename__ = "payments_sell_method"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         payment_method = Column(Text)
@@ -108,21 +328,21 @@ class Models:
         payment_currency = Column(Text)
 
     class P2PMarketUser(Base):
-        __tablename__ = 'p2p_market'
+        __tablename__ = "p2p_market"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
         agreement = Column(Boolean)
         currency_market = Column(Text)
 
     class PaymentsAdmin(Base):
-        __tablename__ = 'payments'
+        __tablename__ = "payments"
         id = Column(Integer, primary_key=True)
         name = Column(Text)
         type = Column(Text)
         currency = Column(Text)
 
     class LimitationsCrypto(Base):
-        __tablename__ = 'limitations'
+        __tablename__ = "limitations"
         id = Column(Integer, primary_key=True)
         name = Column(Text)
         limit_buy = Column(Numeric(precision=18, scale=8))
