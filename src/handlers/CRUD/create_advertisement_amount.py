@@ -48,17 +48,23 @@ async def advertisement_user_cryptocurrency_count(
     ):
         crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
+    # No balance row yet (new coin listed after registration) and/or no
+    # stored rate yet (price loop has not run since listing): display 0
+    # instead of crashing on float(None).
+    balance_value = balance_user if balance_user is not None else 0
+    rate_value = crypto_rate if crypto_rate is not None else 0
+
     balance_rate = ""
 
     if _type_add == "sell":
         if currency_user_local_bot == "RUB":
-            balance_rate = f"{(float(balance_user) * float(crypto_rate)):.2f}₽"
+            balance_rate = f"{(float(balance_value) * float(rate_value)):.2f}₽"
 
         if currency_user_local_bot == "USD":
             if _crypto != "USDT":
-                balance_rate = f"${(float(balance_user) * float(crypto_rate)):.2f}"
+                balance_rate = f"${(float(balance_value) * float(rate_value)):.2f}"
             else:
-                balance_rate = f"${balance_user}"
+                balance_rate = f"${balance_value}"
 
     await call.message.edit_text(
         _messages["message"][user.lang_code][
@@ -68,12 +74,12 @@ async def advertisement_user_cryptocurrency_count(
             _messages["message"][user.lang_code][
                 f"select_cryptocurrency_ad_type_message_{_type_add}"
             ],
-            balance_user,
+            balance_value,
             _crypto,
             balance_rate,
         ),
         reply_markup=await ikb.advertisement_amount_user_max(
-            user.lang_code, balance_user, _crypto, _type=_type_add
+            user.lang_code, balance_value, _crypto, _type=_type_add
         ),
     )
 
@@ -281,6 +287,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     async with fsm_data(state) as data:
         _currency = data["currency"]
         _crypto = data["crypto"]
+        _entered_amount = data.get("count")
 
     user = await DExecute.select_user_all_info(message.from_user.id)
 
@@ -298,6 +305,12 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     message_amount = await DExecute.select_one_balance_user(
         message.from_user.id, _crypto
     )
+    if message_amount is None:
+        # No balance row (typical for a BUY ad: the user may never have
+        # held this coin). limits() only needs a numeric amount to
+        # validate the rate and derive the currency min/max — use the
+        # volume entered at the previous step instead of failing.
+        message_amount = _entered_amount
 
     try:
         parsed_limits = parse_limit_range(message.text)
@@ -415,9 +428,10 @@ async def select_payments_new(call: types.CallbackQuery, state: FSMContext):
         elif not payment_id in _payment_method:
             _payment_method.append(payment_id)  # Добавляем новый способ оплаты
 
-        await state.update_data(
-            payment_method=_payment_method
-        )  # Обновляем состояние с новым списком способов оплаты
+        # Assign into the dict: state.update_data() here would be lost,
+        # because fsm_data() re-saves its snapshot on exit (the first
+        # selection, when the key is absent, used to vanish -> KeyError).
+        data["payment_method"] = _payment_method
 
     async with fsm_data(state) as data:
         _payment_methods = data[
