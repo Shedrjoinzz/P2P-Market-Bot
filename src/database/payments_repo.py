@@ -187,6 +187,36 @@ class PaymentsRepo:
             finally:
                 await session.aclose()
 
+    async def add_payments_admin(name: str, type_: str, currency: str) -> bool:
+        """Insert a catalogue row; name/type already in 'en_ru' form."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                await session.execute(
+                    insert(Models.PaymentsAdmin).values(
+                        name=name, type=type_, currency=currency
+                    )
+                )
+                await session.commit()
+                return True
+            finally:
+                await session.aclose()
+
+    async def delete_payments_admin(payment_id: int) -> bool:
+        """Remove a catalogue row by id; False when it does not exist."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    delete(Models.PaymentsAdmin).where(
+                        Models.PaymentsAdmin.id == payment_id
+                    )
+                )
+                await session.commit()
+                return result.rowcount == 1
+            finally:
+                await session.aclose()
+
     async def add_payments_user(
         id_user: int,
         payment_method: str,

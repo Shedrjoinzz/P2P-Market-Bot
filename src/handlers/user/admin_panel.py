@@ -1,0 +1,711 @@
+"""Admin panel: inline-button hub over coin listing, the payment-methods
+catalogue, ad limits, disputes, wallet addresses and broadcasts.
+
+Opened with /admin (ADMIN_IDS only; everyone else is silently ignored,
+matching the other admin commands). All panel callbacks carry the "ap_"
+prefix so they never collide with user-facing handlers.
+"""
+
+import asyncio
+import logging
+from decimal import Decimal, InvalidOperation
+
+from aiogram import F, exceptions, types
+from aiogram.filters import Command, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+
+from loader import router
+from src.database.dbase import DExecute
+from src.handlers.user.admin import (
+    _disputes_view,
+    _is_admin,
+    _lang_code_for,
+    _parse_symbol,
+)
+from src.states.state import fsm_data
+from src.system import coin_registry
+from src.system.message_system import _messages
+
+logger = logging.getLogger(__name__)
+
+
+class AdminPanel(StatesGroup):
+    add_coin = State()
+    pay_name_en = State()
+    pay_name_ru = State()
+    pay_type_en = State()
+    pay_type_ru = State()
+    limit_buy = State()
+    limit_sell = State()
+    broadcast_text = State()
+    broadcast_confirm = State()
+
+
+def _msgs(lang_code: str) -> dict:
+    return _messages["message"][lang_code]
+
+
+def _btns(lang_code: str) -> dict:
+    return _messages["button"][lang_code]
+
+
+def _btn(text: str, callback_data: str) -> types.InlineKeyboardButton:
+    return types.InlineKeyboardButton(text=text, callback_data=callback_data)
+
+
+def _markup(rows: list) -> types.InlineKeyboardMarkup:
+    return types.InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _back_row(lang_code: str) -> list:
+    return [_btn(_btns(lang_code)["back"], "ap_home")]
+
+
+def _cancel_markup(lang_code: str) -> types.InlineKeyboardMarkup:
+    return _markup([[_btn(_btns(lang_code)["admin_btn_cancel"], "ap_cancel")]])
+
+
+def _local_part(stored: str, lang_code: str) -> str:
+    """Catalogue name/type are stored as 'en_ru'; show the admin's part."""
+    parts = (stored or "").split("_")
+    if lang_code == "ru" and len(parts) > 1:
+        return parts[1]
+    return parts[0]
+
+
+async def _guard(call: types.CallbackQuery) -> str | None:
+    """Return the admin's language, or None (with an alert) if not admin."""
+    if not _is_admin(call.from_user.id):
+        await call.answer(_msgs("en")["admin_panel_denied"], show_alert=True)
+        return None
+    return await _lang_code_for(call.from_user.id)
+
+
+async def _guard_message(message: types.Message) -> str | None:
+    if not _is_admin(message.from_user.id):
+        return None
+    return await _lang_code_for(message.from_user.id)
+
+
+async def _render(call: types.CallbackQuery, text: str, markup) -> None:
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except exceptions.TelegramAPIError:
+        logger.debug("Admin panel re-render failed", exc_info=True)
+
+
+# ---------------------------------------------------------------- views
+
+
+async def _home_view(lang_code: str):
+    buttons = _btns(lang_code)
+    rows = [
+        [
+            _btn(buttons["admin_btn_stats"], "ap_stats"),
+            _btn(buttons["admin_btn_coins"], "ap_coins"),
+        ],
+        [
+            _btn(buttons["admin_btn_payments"], "ap_pays"),
+            _btn(buttons["admin_btn_limits"], "ap_limits"),
+        ],
+        [
+            _btn(buttons["admin_btn_disputes"], "ap_disputes"),
+            _btn(buttons["admin_btn_wallets"], "ap_wallets"),
+        ],
+        [_btn(buttons["admin_btn_broadcast"], "ap_broadcast")],
+    ]
+    return _msgs(lang_code)["admin_panel_title"], _markup(rows)
+
+
+async def _stats_view(lang_code: str):
+    stats = await DExecute.select_admin_stats()
+    return _msgs(lang_code)["admin_panel_stats"].format(**stats), _markup(
+        [_back_row(lang_code)]
+    )
+
+
+async def _coins_view(lang_code: str):
+    messages = _msgs(lang_code)
+    rows = await DExecute.select_all_listing_crypto()
+    buttons = []
+    if rows:
+        lines = [
+            f"{'✅' if row.status else '⏸'} <b>{row.name}</b> ({row.date})"
+            for row in rows
+        ]
+        text = messages["admin_coins_title"] + "\n\n" + "\n".join(lines)
+        for row in rows:
+            sign = "✅" if row.status else "⏸"
+            buttons.append([_btn(f"{sign} {row.name}", f"ap_coin_toggle_{row.name}")])
+    else:
+        text = messages["admin_coins_empty"]
+    buttons.append([_btn(_btns(lang_code)["admin_btn_add_coin"], "ap_coin_add")])
+    buttons.append(_back_row(lang_code))
+    return text, _markup(buttons)
+
+
+async def _payments_view(lang_code: str):
+    messages = _msgs(lang_code)
+    rows = await DExecute.select_payments()
+    buttons = []
+    for payment in rows:
+        row = payment[0]
+        display = _local_part(row.name, lang_code)
+        buttons.append(
+            [
+                _btn(f"{display} ({row.currency})", "ap_pays"),
+                _btn("🗑", f"ap_pay_del_{row.id}"),
+            ]
+        )
+    buttons.append([_btn(_btns(lang_code)["admin_btn_add_pay"], "ap_pay_add")])
+    buttons.append(_back_row(lang_code))
+    text = messages["admin_payments_title"].format(count=len(rows))
+    return text, _markup(buttons)
+
+
+async def _limits_view(lang_code: str):
+    messages = _msgs(lang_code)
+    rows = await DExecute.select_all_limitations()
+    if rows:
+        lines_text = "\n".join(
+            f"• <b>{name}</b>: buy ≤ {buy}, sell ≤ {sell}" for name, buy, sell in rows
+        )
+        text = messages["admin_limits_title"].format(lines=lines_text)
+    else:
+        text = messages["admin_limits_empty"]
+    buttons = []
+    for name, _buy, _sell in rows:
+        buttons.append(
+            [
+                _btn(str(name), "ap_limits"),
+                _btn("🗑", f"ap_limit_del_{name}"),
+            ]
+        )
+    buttons.append([_btn(_btns(lang_code)["admin_btn_set_limit"], "ap_limit_add")])
+    buttons.append(_back_row(lang_code))
+    return text, _markup(buttons)
+
+
+async def _wallets_view(lang_code: str):
+    messages = _msgs(lang_code)
+    from src.system import wallet_hd as _whd
+
+    wallet = _whd.get_wallet()
+    if wallet is None:
+        text = "HD_WALLET_SEED is not configured"
+    else:
+        hot = "\n".join(
+            f"{coin}/{network}: <code>{wallet.hot_address(coin, network)}</code>"
+            for coin, network in coin_registry.ROUTES
+        )
+        main = "\n".join(
+            f"{coin}/{network}: <code>{wallet.main_address(coin, network)}</code>"
+            for coin, network in coin_registry.ROUTES
+        )
+        text = f"{messages['hot_wallet_title']}\n{hot}\n\n{messages['main_wallet_title']}\n{main}"
+    return text, _markup([_back_row(lang_code)])
+
+
+async def _disputes_panel_view(lang_code: str):
+    text, markup = await _disputes_view(lang_code)
+    rows = list(markup.inline_keyboard) if markup is not None else []
+    rows.append(_back_row(lang_code))
+    return text, _markup(rows)
+
+
+# ---------------------------------------------------------------- entry
+
+
+@router.message(Command("admin"))
+async def call_admin_panel(message: types.Message):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    text, markup = await _home_view(lang_code)
+    await message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data == "ap_cancel")
+async def panel_cancel(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    await state.clear()
+    text, markup = await _home_view(lang_code)
+    await _render(call, text, markup)
+
+
+@router.callback_query(F.data == "ap_home")
+async def panel_home(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    await state.clear()
+    text, markup = await _home_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data == "ap_stats")
+async def panel_stats(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _stats_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data == "ap_disputes")
+async def panel_disputes(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _disputes_panel_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data == "ap_wallets")
+async def panel_wallets(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _wallets_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+# ---------------------------------------------------------------- coins
+
+
+@router.callback_query(F.data == "ap_coins")
+async def panel_coins(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _coins_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_coin_toggle_"))
+async def panel_coin_toggle(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    name = call.data.split("_", 3)[3]
+    rows = {row.name: row.status for row in await DExecute.select_all_listing_crypto()}
+    if name not in rows:
+        return await call.answer(
+            _msgs(lang_code)["admin_coin_not_listed"].format(coin=name),
+            show_alert=True,
+        )
+    await DExecute.update_listing_status(name, not rows[name])
+    text, markup = await _coins_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data == "ap_coin_add")
+async def panel_coin_add(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    await state.set_state(AdminPanel.add_coin.state)
+    await _render(
+        call, _msgs(lang_code)["admin_add_coin_prompt"], _cancel_markup(lang_code)
+    )
+    await call.answer()
+
+
+@router.message(StateFilter(AdminPanel.add_coin.state))
+async def panel_add_coin_message(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    messages = _msgs(lang_code)
+    symbol = _parse_symbol(message.text)
+    if symbol is None:
+        return await message.answer(messages["admin_addcoin_usage"])
+    await state.clear()
+    existing = {
+        row.name: row.status for row in await DExecute.select_all_listing_crypto()
+    }
+    if symbol in existing and existing[symbol]:
+        answer = messages["admin_coin_already_listed"].format(coin=symbol)
+    elif symbol in existing:
+        if await DExecute.update_listing_status(symbol, True):
+            answer = messages["admin_coin_reenabled"].format(coin=symbol)
+        else:
+            answer = messages["admin_coin_enable_failed"].format(coin=symbol)
+    elif await DExecute.add_listing_crypto(symbol):
+        answer = messages["admin_coin_added"].format(coin=symbol)
+    else:
+        answer = messages["admin_coin_not_on_binance"].format(coin=symbol)
+    logger.info("Admin %s listed coin %s via panel", message.from_user.id, symbol)
+    await message.answer(answer)
+    text, markup = await _coins_view(lang_code)
+    await message.answer(text, reply_markup=markup)
+
+
+# ---------------------------------------------------------------- payments
+
+
+@router.callback_query(F.data == "ap_pays")
+async def panel_payments(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _payments_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_pay_del_"))
+async def panel_payment_delete(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    messages = _msgs(lang_code)
+    try:
+        payment_id = int(call.data.split("_")[-1])
+    except ValueError:
+        return await call.answer(messages["admin_pay_not_found"], show_alert=True)
+    display = None
+    for payment in await DExecute.select_payments():
+        if payment[0].id == payment_id:
+            display = _local_part(payment[0].name, lang_code)
+            break
+    if display is None or not await DExecute.delete_payments_admin(payment_id):
+        return await call.answer(messages["admin_pay_not_found"], show_alert=True)
+    await call.answer(messages["admin_pay_deleted"].format(name=display))
+    text, markup = await _payments_view(lang_code)
+    await _render(call, text, markup)
+
+
+@router.callback_query(F.data == "ap_pay_add")
+async def panel_payment_add(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    await state.clear()
+    buttons = _btns(lang_code)
+    rows = [
+        [_btn("RUB", "ap_pay_cur_RUB"), _btn("USD", "ap_pay_cur_USD")],
+        [_btn(buttons["admin_btn_cancel"], "ap_cancel")],
+    ]
+    await _render(call, _msgs(lang_code)["admin_pay_currency_prompt"], _markup(rows))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_pay_cur_"))
+async def panel_payment_currency(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    currency = call.data.rsplit("_", 1)[-1]
+    if currency not in ("RUB", "USD"):
+        return await call.answer(
+            _msgs(lang_code)["admin_pay_not_found"], show_alert=True
+        )
+    async with fsm_data(state) as data:
+        data["pay_currency"] = currency
+    await state.set_state(AdminPanel.pay_name_en.state)
+    await _render(
+        call,
+        _msgs(lang_code)["admin_pay_name_en_prompt"],
+        _cancel_markup(lang_code),
+    )
+    await call.answer()
+
+
+async def _pay_step_value(message: types.Message, prompt_key: str, lang_code: str):
+    """Validate one catalogue part: non-empty, no '_' (the separator)."""
+    value = (message.text or "").strip()
+    if not value or "_" in value or len(value) > 40:
+        await message.answer(
+            _msgs(lang_code)[prompt_key], reply_markup=_cancel_markup(lang_code)
+        )
+        return None
+    return value
+
+
+@router.message(StateFilter(AdminPanel.pay_name_en.state))
+async def panel_pay_name_en(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    value = await _pay_step_value(message, "admin_pay_name_en_prompt", lang_code)
+    if value is None:
+        return
+    async with fsm_data(state) as data:
+        data["pay_name_en"] = value
+    await state.set_state(AdminPanel.pay_name_ru.state)
+    await message.answer(
+        _msgs(lang_code)["admin_pay_name_ru_prompt"],
+        reply_markup=_cancel_markup(lang_code),
+    )
+
+
+@router.message(StateFilter(AdminPanel.pay_name_ru.state))
+async def panel_pay_name_ru(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    value = await _pay_step_value(message, "admin_pay_name_ru_prompt", lang_code)
+    if value is None:
+        return
+    async with fsm_data(state) as data:
+        data["pay_name_ru"] = value
+    await state.set_state(AdminPanel.pay_type_en.state)
+    await message.answer(
+        _msgs(lang_code)["admin_pay_type_en_prompt"],
+        reply_markup=_cancel_markup(lang_code),
+    )
+
+
+@router.message(StateFilter(AdminPanel.pay_type_en.state))
+async def panel_pay_type_en(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    value = await _pay_step_value(message, "admin_pay_type_en_prompt", lang_code)
+    if value is None:
+        return
+    async with fsm_data(state) as data:
+        data["pay_type_en"] = value
+    await state.set_state(AdminPanel.pay_type_ru.state)
+    await message.answer(
+        _msgs(lang_code)["admin_pay_type_ru_prompt"],
+        reply_markup=_cancel_markup(lang_code),
+    )
+
+
+@router.message(StateFilter(AdminPanel.pay_type_ru.state))
+async def panel_pay_type_ru(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    value = await _pay_step_value(message, "admin_pay_type_ru_prompt", lang_code)
+    if value is None:
+        return
+    data = await state.get_data()
+    currency = data.get("pay_currency", "RUB")
+    name = f"{data.get('pay_name_en', '')}_{data.get('pay_name_ru', '')}"
+    type_ = f"{data.get('pay_type_en', '')}_{value}"
+    await state.clear()
+    await DExecute.add_payments_admin(name, type_, currency)
+    logger.info(
+        "Admin %s added payment catalogue row %s (%s)",
+        message.from_user.id,
+        name,
+        currency,
+    )
+    display = _local_part(name, lang_code)
+    await message.answer(
+        _msgs(lang_code)["admin_pay_added"].format(name=display, currency=currency)
+    )
+    text, markup = await _payments_view(lang_code)
+    await message.answer(text, reply_markup=markup)
+
+
+# ---------------------------------------------------------------- limits
+
+
+@router.callback_query(F.data == "ap_limits")
+async def panel_limits(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _limits_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_limit_del_"))
+async def panel_limit_delete(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    name = call.data.split("_", 3)[3]
+    if await DExecute.delete_limitations_crypto(name):
+        await call.answer(_msgs(lang_code)["admin_limit_deleted"].format(coin=name))
+    else:
+        await call.answer(_msgs(lang_code)["admin_pay_not_found"], show_alert=True)
+    text, markup = await _limits_view(lang_code)
+    await _render(call, text, markup)
+
+
+@router.callback_query(F.data == "ap_limit_add")
+async def panel_limit_add(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    messages = _msgs(lang_code)
+    coins = await DExecute.select_listing_crypto()
+    if not coins:
+        return await call.answer(messages["admin_coins_empty"], show_alert=True)
+    await state.clear()
+    rows = [[_btn(coin, f"ap_limit_coin_{coin}")] for coin in coins]
+    rows.append([_btn(_btns(lang_code)["admin_btn_cancel"], "ap_cancel")])
+    await _render(call, messages["admin_limit_coin_prompt"], _markup(rows))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_limit_coin_"))
+async def panel_limit_coin(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    coin = call.data.split("_", 3)[3]
+    async with fsm_data(state) as data:
+        data["limit_coin"] = coin
+    await state.set_state(AdminPanel.limit_buy.state)
+    await _render(
+        call,
+        _msgs(lang_code)["admin_limit_buy_prompt"].format(coin=coin),
+        _cancel_markup(lang_code),
+    )
+    await call.answer()
+
+
+def _parse_positive(message: types.Message) -> Decimal | None:
+    try:
+        value = Decimal((message.text or "").strip().replace(",", "."))
+    except InvalidOperation:
+        return None
+    return value if value > 0 else None
+
+
+@router.message(StateFilter(AdminPanel.limit_buy.state))
+async def panel_limit_buy(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    value = _parse_positive(message)
+    if value is None:
+        return await message.answer(
+            _msgs(lang_code)["admin_limit_invalid"],
+            reply_markup=_cancel_markup(lang_code),
+        )
+    data = await state.get_data()
+    async with fsm_data(state) as fsm:
+        fsm["limit_buy"] = str(value)
+    await state.set_state(AdminPanel.limit_sell.state)
+    await message.answer(
+        _msgs(lang_code)["admin_limit_sell_prompt"].format(
+            coin=data.get("limit_coin", "")
+        ),
+        reply_markup=_cancel_markup(lang_code),
+    )
+
+
+@router.message(StateFilter(AdminPanel.limit_sell.state))
+async def panel_limit_sell(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    value = _parse_positive(message)
+    if value is None:
+        return await message.answer(
+            _msgs(lang_code)["admin_limit_invalid"],
+            reply_markup=_cancel_markup(lang_code),
+        )
+    data = await state.get_data()
+    coin = data.get("limit_coin", "")
+    buy = data.get("limit_buy", "")
+    await state.clear()
+    await DExecute.set_limitations_crypto(coin, buy, value)
+    logger.info(
+        "Admin %s set limits for %s: buy=%s sell=%s",
+        message.from_user.id,
+        coin,
+        buy,
+        value,
+    )
+    await message.answer(
+        _msgs(lang_code)["admin_limit_set"].format(coin=coin, buy=buy, sell=value)
+    )
+    text, markup = await _limits_view(lang_code)
+    await message.answer(text, reply_markup=markup)
+
+
+# ---------------------------------------------------------------- broadcast
+
+
+@router.callback_query(F.data == "ap_broadcast")
+async def panel_broadcast(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    await state.set_state(AdminPanel.broadcast_text.state)
+    await _render(
+        call,
+        _msgs(lang_code)["admin_broadcast_prompt"],
+        _cancel_markup(lang_code),
+    )
+    await call.answer()
+
+
+@router.message(StateFilter(AdminPanel.broadcast_text.state))
+async def panel_broadcast_text(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    text = (message.text or "").strip()
+    if not text:
+        return await message.answer(
+            _msgs(lang_code)["admin_broadcast_prompt"],
+            reply_markup=_cancel_markup(lang_code),
+        )
+    async with fsm_data(state) as data:
+        data["broadcast_text"] = text
+    await state.set_state(AdminPanel.broadcast_confirm.state)
+    count = len(await DExecute.select_all_user_ids())
+    buttons = _btns(lang_code)
+    rows = [
+        [
+            _btn(buttons["admin_btn_confirm"], "ap_broadcast_ok"),
+            _btn(buttons["admin_btn_cancel"], "ap_cancel"),
+        ]
+    ]
+    await message.answer(
+        _msgs(lang_code)["admin_broadcast_confirm"].format(count=count, text=text),
+        reply_markup=_markup(rows),
+    )
+
+
+@router.callback_query(F.data == "ap_broadcast_ok")
+async def panel_broadcast_ok(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    data = await state.get_data()
+    text = data.get("broadcast_text", "")
+    await state.clear()
+    if not text:
+        return await call.answer(_msgs(lang_code)["admin_cancelled"], show_alert=True)
+    await call.answer()
+    user_ids = await DExecute.select_all_user_ids()
+    sent = 0
+    failed = 0
+    for user_id in user_ids:
+        try:
+            await call.bot.send_message(user_id, text)
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)
+    logger.info(
+        "Admin %s broadcast finished: sent=%s failed=%s",
+        call.from_user.id,
+        sent,
+        failed,
+    )
+    home_text, home_markup = await _home_view(lang_code)
+    done_text = _msgs(lang_code)["admin_broadcast_done"].format(
+        sent=sent, failed=failed
+    )
+    await _render(call, f"{done_text}\n\n{home_text}", home_markup)

@@ -17,6 +17,7 @@ from .CRUD import (
 )
 from .user import (
     admin,
+    admin_panel,
     back_menu,
     buy,
     crypto_deposit,
@@ -37,6 +38,7 @@ from .user import (
 __all__ = (
     "add_payment",
     "admin",
+    "admin_panel",
     "buy",
     "keyboards",
     "crypto_withdraw",

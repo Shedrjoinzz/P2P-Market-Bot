@@ -217,3 +217,72 @@ class ListingRepo:
                     return limits.limit_buy, limits.limit_sell
             finally:
                 await session.aclose()
+
+    async def select_all_limitations() -> list:
+        """Every limitations row as (name, limit_buy, limit_sell)."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(
+                        Models.LimitationsCrypto.name,
+                        Models.LimitationsCrypto.limit_buy,
+                        Models.LimitationsCrypto.limit_sell,
+                    ).order_by(Models.LimitationsCrypto.name)
+                )
+                return list(result.all())
+            finally:
+                await session.aclose()
+
+    async def set_limitations_crypto(name: str, limit_buy, limit_sell) -> bool:
+        """Upsert the max-volume row for a coin; False on invalid values."""
+        buy_dec = _to_decimal(limit_buy)
+        sell_dec = _to_decimal(limit_sell)
+        if buy_dec is None or sell_dec is None or buy_dec <= 0 or sell_dec <= 0:
+            return False
+        name = str(name).strip().upper()
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                existing = (
+                    (
+                        await session.execute(
+                            select(Models.LimitationsCrypto.id).where(
+                                Models.LimitationsCrypto.name == name
+                            )
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if existing is None:
+                    await session.execute(
+                        insert(Models.LimitationsCrypto).values(
+                            name=name, limit_buy=buy_dec, limit_sell=sell_dec
+                        )
+                    )
+                else:
+                    await session.execute(
+                        update(Models.LimitationsCrypto)
+                        .where(Models.LimitationsCrypto.name == name)
+                        .values(limit_buy=buy_dec, limit_sell=sell_dec)
+                    )
+                await session.commit()
+                return True
+            finally:
+                await session.aclose()
+
+    async def delete_limitations_crypto(name: str) -> bool:
+        """Remove the limitations row; False when the coin has none."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    delete(Models.LimitationsCrypto).where(
+                        Models.LimitationsCrypto.name == str(name).strip().upper()
+                    )
+                )
+                await session.commit()
+                return result.rowcount == 1
+            finally:
+                await session.aclose()

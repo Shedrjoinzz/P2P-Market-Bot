@@ -324,6 +324,56 @@ class UsersRepo:
             finally:
                 await session.aclose()
 
+    async def select_all_user_ids() -> list:
+        """Every registered user id (admin broadcast recipients)."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(select(Models.Users.id_user))
+                return list(result.scalars().all())
+            finally:
+                await session.aclose()
+
+    async def select_admin_stats() -> dict:
+        """Counters for the admin panel home screen."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                users = (
+                    await session.execute(
+                        select(func.count()).select_from(Models.Users)
+                    )
+                ).scalar_one()
+                active_orders = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(Models.Orders)
+                        .where(Models.Orders.status.in_(ORDER_ACTIVE_STATUSES))
+                    )
+                ).scalar_one()
+                disputes = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(Models.Orders)
+                        .where(Models.Orders.status == ORDER_DISPUTED)
+                    )
+                ).scalar_one()
+                coins = (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(Models.Listing)
+                        .where(Models.Listing.status == True)
+                    )
+                ).scalar_one()
+                return {
+                    "users": int(users or 0),
+                    "active_orders": int(active_orders or 0),
+                    "disputes": int(disputes or 0),
+                    "coins": int(coins or 0),
+                }
+            finally:
+                await session.aclose()
+
     async def update_language_bot(id_user: int, lang_code: str) -> None:
         if normalize_lang_code(lang_code) != lang_code:
             # Refuse unsupported codes instead of poisoning the stored
