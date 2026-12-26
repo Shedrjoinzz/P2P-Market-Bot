@@ -87,3 +87,96 @@ class AmountEntryDecimalRateTests(AsyncDbTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FreshUserAmountFlowTests(AsyncDbTestCase):
+    """Audit regressions for users with no CryptoBalance row yet (rows are
+    only created on first credit, so most new users have none)."""
+
+    USER2 = 43
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from aiogram.fsm.context import FSMContext
+        from aiogram.fsm.storage.base import StorageKey
+        from aiogram.fsm.storage.memory import MemoryStorage
+
+        await self._insert(
+            Models.Users,
+            id_user=self.USER2,
+            name="New",
+            lastname="User",
+            username="newbie",
+            date=date(2024, 1, 1),
+            lang_code="en",
+            currency="rub",
+        )
+        await self._insert(
+            Models.CryptocurrencyRates,
+            crypto="BTCRUB",
+            price=Decimal("9000000"),
+        )
+        # deliberately no CryptoBalance row for USER2
+        self.ctx = FSMContext(
+            storage=MemoryStorage(),
+            key=StorageKey(bot_id=1, chat_id=self.USER2, user_id=self.USER2),
+        )
+
+    def _call(self, data):
+        return SimpleNamespace(
+            from_user=SimpleNamespace(id=self.USER2),
+            data=data,
+            message=SimpleNamespace(edit_text=mock.AsyncMock()),
+            answer=mock.AsyncMock(),
+        )
+
+    async def test_sell_amount_prompt_without_balance_row(self):
+        from src.handlers.CRUD.create_advertisement_amount import (
+            advertisement_user_cryptocurrency_count,
+        )
+
+        await self.ctx.set_data({"type_add": "sell", "crypto": "BTC"})
+        call = self._call("continue")
+        await advertisement_user_cryptocurrency_count(call, self.ctx)
+        call.message.edit_text.assert_awaited_once()
+        self.assertIn("0.00₽", call.message.edit_text.await_args.args[0])
+
+    async def test_text_limits_without_balance_row_uses_entered_amount(self):
+        from src.handlers.CRUD.create_advertisement_amount import (
+            advertisement_limit_orders,
+        )
+
+        await self.ctx.set_data({"currency": "RUB", "crypto": "BTC", "count": 0.001})
+        message = SimpleNamespace(
+            text="100-100000",
+            from_user=SimpleNamespace(id=self.USER2),
+            answer=mock.AsyncMock(),
+        )
+        await advertisement_limit_orders(message, self.ctx)
+        self.assertEqual(
+            await self.ctx.get_state(),
+            "AdvertisementState:payment_method",
+        )
+
+    async def test_first_payment_selection_is_persisted(self):
+        # Regression: state.update_data() inside fsm_data() was overwritten
+        # by the context manager's snapshot on exit, so the first selected
+        # payment vanished and the next read raised KeyError.
+        from src.handlers.CRUD.create_advertisement_amount import (
+            select_payments_new,
+        )
+
+        await self._insert(
+            Models.Payments,
+            id_user=self.USER2,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="1234567890",
+            payment_title=None,
+            payment_currency="RUB",
+        )
+        await self.ctx.set_data({"currency": "RUB"})
+        call = self._call("advertisementPayment_1")
+        await select_payments_new(call, self.ctx)
+        data = await self.ctx.get_data()
+        self.assertEqual(data["payment_method"], ["1"])

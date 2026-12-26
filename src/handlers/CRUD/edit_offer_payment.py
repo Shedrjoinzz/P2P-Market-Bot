@@ -76,9 +76,10 @@ async def call_set_offer_payment(call: types.CallbackQuery, state: FSMContext):
         elif not payment_id in _payment_method:
             _payment_method.append(payment_id)  # Добавляем новый способ оплаты
 
-        await state.update_data(
-            payment_method=_payment_method
-        )  # Обновляем состояние с новым списком способов оплаты
+        # Assign into the dict (see select_payments_new): update_data()
+        # inside fsm_data() is overwritten on exit, and the key queried
+        # below is "new_payment", not "payment_method".
+        data["new_payment"] = _payment_method
 
     async with fsm_data(state) as data:
         id_offer = data["id_offer"]

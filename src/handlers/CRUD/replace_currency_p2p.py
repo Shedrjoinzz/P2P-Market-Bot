@@ -12,10 +12,18 @@ async def setting_user(call: types.CallbackQuery):
 
     currency = await DExecute.select_user_p2p_market(call.from_user.id)
 
+    if currency is None:
+        await DExecute.add_user_p2p_market(
+            call.from_user.id, True, user.currency.upper()
+        )
+        current_currency = user.currency.upper()
+    else:
+        current_currency = currency[1]
+
     await call.message.edit_text(
         _messages["message"][user.lang_code]["select_p2p_currency"],
         reply_markup=await ikb.select_currency_bot(
-            user.lang_code, currency[1], "Market", "payment_currency"
+            user.lang_code, current_currency, "Market", "payment_currency"
         ),
     )
 
