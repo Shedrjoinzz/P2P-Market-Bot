@@ -287,12 +287,7 @@ class UsersRepo:
                         Models.CryptoBalance.id_user == id_user
                     )
                 )
-                balaces = result.all()
-                _list = []
-                if balaces:
-                    for i in balaces:
-                        _list.append((i[0].crypto, i[0].balance))
-                    return _list
+                return [(row[0].crypto, row[0].balance) for row in result.all()]
             finally:
                 await session.aclose()
 

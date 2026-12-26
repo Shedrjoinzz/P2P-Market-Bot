@@ -147,7 +147,7 @@ async def advertisement_Currency_rate(call: types.CallbackQuery, state: FSMConte
 
     count_payments = await DExecute.select_count_payments_user(call.from_user.id)
 
-    if count_payments is None:
+    if not count_payments:
         await state.clear()
         return await call.message.edit_text(
             _messages["message"][user.lang_code]["error_payment_ad"].format(

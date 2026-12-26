@@ -18,7 +18,7 @@ async def call_add_payment_method(call: types.CallbackQuery):
     count_payments = await DExecute.select_count_payments_user(call.from_user.id)
 
     limit_payments = 15
-    if not count_payments is None:
+    if count_payments:
         if count_payments > limit_payments:
             return await call.answer(
                 _messages["message"][user.lang_code]["error_max_count_payments"].format(
@@ -168,7 +168,7 @@ async def call_add_payment_method_state(call: types.CallbackQuery, state: FSMCon
     count_payments = await DExecute.select_count_payments_user(call.from_user.id)
 
     limit_payments = 15
-    if not count_payments is None:
+    if count_payments:
         if count_payments > limit_payments:
             return await call.answer(
                 _messages["message"][user.lang_code]["error_max_count_payments"].format(

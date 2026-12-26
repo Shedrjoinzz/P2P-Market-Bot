@@ -16,7 +16,7 @@ async def call_wallet(call: types.CallbackQuery):
     }
     balances = await DExecute.select_all_balances(call.from_user.id)
 
-    if balances is None:
+    if not balances:
         return await call.message.edit_text(
             _messages["message"][user.lang_code]["wallet"].format(
                 _messages["message"][user.lang_code]["none_balances"]

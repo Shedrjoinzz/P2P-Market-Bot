@@ -183,9 +183,7 @@ class PaymentsRepo:
         async with pool.begin() as session:
             try:
                 result = await session.execute(select(Models.PaymentsAdmin))
-                payments = result.fetchall()
-                if payments:
-                    return payments
+                return result.fetchall()
             finally:
                 await session.aclose()
 
@@ -215,16 +213,15 @@ class PaymentsRepo:
             finally:
                 await session.aclose()
 
-    async def select_count_payments_user(id_user: int) -> int | None:
+    async def select_count_payments_user(id_user: int) -> int:
+        """Number of the user's payment methods; 0 when they have none."""
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
                 result = await session.execute(
                     select(func.count()).where(Models.Payments.id_user == id_user)
                 )
-                payments = result.scalar_one()
-                if payments:
-                    return payments
+                return int(result.scalar_one() or 0)
             finally:
                 await session.aclose()
 

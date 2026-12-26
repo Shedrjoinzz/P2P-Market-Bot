@@ -103,19 +103,15 @@ class ListingRepo:
                     inserts,
                 )
 
-    async def select_listing_crypto() -> tuple:
+    async def select_listing_crypto() -> list:
+        """Names of active listings; [] on a fresh DB (callers iterate)."""
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
                 result = await session.execute(
                     select(Models.Listing).where(Models.Listing.status == True)
                 )
-                _cryptoname = result.all()
-                _list = []
-                if _cryptoname:
-                    for i in _cryptoname:
-                        _list.append(i[0].name)
-                    return _list
+                return [row[0].name for row in result.all()]
             finally:
                 await session.aclose()
 
@@ -173,7 +169,7 @@ class ListingRepo:
                 for row in result.scalars().all()
             ]
 
-    async def select_all_crypto_rates() -> tuple:
+    async def select_all_crypto_rates() -> list:
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
@@ -183,9 +179,7 @@ class ListingRepo:
                         Models.CryptocurrencyRates.price,
                     )
                 )
-                crypto_rates = result.fetchall()
-                if crypto_rates:
-                    return crypto_rates
+                return result.fetchall()
 
             finally:
                 await session.aclose()
