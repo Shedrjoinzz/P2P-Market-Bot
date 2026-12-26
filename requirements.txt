@@ -4,6 +4,6 @@ asyncpg==0.30.0  # cp312 wheels (0.27 has none)
 SQLAlchemy==2.0.36
 python-dotenv==1.0.1
 alembic==1.20.1
-psycopg2-binary==2.9.10  # cp312 wheels  # sync driver for alembic migrations on Postgres
+# (Alembic migrations run on asyncpg via an async env — no sync driver needed.)
 redis==5.3.1  # FSM storage backend (only used when REDIS_URL is set)
 pycryptodome==4.8.0  # RIPEMD-160/Keccak-256 for HD deposit addresses
