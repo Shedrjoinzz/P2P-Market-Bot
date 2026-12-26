@@ -6,9 +6,9 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
 from loader import bot, router
+from src.database.dbase import DExecute
 from src.database.model import normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ async def start_handler(message: types.Message, state: FSMContext):
     ref_id = str(start_message[7:])
     list_start_message = start_message[7:].split("-")
 
-    user = await datapro.processing_select_all_info_user(message.chat.id)
+    user = await DExecute.select_user_all_info(message.chat.id)
 
     if user == None:
         code_lang = normalize_lang_code(message.from_user.language_code)
@@ -32,30 +32,36 @@ async def start_handler(message: types.Message, state: FSMContext):
         if code_lang not in ("ru", "en", "uk", "kk", "uz", "az"):
             currency = "usd"
 
-        await datapro.processing_insert_new_user(
-            message.from_user.id,
-            message.from_user.first_name,
-            message.from_user.last_name,
-            f"@{message.from_user.username}",
-            0,
-            0,
-            datetime.now().date(),
-            code_lang,
-            currency,
+        await DExecute.add_new_user(
+            args=(
+                message.from_user.id,
+                message.from_user.first_name,
+                message.from_user.last_name,
+                f"@{message.from_user.username}",
+                0,
+                0,
+                datetime.now().date(),
+                code_lang,
+                currency,
+            )
         )
 
         if ref_id != "":
             if ref_id != str(message.chat.id):
                 try:  # блок исключений для проверки идентификатора пользователя на тип int
-                    is_ref_user = await datapro.processing_select_all_info_user(
+                    is_ref_user = await DExecute.select_user_all_info(
                         int(ref_id)
                     )  # проверка есть ли такой пользователь в базе
 
                     if (
                         is_ref_user != None
                     ):  # если пользователь есть то вернёт данные (data != None)
-                        await datapro.processing_insert_new_ref(
-                            message.from_user.id, int(ref_id), datetime.now().date()
+                        await DExecute.add_new_ref(
+                            args=(
+                                message.from_user.id,
+                                int(ref_id),
+                                datetime.now().date(),
+                            )
                         )  # если рефовод есть, записываем данные в таблицу реф-системы и добавляем в качестве рефовода ref_id с типом int
                         try:  # вдруг рефовод заблокировал бота
                             await bot.send_message(
@@ -66,18 +72,18 @@ async def start_handler(message: types.Message, state: FSMContext):
                                 "Referrer unreachable (bot blocked?)", exc_info=True
                             )
                     else:
-                        await datapro.processing_insert_new_ref(
-                            message.from_user.id, None, datetime.now().date()
+                        await DExecute.add_new_ref(
+                            args=(message.from_user.id, None, datetime.now().date())
                         )  # иначе если такого рефовода нет в базе то записываем ref_id как None
 
                 except ValueError:  # иначе будет такая запись в бд реф-системы
-                    await datapro.processing_insert_new_ref(
-                        message.from_user.id, None, datetime.now().date()
+                    await DExecute.add_new_ref(
+                        args=(message.from_user.id, None, datetime.now().date())
                     )
 
         if ref_id == "":
-            await datapro.processing_insert_new_ref(
-                message.from_user.id, None, datetime.now().date()
+            await DExecute.add_new_ref(
+                args=(message.from_user.id, None, datetime.now().date())
             )
 
         if (
@@ -86,7 +92,7 @@ async def start_handler(message: types.Message, state: FSMContext):
             return await message.answer(
                 _messages["message"][code_lang]["p2p"],
                 reply_markup=await ikb.market_menu(
-                    lang_code=code_lang, datapro=datapro, id_user=message.from_user.id
+                    lang_code=code_lang, id_user=message.from_user.id
                 ),
             )
 
@@ -99,7 +105,7 @@ async def start_handler(message: types.Message, state: FSMContext):
         return await message.answer(
             _messages["message"][user.lang_code]["p2p"],
             reply_markup=await ikb.market_menu(
-                lang_code=user.lang_code, datapro=datapro, id_user=message.from_user.id
+                lang_code=user.lang_code, id_user=message.from_user.id
             ),
         )
 

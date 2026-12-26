@@ -24,8 +24,8 @@ class NotifyOrderEventTests(unittest.IsolatedAsyncioTestCase):
         user = SimpleNamespace(lang_code="uk")
         with (
             mock.patch.object(
-                notify.datapro,
-                "processing_select_all_info_user",
+                notify.DExecute,
+                "select_user_all_info",
                 new=mock.AsyncMock(return_value=user),
             ),
             mock.patch.object(notify.bot, "send_message", new=mock.AsyncMock()) as send,
@@ -42,8 +42,8 @@ class NotifyOrderEventTests(unittest.IsolatedAsyncioTestCase):
         order = SimpleNamespace(id=7)
         with (
             mock.patch.object(
-                notify.datapro,
-                "processing_select_all_info_user",
+                notify.DExecute,
+                "select_user_all_info",
                 new=mock.AsyncMock(return_value=None),
             ),
             mock.patch.object(notify.bot, "send_message", new=mock.AsyncMock()) as send,
@@ -59,8 +59,8 @@ class NotifyOrderEventTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             mock.patch.object(
-                notify.datapro,
-                "processing_select_all_info_user",
+                notify.DExecute,
+                "select_user_all_info",
                 new=mock.AsyncMock(return_value=SimpleNamespace(lang_code="ru")),
             ),
             mock.patch.object(

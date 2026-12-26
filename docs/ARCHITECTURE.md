@@ -21,10 +21,7 @@
 main.py / loader.py / scripts          entry points, синглтоны бота
         │
 handlers/{user,CRUD} + keyboards/      aiogram-хендлеры и клавиатуры
-        │  только через фасад ↓ (модели/NamedTuple из model.py допустимы)
-processing/data_processing.py          фасад-антикоррупция: ~51 функция,
-        │                              ~1/3 чистый passthrough, остальные —
-        │                              маппинг строк в NamedTuple и проверки
+        │  напрямую в DExecute ↓ (модели/NamedTuple из model.py допустимы)
 database/dbase.py  (DExecute)          репозиторий: ~60 асинхронных методов,
         │                              все транзакции и движения денег
 database/model.py                      ORM-модели + NamedTuple-строки +
@@ -98,8 +95,10 @@ system/check_crypto.py                 Binance-клиент (валидация 
   ровно один раз по (txid, network) в `deposits_repo`. Вывод и свип
   средств с HD-адресов на основной кошелёк не автоматизированы;
   мастер-сид живёт только в `HD_WALLET_SEED` серверного `.env`.
-- **Фасад `data_processing`** на ~1/3 чистый passthrough — плата за
-  антикоррупционный слой; приемлемая при текущей кодовой базе.
+- **Фасад `data_processing` удалён**: хендлеры и воркеры обращаются
+  к `DExecute` напрямую; единственная не-passthrough логика фасада
+  (`get_deposit_address`) переехала в `DepositsRepo`, а wallet-гарды —
+  в `wallet_hd` (`deposits_enabled` / `enabled_deposit_networks`).
 
 ## Тесты
 

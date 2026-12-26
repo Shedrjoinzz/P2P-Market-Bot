@@ -16,7 +16,7 @@ import time
 from aiogram import BaseMiddleware
 from aiogram.exceptions import TelegramAPIError
 
-from src.processing import data_processing as datapro
+from src.database.dbase import DExecute
 from src.system.ban_system import is_ban_user
 from src.system.message_system import _messages
 
@@ -51,7 +51,7 @@ class ThrottlingMiddleware(BaseMiddleware):
         )
 
     async def _resolve_lang(self, user_id, fallback=None):
-        user = await datapro.processing_select_all_info_user(user_id)
+        user = await DExecute.select_user_all_info(user_id)
         if user:
             return user.lang_code
         return fallback if fallback in _messages.get("message", {}) else "en"
@@ -64,7 +64,7 @@ class ThrottlingMiddleware(BaseMiddleware):
         """
         if not await is_ban_user(user_id):
             return None
-        info_ban = await datapro.processing_select_info_ban_user(user_id)
+        info_ban = await DExecute.is_user_ban(user_id)
         text = self._text(lang_code, "ban")
         if info_ban and len(info_ban) >= 2 and info_ban.description:
             text += f"\n\n<b>Description ban:</b>\n<i>-{info_ban.description}</i>"

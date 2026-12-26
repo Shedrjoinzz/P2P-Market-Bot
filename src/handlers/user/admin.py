@@ -21,7 +21,7 @@ from aiogram import F, exceptions, types
 from aiogram.filters import Command
 
 from loader import router
-from src.processing import data_processing as datapro
+from src.database.dbase import DExecute
 from src.settings.config import ADMIN_IDS
 from src.system import coin_registry
 from src.system.message_system import _messages
@@ -43,7 +43,7 @@ def _parse_symbol(text: str) -> str | None:
 
 
 async def _lang_code_for(user_id: int) -> str:
-    user = await datapro.processing_select_all_info_user(user_id)
+    user = await DExecute.select_user_all_info(user_id)
     return user.lang_code if user is not None else "ru"
 
 
@@ -64,15 +64,14 @@ async def call_add_coin(message: types.Message):
     logger.info("Admin %s listing coin %s", message.from_user.id, symbol)
 
     existing = {
-        row.name: row.status
-        for row in await datapro.processing_select_all_listing_crypto()
+        row.name: row.status for row in await DExecute.select_all_listing_crypto()
     }
     if symbol in existing and existing[symbol]:
         return await message.answer(
             messages["admin_coin_already_listed"].format(coin=symbol)
         )
     if symbol in existing:  # disabled earlier -> re-enable
-        if await datapro.processing_update_listing_status(symbol, True):
+        if await DExecute.update_listing_status(symbol, True):
             return await message.answer(
                 messages["admin_coin_reenabled"].format(coin=symbol)
             )
@@ -80,7 +79,7 @@ async def call_add_coin(message: types.Message):
             messages["admin_coin_enable_failed"].format(coin=symbol)
         )
 
-    if await datapro.processing_add_listing_crypto(symbol):
+    if await DExecute.add_listing_crypto(symbol):
         return await message.answer(messages["admin_coin_added"].format(coin=symbol))
     return await message.answer(
         messages["admin_coin_not_on_binance"].format(coin=symbol)
@@ -97,7 +96,7 @@ async def call_del_coin(message: types.Message):
     if symbol is None:
         return await message.answer(messages["admin_delcoin_usage"])
     logger.info("Admin %s delisting coin %s", message.from_user.id, symbol)
-    if await datapro.processing_update_listing_status(symbol, False):
+    if await DExecute.update_listing_status(symbol, False):
         return await message.answer(messages["admin_coin_delisted"].format(coin=symbol))
     return await message.answer(messages["admin_coin_not_listed"].format(coin=symbol))
 
@@ -108,7 +107,7 @@ async def call_coins(message: types.Message):
         logger.debug("coins from non-admin %s ignored", message.from_user.id)
         return
     messages = await _messages_for(message.from_user.id)
-    rows = await datapro.processing_select_all_listing_crypto()
+    rows = await DExecute.select_all_listing_crypto()
     if not rows:
         return await message.answer(messages["admin_coins_empty"])
     lines = [
@@ -159,7 +158,7 @@ async def call_mainwallet(message: types.Message):
 
 async def _disputes_view(lang_code: str):
     """Text + keyboard listing open disputes for the admin."""
-    orders = await datapro.processing_select_disputed_orders()
+    orders = await DExecute.select_disputed_orders()
     messages = _messages["message"][lang_code]
     if not orders:
         return messages["admin_no_disputes"], None
@@ -208,7 +207,7 @@ async def _resolve_dispute(call: types.CallbackQuery, outcome: str) -> None:
         order_id = int(call.data.split("_")[1])
     except (ValueError, IndexError):
         return await call.answer(messages["order_not_found"], show_alert=True)
-    order = await datapro.processing_resolve_dispute(order_id, outcome)
+    order = await DExecute.resolve_dispute(order_id, outcome)
     if order is None:
         return await call.answer(messages["order_not_found"], show_alert=True)
     logger.info(

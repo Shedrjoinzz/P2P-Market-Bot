@@ -5,9 +5,9 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.filters.filter import parse_finite_positive_float
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.states.state import EditOfferPrice, fsm_data
 from src.system.message_system import _messages
 
@@ -22,9 +22,9 @@ from ..user.offers import offer as main_offer
 async def call(call: types.CallbackQuery, state: FSMContext):
     id_offer = int(call.data.split("_")[1])
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    offer = await datapro.processing_select_offer(id_offer, call.from_user.id)
+    offer = await DExecute.select_offer(id_offer, call.from_user.id)
 
     if offer is None:
         await state.clear()
@@ -55,7 +55,7 @@ async def call(call: types.CallbackQuery, state: FSMContext):
         or offer.currency.lower() != "usdt"
         and _crypto == "USDT"
     ):
-        crypto_rate = await datapro.processing_select_one_crypto_rates(_crypto_rate)
+        crypto_rate = await DExecute.select_one_crypto_rates(_crypto_rate)
 
     async with fsm_data(state) as data:
         data["id_offer"] = offer.id
@@ -108,10 +108,10 @@ async def advertisement_user_cryptocurrency_rate_message(
         id_offer = data["id_offer"]
         page = data["page"]
 
-    offer = await datapro.processing_select_offer(id_offer, message.from_user.id)
+    offer = await DExecute.select_offer(id_offer, message.from_user.id)
 
     if offer is None:
-        user = await datapro.processing_select_all_info_user(message.from_user.id)
+        user = await DExecute.select_user_all_info(message.from_user.id)
         await state.clear()
         return await message.answer(
             _messages["message"][user.lang_code]["offer_not_found"]
@@ -123,7 +123,7 @@ async def advertisement_user_cryptocurrency_rate_message(
 
     _crypto = offer.crypto
 
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
 
     crypto_rates = _crypto + call_message.replace(
         "USD", "USDT"
@@ -140,7 +140,7 @@ async def advertisement_user_cryptocurrency_rate_message(
         or _call_message != "usd"
         and _crypto == "USDT"
     ):
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
     if crypto_rate is None:
         return await message.answer(
@@ -216,13 +216,13 @@ async def call_save_edit_price(call: types.CallbackQuery, state: FSMContext):
         id_offer = data["id_offer"]
         new_crypto_rate = data["new_crypto_rate"]
 
-    updated = await datapro.processing_update_crypto_rates_offer(
+    updated = await DExecute.update_crypto_rates_offer(
         call.from_user.id, id_offer, new_crypto_rate
     )
     await state.clear()
 
     if not updated:
-        user = await datapro.processing_select_all_info_user(call.from_user.id)
+        user = await DExecute.select_user_all_info(call.from_user.id)
         return await call.answer(
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )

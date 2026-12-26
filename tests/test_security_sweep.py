@@ -9,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.database.dbase import DExecute
 from src.database.model import Models
-from src.processing import data_processing as datapro
 from src.system import check_crypto
 from tests.dbsupport import AsyncDbTestCase
 from utils.logger.factory import LoggerFactory, LoggerFavtory, loggers
@@ -103,7 +102,7 @@ class DeadCodeTests(unittest.TestCase):
     def test_dead_stubs_removed(self):
         self.assertFalse(hasattr(DExecute, "create_balance_new_user"))
         self.assertFalse(hasattr(DExecute, "insert_new_order"))
-        self.assertFalse(hasattr(datapro, "processing_select_symbols"))
+        self.assertFalse(hasattr(DExecute, "select_symbols"))
 
     def test_sell_handler_no_longer_skips_all_updates(self):
         source = (

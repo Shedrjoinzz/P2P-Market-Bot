@@ -212,7 +212,7 @@ SQLite-базе и моках aiogram-апдейтов.
   (`dispose_engine()` вызывается при остановке бота).
 - `src/database/dbase.py` — доступ к БД (возвращает `None` для отсутствующих
   строк вместо исключений; атомарные операции баланса).
-- `src/processing/data_processing.py` — тонкая прослойка над `dbase`.
+- `src/system/wallet_hd.py`, `coin_registry.py` — HD-кошелёк и реестр маршрутов/лейблов монет.
 - `src/handlers/...` — aiogram-хендлеры, клавиатуры, FSM-состояния.
 - `migrations/` — Alembic-миграции (URL берётся из конфига приложения).
 - `scripts/` — `init_db` (новая БД) и `backup_postgres` (pg_dump + ротация).

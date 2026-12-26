@@ -5,10 +5,10 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.database.model import parse_payment_ids
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.handlers.user.offers import offer as main_offer
-from src.processing import data_processing as datapro
 from src.states.state import EditOfferPayment, fsm_data
 from src.system.message_system import _messages
 
@@ -21,9 +21,9 @@ async def call_edit_payment_offer(call: types.CallbackQuery, state: FSMContext):
 
     await state.set_state(EditOfferPayment.new_payment.state)
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
+    offer = await DExecute.select_offer(int(call_msg[1]), call.from_user.id)
 
     if offer is None:
         await state.clear()
@@ -45,7 +45,6 @@ async def call_edit_payment_offer(call: types.CallbackQuery, state: FSMContext):
             call.from_user.id,
             offer.currency,
             list_payment_id,
-            datapro,
             call_msg[1],
             call_msg[2],
         ),
@@ -59,11 +58,8 @@ async def call_edit_payment_offer(call: types.CallbackQuery, state: FSMContext):
 async def call_set_offer_payment(call: types.CallbackQuery, state: FSMContext):
     payment_id = int(call.data.split("_")[1])
 
-    if (
-        await datapro.processing_select_payment_info(call.from_user.id, payment_id)
-        is None
-    ):
-        user = await datapro.processing_select_all_info_user(call.from_user.id)
+    if await DExecute.select_payment_info(call.from_user.id, payment_id) is None:
+        user = await DExecute.select_user_all_info(call.from_user.id)
         return await call.answer(
             _messages["message"][user.lang_code]["payment_not_found"], show_alert=True
         )
@@ -89,9 +85,9 @@ async def call_set_offer_payment(call: types.CallbackQuery, state: FSMContext):
         new_payment = data["new_payment"]
         page = data["page"]
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    offer = await datapro.processing_select_offer(id_offer, call.from_user.id)
+    offer = await DExecute.select_offer(id_offer, call.from_user.id)
 
     if offer is None:
         await state.clear()
@@ -107,7 +103,6 @@ async def call_set_offer_payment(call: types.CallbackQuery, state: FSMContext):
                 call.from_user.id,
                 offer.currency,
                 new_payment,
-                datapro,
                 id_offer,
                 page,
             ),
@@ -123,14 +118,14 @@ async def call_set_offer_payment(call: types.CallbackQuery, state: FSMContext):
 async def save_edit_offer_payment(call: types.CallbackQuery, state: FSMContext):
     id_offer = int(call.data.split("_")[1])
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     async with fsm_data(state) as data:
         new_payment = data["new_payment"]
 
     new_payment = list(new_payment)  # DB layer validates ownership and stores JSON
 
-    updated = await datapro.processing_update_payment_offer(
+    updated = await DExecute.update_crypto_payment(
         call.from_user.id, id_offer, new_payment
     )
 

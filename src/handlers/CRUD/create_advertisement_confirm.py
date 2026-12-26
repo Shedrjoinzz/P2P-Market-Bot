@@ -8,8 +8,8 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,7 @@ async def call_continue_advertisement(call: types.CallbackQuery, state: FSMConte
         selected_payments = data.get("payment_method") or []
         ad_currency = data.get("currency", "")
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     if not selected_payments:
         return await call.answer(
@@ -39,7 +39,7 @@ async def call_continue_advertisement(call: types.CallbackQuery, state: FSMConte
     async with fsm_data(state) as data:
         data["amount_time"] = 15
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     try:
         await call.message.edit_text(
@@ -56,7 +56,7 @@ async def call_continue_advertisement(call: types.CallbackQuery, state: FSMConte
 async def call_continue_advertisement(call: types.CallbackQuery, state: FSMContext):
     _timer = call.data.split("_")[1]
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     async with fsm_data(state) as data:
         data["amount_time"] = int(_timer)
@@ -77,7 +77,7 @@ async def call_verification_and_confirmation(
     call: types.CallbackQuery, state: FSMContext
 ):
     await state.set_state(AdvertisementState.date.state)
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     async with fsm_data(state) as data:
         _type = data["type_add"]
@@ -94,7 +94,7 @@ async def call_verification_and_confirmation(
         if not data.get("create_idempotency_key"):
             data["create_idempotency_key"] = uuid.uuid4().hex
 
-    payment_records = await datapro.processing_select_payments_by_ids(
+    payment_records = await DExecute.select_payments_by_ids(
         call.from_user.id, payment_method
     )
 
@@ -152,7 +152,7 @@ async def call_verification_and_confirmation(
 )
 async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdvertisementState.advertisement.state)
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     async with fsm_data(state) as data:
         crypto = data["crypto"]
@@ -175,7 +175,7 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
     # Escrow is settled inside this call's single transaction: for sell ads the
     # amount is atomically debited (balance >= count) together with the insert.
     # False means insufficient balance / no balance row — nothing was created.
-    created = await datapro.processing_add_advertisement(
+    created = await DExecute.add_advertisement(
         crypto,
         currency,
         crypto_rates,
@@ -192,9 +192,7 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
     )
     if not created:
         await state.clear()
-        balance_user = await datapro.processing_select_one_balance_user(
-            call.from_user.id, crypto
-        )
+        balance_user = await DExecute.select_one_balance_user(call.from_user.id, crypto)
         return await call.answer(
             _messages["message"][user.lang_code]["error_insufficient_balance"].format(
                 balance_user if balance_user is not None else 0, crypto
@@ -220,7 +218,7 @@ async def call_cancel_state(call: types.CallbackQuery, state: FSMContext):
     await state.clear()
     await state.set_state(None)
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["select_type_ad"],

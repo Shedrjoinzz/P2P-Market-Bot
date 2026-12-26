@@ -2,6 +2,8 @@ import asyncio
 import decimal
 import math
 
+from src.database.dbase import DExecute
+
 
 def _is_valid_rate(crypto_rate) -> bool:
     if crypto_rate is None or isinstance(crypto_rate, bool):
@@ -133,7 +135,7 @@ async def limits(_currency, _crypto, crypto_rate, message_amount):
     return min_limit, max_limit, message_amount_currency, _amount_currency
 
 
-async def one_crypto_rate(crypto, currency, datapro):
+async def one_crypto_rate(crypto, currency):
     crypto_rate = 0
 
     _crypto_rate = crypto + currency.replace("USD", "USDT")
@@ -146,7 +148,7 @@ async def one_crypto_rate(crypto, currency, datapro):
         or currency.lower() == "rub"
         or (currency.lower() != "usd" and crypto == "USDT")
     ):
-        crypto_rate = await datapro.processing_select_one_crypto_rates(_crypto_rate)
+        crypto_rate = await DExecute.select_one_crypto_rates(_crypto_rate)
 
     # None means the symbol is not in cryptocurrency_rates yet; propagate it
     # instead of letting callers do arithmetic on None.

@@ -365,3 +365,15 @@ def get_wallet() -> HdWallet | None:
             _wallet_invalid_logged = True
         return None
     return _wallet
+
+
+def deposits_enabled() -> bool:
+    """True when on-chain deposits are active (seed configured)."""
+    return get_wallet() is not None
+
+
+def enabled_deposit_networks(coin: str) -> tuple:
+    """Networks (chains) a coin can be deposited on; () = manual only."""
+    if get_wallet() is None:
+        return ()
+    return deposit_networks(coin)

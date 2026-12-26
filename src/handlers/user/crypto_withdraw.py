@@ -16,11 +16,11 @@ from aiogram import F, Router, types
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
+from src.database.dbase import DExecute
 from src.handlers.keyboards.inline_keyboards import (
     withdraw_coins_keyboard,
     withdraw_networks_keyboard,
 )
-from src.processing import data_processing as datapro
 from src.settings.config import WITHDRAW_FEES, WITHDRAW_MIN, WITHDRAWALS_ENABLED
 from src.states.state import Withdraw
 from src.system import chain_signing, coin_registry
@@ -66,7 +66,7 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
         if not fee or amount is None or not address:
             await callback.answer(_text("withdraw_expired", lang_code), show_alert=True)
             return
-        wid = await datapro.processing_create_withdrawal(
+        wid = await DExecute.create_withdrawal(
             callback.from_user.id, coin, network, address, amount, fee
         )
         await state.clear()

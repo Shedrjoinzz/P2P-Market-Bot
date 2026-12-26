@@ -62,13 +62,13 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
                 anti_spam, "is_ban_user", new=mock.AsyncMock(return_value=False)
             ),
             mock.patch.object(
-                anti_spam.datapro,
-                "processing_select_all_info_user",
+                anti_spam.DExecute,
+                "select_user_all_info",
                 mock.AsyncMock(return_value=USER_EN),
             ),
             mock.patch.object(
-                anti_spam.datapro,
-                "processing_select_info_ban_user",
+                anti_spam.DExecute,
+                "is_user_ban",
                 mock.AsyncMock(return_value=BanInfo(42, "spam", None)),
             ),
             mock.patch(
@@ -143,7 +143,7 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         message.answer.assert_awaited_once_with("Take your time")
 
     async def test_unregistered_user_does_not_crash_on_lang(self):
-        anti_spam.datapro.processing_select_all_info_user.return_value = None
+        anti_spam.DExecute.select_user_all_info.return_value = None
         self.assertEqual(await self.mw_msg(self.handler, fake_message(), {}), "handled")
         self.assertEqual(await self.mw_cb(self.handler, fake_call(), {}), "handled")
 

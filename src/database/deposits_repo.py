@@ -14,6 +14,8 @@ from datetime import date
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from src.system import wallet_hd
+
 from ._common import _credit_balance, _record_ledger
 from .dbsession import create_session_pool
 from .model import DepositTxInfo, Models
@@ -152,6 +154,50 @@ class DepositsRepo:
                 return result.all()
             finally:
                 await session.aclose()
+
+    @staticmethod
+    async def get_deposit_address(
+        id_user: int, coin: str, network: str | None = None
+    ) -> str | None:
+        """Per-user HD deposit address for a (coin, network) route, or None.
+
+        None when deposits are disabled, the route is unsupported, or
+        (with multiple routes and no network given) the caller must
+        first ask the user which network -- handlers use
+        ``wallet_hd.enabled_deposit_networks`` for that. Indices are
+        allocated per chain, so ETH and USDT-on-ETH share the user's
+        Ethereum address. Allocation + insert retry on the address
+        unique constraint keeps concurrent first-deposits for two
+        users from ever sharing an address.
+        """
+        wallet = wallet_hd.get_wallet()
+        if wallet is None:
+            return None
+        routes = wallet_hd.deposit_networks(coin)
+        if network is None:
+            if len(routes) != 1:
+                return None
+            network = routes[0]
+        if network not in routes:
+            return None
+        existing = await DepositsRepo.select_deposit_address(id_user, coin, network)
+        if existing is not None:
+            return existing
+        on_chain = await DepositsRepo.select_deposit_address_on_chain(id_user, network)
+        if on_chain is not None:
+            # Same chain, other coin: the address is shared (ETH coin and
+            # USDT-on-ETH receive on one address), so no second row --
+            # the monitor routes by asset type, not by row coin.
+            return on_chain[0]
+        for _attempt in range(3):
+            index = await DepositsRepo.allocate_deposit_index(network)
+            address = wallet.address(coin, network, index)
+            if await DepositsRepo.insert_deposit_address(
+                id_user, coin, network, address, index
+            ):
+                return address
+        # Lost every race (or created concurrently): return whatever exists.
+        return await DepositsRepo.select_deposit_address(id_user, coin, network)
 
     @staticmethod
     async def record_deposit_tx(

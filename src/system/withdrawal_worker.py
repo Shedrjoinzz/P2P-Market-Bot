@@ -27,7 +27,7 @@ import aiohttp
 from aiogram.exceptions import TelegramAPIError
 
 from loader import bot
-from src.processing import data_processing as datapro
+from src.database.dbase import DExecute
 from src.settings.config import (
     DEPOSIT_CONFIRMATIONS_BTC,
     DEPOSIT_CONFIRMATIONS_ETH,
@@ -309,7 +309,7 @@ async def _outcome(session, w):
 
 async def _notify(w, key, **fmt):
     try:
-        user = await datapro.processing_select_all_info_user(w.id_user)
+        user = await DExecute.select_user_all_info(w.id_user)
         lang_code = user.lang_code if user is not None else "en"
         text = _messages["message"][lang_code][key].format(**fmt)
         await bot.send_message(w.id_user, text)
@@ -324,7 +324,7 @@ def _fmt_amount(amount):
 
 
 async def _fail_and_notify(w, reason):
-    info = await datapro.processing_fail_withdrawal(w.id)
+    info = await DExecute.fail_withdrawal(w.id)
     if info is None:
         return
     logger.error("withdrawal %s failed (%s); refunded user %s", w.id, reason, w.id_user)
@@ -354,7 +354,7 @@ async def _process_processing(session, wallet, w):
                 "withdrawal %s broadcast failed (retry later): %r", w.id, exc
             )
         return
-    if await datapro.processing_mark_withdrawal_broadcast(w.id, txid):
+    if await DExecute.mark_withdrawal_broadcast(w.id, txid):
         await _notify(
             w,
             "withdraw_broadcast",
@@ -371,7 +371,7 @@ async def _process_broadcast(session, w):
         logger.debug("withdrawal %s outcome check failed: %r", w.id, exc)
         return
     if outcome == "completed":
-        if await datapro.processing_complete_withdrawal(w.id):
+        if await DExecute.complete_withdrawal(w.id):
             await _notify(
                 w,
                 "withdraw_completed",
@@ -388,7 +388,7 @@ async def _cycle(session):
     wallet = wallet_hd.get_wallet()
     if wallet is None:
         return
-    pending = await datapro.processing_select_pending_withdrawals()
+    pending = await DExecute.select_pending_withdrawals()
     for w in pending:
         try:
             if w.status == "processing":

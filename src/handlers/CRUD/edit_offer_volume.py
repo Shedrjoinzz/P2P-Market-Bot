@@ -6,9 +6,9 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.filters.filter import amount_balance_min_and_max, one_crypto_rate
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.states.state import EditOfferVolume, fsm_data
 from src.system.message_system import _messages
 
@@ -26,9 +26,9 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
         data["id_offer"] = int(call_msg[1])
         data["page"] = int(call_msg[2])
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    _offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
+    _offer = await DExecute.select_offer(int(call_msg[1]), call.from_user.id)
 
     if _offer is None:
         await state.clear()
@@ -36,7 +36,7 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
 
-    crypto_rate = await one_crypto_rate(_offer.crypto, _offer.currency, datapro)
+    crypto_rate = await one_crypto_rate(_offer.crypto, _offer.currency)
 
     if crypto_rate is None:
         await state.clear()
@@ -50,9 +50,7 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
     if _offer.type_add == "sell":
         # Max editable volume = free balance + amount already escrowed in this ad.
         free_balance = (
-            await datapro.processing_select_one_balance_user(
-                call.from_user.id, _offer.crypto
-            )
+            await DExecute.select_one_balance_user(call.from_user.id, _offer.crypto)
             or 0
         )
         crypto_balance = float(free_balance) + float(_offer.count)
@@ -92,12 +90,12 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
     F.data.startswith("sellAmountAdvertisementMax_"), StateFilter(EditOfferVolume)
 )
 async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     async with fsm_data(state) as data:
         _id_offer = data["id_offer"]
 
-    _offer = await datapro.processing_select_offer(_id_offer, call.from_user.id)
+    _offer = await DExecute.select_offer(_id_offer, call.from_user.id)
 
     if _offer is None:
         await state.clear()
@@ -105,7 +103,7 @@ async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
 
-    balance_user = await datapro.processing_select_one_balance_user(
+    balance_user = await DExecute.select_one_balance_user(
         call.from_user.id, _offer.crypto
     )
 
@@ -116,7 +114,7 @@ async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
     else:
         target_volume = balance_user if balance_user is not None else _offer.count
 
-    updated = await datapro.processing_update_crypto_volume_offer(
+    updated = await DExecute.update_crypto_volume(
         call.from_user.id, _id_offer, target_volume
     )
 
@@ -138,13 +136,13 @@ async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(StateFilter(EditOfferVolume.new_crypto_volume.state))
 async def message_new_crypto_volume_offer(message: types.Message, state: FSMContext):
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
 
     async with fsm_data(state) as data:
         _id_offer = data["id_offer"]
         page = data["page"]
 
-    _offer = await datapro.processing_select_offer(_id_offer, message.from_user.id)
+    _offer = await DExecute.select_offer(_id_offer, message.from_user.id)
 
     if _offer is None:
         await state.clear()
@@ -152,11 +150,11 @@ async def message_new_crypto_volume_offer(message: types.Message, state: FSMCont
             _messages["message"][user.lang_code]["offer_not_found"]
         )
 
-    balance_user = await datapro.processing_select_one_balance_user(
+    balance_user = await DExecute.select_one_balance_user(
         message.from_user.id, _offer.crypto
     )
 
-    crypto_rate = await one_crypto_rate(_offer.crypto, _offer.currency, datapro)
+    crypto_rate = await one_crypto_rate(_offer.crypto, _offer.currency)
 
     min_crypto_count_ad, min_currency_count_ad = await amount_balance_min_and_max(
         _offer.crypto, user.currency, crypto_rate
@@ -191,7 +189,7 @@ async def message_new_crypto_volume_offer(message: types.Message, state: FSMCont
             _messages["message"][user.lang_code]["error_ad_crypto_rate"]
         )
 
-    updated = await datapro.processing_update_crypto_volume_offer(
+    updated = await DExecute.update_crypto_volume(
         message.from_user.id, _id_offer, message_amount
     )
 
