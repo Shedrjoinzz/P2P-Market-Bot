@@ -7,7 +7,7 @@ failures and keep polling instead of dying with the task.
 import asyncio
 import logging
 
-from src.processing import data_processing as datapro
+from src.database.dbase import DExecute
 from src.system.order_notifications import notify_order_event
 
 logger = logging.getLogger(__name__)
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 async def while_expire_orders(flag=True):
     while flag:
         try:
-            expired = await datapro.processing_expire_orders()
+            expired = await DExecute.expire_orders()
             if expired:
                 logger.info("Expired %s unpaid deal(s)", len(expired))
                 for order in expired:

@@ -1,15 +1,15 @@
 from aiogram import F, types
 
 from loader import router
+from src.database.dbase import DExecute
 from src.database.model import normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
 @router.callback_query(F.data == "bot_language")
 async def replace_language_bot(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["select_language_bot"],
@@ -19,7 +19,7 @@ async def replace_language_bot(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("selectLanguageBot_"))
 async def set_language_bot(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     lang_code = call.data.split("_")[1]
     if normalize_lang_code(lang_code) != lang_code:
@@ -30,9 +30,7 @@ async def set_language_bot(call: types.CallbackQuery):
             show_alert=True,
         )
 
-    await datapro.processing_update_language_bot(
-        id_user=call.from_user.id, lang_code=lang_code
-    )
+    await DExecute.update_language_bot(id_user=call.from_user.id, lang_code=lang_code)
 
     await call.message.edit_text(
         _messages["message"][lang_code]["old_user"],

@@ -3,7 +3,7 @@ import logging
 
 import aiohttp
 
-from src.processing import data_processing as datapro
+from src.database.dbase import DExecute
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ async def while_method_update(flag):
     async with aiohttp.ClientSession() as session:
         while flag:
             try:
-                _listing_crypto = await datapro.processing_select_listing_crypto()
+                _listing_crypto = await DExecute.select_listing_crypto()
                 _listpart_symbols = ("RUB", "USDT", "UAH", "EUR")
                 new_parts = []
                 if _listing_crypto:
@@ -82,7 +82,7 @@ async def while_method_update(flag):
                 rates = await update_cryptocurrency_price(new_parts, session)
                 rates = derive_cross_rates(rates, _listing_crypto or ())
                 logger.debug("Updated rates: %s", rates)
-                await datapro.processing_update_currency(rates)
+                await DExecute.update_currency(rates)
             except asyncio.CancelledError:
                 raise
             except Exception:

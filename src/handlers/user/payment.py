@@ -1,19 +1,19 @@
 from aiogram import F, types
 
 from loader import router
+from src.database.dbase import DExecute
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
 @router.callback_query(F.data == "payment_method")
 async def payment_method(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["p2p_payment"],
         reply_markup=await ikb.select_all_payment_user(
-            user.lang_code, datapro, call.from_user.id
+            user.lang_code, call.from_user.id
         ),
     )
 
@@ -22,9 +22,9 @@ async def payment_method(call: types.CallbackQuery):
 async def call_give_payment(call: types.CallbackQuery):
     _id_payment = call.data.split("_")[1]
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    payment_info = await datapro.processing_select_payment_info(
+    payment_info = await DExecute.select_payment_info(
         call.from_user.id, int(_id_payment)
     )
 

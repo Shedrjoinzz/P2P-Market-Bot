@@ -5,6 +5,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.filters.filter import (
     amount_balance_min_and_max,
     limits,
@@ -12,7 +13,6 @@ from src.filters.filter import (
     parse_limit_range,
 )
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -30,11 +30,9 @@ async def advertisement_user_cryptocurrency_count(
         _type_add = data["type_add"]
         _crypto = data["crypto"]
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    balance_user = await datapro.processing_select_one_balance_user(
-        call.from_user.id, _crypto
-    )
+    balance_user = await DExecute.select_one_balance_user(call.from_user.id, _crypto)
 
     currency_user_local_bot = user.currency.upper()  # RUB or USD
 
@@ -48,7 +46,7 @@ async def advertisement_user_cryptocurrency_count(
         or user.currency != "usd"
         and _crypto == "USDT"
     ):
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
     balance_rate = ""
 
@@ -82,16 +80,14 @@ async def advertisement_user_cryptocurrency_count(
 
 @router.message(StateFilter(AdvertisementState.count.state))
 async def advertisement_amount_user_message(message: types.Message, state: FSMContext):
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
 
     async with fsm_data(state) as data:
         _type_add = data["type_add"]
         _currency = data["currency"]
         _crypto = data["crypto"]
 
-    balance_user = await datapro.processing_select_one_balance_user(
-        message.from_user.id, _crypto
-    )
+    balance_user = await DExecute.select_one_balance_user(message.from_user.id, _crypto)
 
     currency_user_local_bot = user.currency.upper()
 
@@ -105,7 +101,7 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
         and _crypto == "USDT"
     ):
         crypto_rates = _crypto + currency_user_local_bot.replace("USD", "USDT")
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
     min_crypto_count_ad, min_currency_count_ad = await amount_balance_min_and_max(
         _crypto, user.currency, crypto_rate
@@ -147,7 +143,7 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
 
         # limitations table semantics: limit_buy / limit_sell are the MAXIMUM
         # crypto volume for buy / sell ads respectively (row optional).
-        crypto_limits = await datapro.processing_select_limitations_crypto(_crypto)
+        crypto_limits = await DExecute.select_limitations_crypto(_crypto)
 
         if crypto_limits is not None:
             limit_buy, limit_sell = crypto_limits
@@ -227,7 +223,7 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
 )
 async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdvertisementState.limit_deals.state)
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     async with fsm_data(state) as data:
         _currency = data["currency"]
         _crypto = data["crypto"]
@@ -241,11 +237,9 @@ async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext
         and _crypto == "USDT"
     ):
         crypto_rates = _crypto + _currency.replace("USD", "USDT")
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
-    message_amount = await datapro.processing_select_one_balance_user(
-        call.from_user.id, _crypto
-    )
+    message_amount = await DExecute.select_one_balance_user(call.from_user.id, _crypto)
 
     min_limit, max_limit, message_amount_currency, _amount_currency = await limits(
         _currency, _crypto, crypto_rate, message_amount
@@ -288,7 +282,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
         _currency = data["currency"]
         _crypto = data["crypto"]
 
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
 
     crypto_rate = 1
     if (
@@ -299,9 +293,9 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
         and _crypto == "USDT"
     ):
         crypto_rates = _crypto + user.currency.upper().replace("USD", "USDT")
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
-    message_amount = await datapro.processing_select_one_balance_user(
+    message_amount = await DExecute.select_one_balance_user(
         message.from_user.id, _crypto
     )
 
@@ -356,7 +350,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     await message.answer(
         _messages["message"][user.lang_code]["select_payments_method_sell"],
         reply_markup=await ikb.select_advertisement_payment(
-            user.lang_code, datapro, message.from_user.id, "none", _currency
+            user.lang_code, message.from_user.id, "none", _currency
         ),
     )
 
@@ -368,7 +362,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
 async def advertisement_limits(call: types.CallbackQuery, state: FSMContext):
     user_limit = call.data.split("_")
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     new_min = (
         parse_finite_positive_float(user_limit[1]) if len(user_limit) > 2 else None
@@ -392,7 +386,7 @@ async def advertisement_limits(call: types.CallbackQuery, state: FSMContext):
     await call.message.edit_text(
         _messages["message"][user.lang_code]["select_payments_method_sell"],
         reply_markup=await ikb.select_advertisement_payment(
-            user.lang_code, datapro, call.from_user.id, "none", currency
+            user.lang_code, call.from_user.id, "none", currency
         ),
     )
 
@@ -404,11 +398,8 @@ async def advertisement_limits(call: types.CallbackQuery, state: FSMContext):
 async def select_payments_new(call: types.CallbackQuery, state: FSMContext):
     payment_id = call.data.split("_")[1]
 
-    if (
-        await datapro.processing_select_payment_info(call.from_user.id, int(payment_id))
-        is None
-    ):
-        user = await datapro.processing_select_all_info_user(call.from_user.id)
+    if await DExecute.select_payment_info(call.from_user.id, int(payment_id)) is None:
+        user = await DExecute.select_user_all_info(call.from_user.id)
         return await call.answer(
             _messages["message"][user.lang_code]["payment_not_found"], show_alert=True
         )
@@ -434,13 +425,13 @@ async def select_payments_new(call: types.CallbackQuery, state: FSMContext):
         ]  # Получаем обновленный список способов оплаты
         currency = data["currency"]
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     try:
         await call.message.edit_text(
             _messages["message"][user.lang_code]["select_payments_method_sell"],
             reply_markup=await ikb.select_advertisement_payment(
-                user.lang_code, datapro, call.from_user.id, _payment_methods, currency
+                user.lang_code, call.from_user.id, _payment_methods, currency
             ),
         )
     except exceptions.TelegramBadRequest:

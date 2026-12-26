@@ -1,16 +1,16 @@
 from aiogram import F, types
 
 from loader import router
+from src.database.dbase import DExecute
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
 @router.callback_query(F.data == "currency_market")
 async def setting_user(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    currency = await datapro.processing_select_user_p2p_market(call.from_user.id)
+    currency = await DExecute.select_user_p2p_market(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["select_p2p_currency"],
@@ -22,11 +22,11 @@ async def setting_user(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("selectCurrencyMarket_"))
 async def set_currency_bot(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     currency = call.data.split("_")[1]
 
-    await datapro.processing_update_p2p_currency(call.from_user.id, currency.upper())
+    await DExecute.update_p2p_currency(call.from_user.id, currency.upper())
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["p2p_currency_payment_message"],

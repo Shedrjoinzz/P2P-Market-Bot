@@ -122,10 +122,10 @@ class FullCycleTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             mock.patch.object(
-                uc.datapro, "processing_select_listing_crypto", fake_select_listing
+                uc.DExecute, "select_listing_crypto", fake_select_listing
             ),
             mock.patch.object(uc, "update_cryptocurrency_price", fake_fetch),
-            mock.patch.object(uc.datapro, "processing_update_currency", fake_update),
+            mock.patch.object(uc.DExecute, "update_currency", fake_update),
             mock.patch("asyncio.sleep", new=mock.AsyncMock(return_value=None)),
         ):
             await uc.while_method_update(OneShotFlag())

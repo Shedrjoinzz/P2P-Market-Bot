@@ -1,5 +1,6 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from src.database.dbase import DExecute
 from src.filters.filter import crypto_rate_from_map, filter_decimal
 from src.system import coin_registry
 from src.system.message_system import _messages
@@ -80,7 +81,7 @@ async def main_menu(lang_code):
 
 # i[0].advertisement - это статус объявление (снят - публикован -> False - True)
 # i[0].status - это включение торгов (выключены - включены -> False - True)
-async def market_menu(lang_code, datapro, id_user):
+async def market_menu(lang_code, id_user):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_buy"], callback_data="buy"
@@ -92,7 +93,7 @@ async def market_menu(lang_code, datapro, id_user):
         text=_messages["button"][lang_code]["p2p_order"], callback_data="order_history"
     )
 
-    select_ad = await datapro.processing_select_advertisement(id_user)
+    select_ad = await DExecute.select_advertisement(id_user)
     _count = 0
     _activate = 0
 
@@ -157,9 +158,9 @@ async def market_payment_currency(lang_code, currency_market):
     return inline_markup.build()
 
 
-async def crypto_deposit(lang_code, datapro):
+async def crypto_deposit(lang_code):
     inline_markup = _MarkupBuilder()
-    for cryptocurrency in await datapro.processing_select_listing_crypto():
+    for cryptocurrency in await DExecute.select_listing_crypto():
         in1 = InlineKeyboardButton(
             text=str(cryptocurrency), callback_data=f"deposit_{cryptocurrency}"
         )
@@ -339,9 +340,9 @@ async def select_create_advertisement_type(lang_code):
     return inline_markup.build()
 
 
-async def select_create_advertisement_cryptocurrency(lang_code, datapro, _type):
+async def select_create_advertisement_cryptocurrency(lang_code, _type):
     inline_markup = _MarkupBuilder(row_width=4)
-    crypto_listing = await datapro.processing_select_listing_crypto()
+    crypto_listing = await DExecute.select_listing_crypto()
     for cryptocurrency in crypto_listing:
         in1 = InlineKeyboardButton(
             text=str(cryptocurrency),
@@ -449,9 +450,9 @@ async def advertisement_add_payment(lang_code):
     return inline_markup.build()
 
 
-async def select_payments_admin(lang_code, currency, datapro):
+async def select_payments_admin(lang_code, currency):
     inline_markup = _MarkupBuilder()
-    payments = await datapro.processing_select_payments()
+    payments = await DExecute.select_payments()
     for payment in payments:
         pay = ""
         _type = ""
@@ -482,7 +483,7 @@ async def select_payments_admin(lang_code, currency, datapro):
     return inline_markup.build()
 
 
-async def select_all_payment_user(lang_code, datapro, id_user):
+async def select_all_payment_user(lang_code, id_user):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["add_new_payment"],
@@ -490,7 +491,7 @@ async def select_all_payment_user(lang_code, datapro, id_user):
     )
     inline_markup.add(in1)
 
-    numeb = await datapro.processing_select_payments_method(id_user, _all=False)
+    numeb = await DExecute.select_payments_method(id_user, _all=False)
 
     for i in numeb:
         account_number = "*" + i[0].payment_data[-4:]
@@ -573,9 +574,7 @@ async def is_delete_payment(lang_code, _id):
     return inline_markup.build()
 
 
-async def select_advertisement_payment(
-    lang_code, datapro, id_user, payment_id, currency
-):
+async def select_advertisement_payment(lang_code, id_user, payment_id, currency):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["add_new_payment"],
@@ -583,7 +582,7 @@ async def select_advertisement_payment(
     )
     inline_markup.add(in1)
 
-    numeb = await datapro.processing_select_payments_method(id_user, _all=False)
+    numeb = await DExecute.select_payments_method(id_user, _all=False)
 
     for i in numeb:
         if i[0].payment_currency == currency:
@@ -671,16 +670,16 @@ async def create_offer_user(lang_code):
     return inline_markup.build()
 
 
-async def market_sell(lang_code, datapro, id_user):
+async def market_sell(lang_code, id_user):
     inline_markup = _MarkupBuilder(row_width=4)
 
-    user_p2p_currency = await datapro.processing_select_user_p2p_market(id_user)
+    user_p2p_currency = await DExecute.select_user_p2p_market(id_user)
 
-    crypto_listing = await datapro.processing_select_listing_crypto()
-    ad_counts = await datapro.processing_select_crypto_ad_counts()
+    crypto_listing = await DExecute.select_listing_crypto()
+    ad_counts = await DExecute.select_crypto_ad_counts()
     rates_map = {
         symbol: price
-        for symbol, price in (await datapro.processing_select_all_currency() or [])
+        for symbol, price in (await DExecute.select_all_crypto_rates() or [])
     }
 
     if user_p2p_currency:
@@ -709,7 +708,7 @@ async def market_sell(lang_code, datapro, id_user):
     return inline_markup.build()
 
 
-async def offers(lang_code, datapro, id_user, page_id):
+async def offers(lang_code, id_user, page_id):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_offer"], callback_data="create_offer"
@@ -721,7 +720,7 @@ async def offers(lang_code, datapro, id_user, page_id):
     inline_markup.add(in1)
     inline_markup.add(in2)
 
-    select_advertisement = await datapro.processing_select_advertisement(id_user)
+    select_advertisement = await DExecute.select_advertisement(id_user)
 
     page = page_id
     per_page = 5
@@ -897,12 +896,10 @@ async def edit_offer_limit(lang_code, min_limit, user_limit, max_limit, id_offer
     return inline_keyboard.build()
 
 
-async def edit_offer_payment(
-    lang_code, id_user, currency, payment_id, datapro, id_offer, page
-):
+async def edit_offer_payment(lang_code, id_user, currency, payment_id, id_offer, page):
     inline_markup = _MarkupBuilder()
 
-    numeb = await datapro.processing_select_payments_method(id_user, _all=False)
+    numeb = await DExecute.select_payments_method(id_user, _all=False)
 
     for i in numeb:
         if i[0].payment_currency == currency:
@@ -989,10 +986,10 @@ async def delete_offer(lang_code, id_offer, page):
 
 
 async def select_sell_payment_method_type(
-    lang_code, type_p2p_char, datapro, call_prev_data, side="sell"
+    lang_code, type_p2p_char, call_prev_data, side="sell"
 ):
     inline_markup = _MarkupBuilder()
-    pay = await datapro.processing_select_payments()
+    pay = await DExecute.select_payments()
 
     _index = 0
     if lang_code == "ru":
@@ -1014,16 +1011,16 @@ async def select_sell_payment_method_type(
     return inline_markup.build()
 
 
-async def market_buy(lang_code, datapro, id_user):
+async def market_buy(lang_code, id_user):
     inline_markup = _MarkupBuilder(row_width=4)
 
-    user_p2p_currency = await datapro.processing_select_user_p2p_market(id_user)
+    user_p2p_currency = await DExecute.select_user_p2p_market(id_user)
 
-    crypto_listing = await datapro.processing_select_listing_crypto()
-    ad_counts = await datapro.processing_select_crypto_ad_counts()
+    crypto_listing = await DExecute.select_listing_crypto()
+    ad_counts = await DExecute.select_crypto_ad_counts()
     rates_map = {
         symbol: price
-        for symbol, price in (await datapro.processing_select_all_currency() or [])
+        for symbol, price in (await DExecute.select_all_crypto_rates() or [])
     }
 
     if user_p2p_currency:

@@ -330,7 +330,7 @@ class AdsRepo:
                 await session.aclose()
 
     async def select_count_create_type_crypto_advertisement(
-        cryptocurreny: str,
+        cryptocurrency: str,
     ) -> int | None:
         pool = await create_session_pool()
         async with pool.begin() as session:
@@ -338,7 +338,7 @@ class AdsRepo:
                 result = await session.execute(
                     select(func.count())
                     .select_from(Models.Advertisement)
-                    .where(Models.Advertisement.crypto == cryptocurreny)
+                    .where(Models.Advertisement.crypto == cryptocurrency)
                 )
                 count = result.scalar_one()
                 return count or None

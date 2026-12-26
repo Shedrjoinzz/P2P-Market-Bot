@@ -21,7 +21,7 @@
 | 15 | Мёртвые заглушки и `print(1)`/`skip_updates` | сделано | `11a61a5` | Все три `pass`-заглушки удалены, `LoggerFactory` исправлен. |
 | 16 | `except: pass`/`print` вместо логирования | сделано | `11a61a5` | Глобальный errors_handler + logging по коду. Остался один осознанный `pass` на `CancelledError` при shutdown. |
 | 17 | Нет тестов и CI | сделано | `11a61a5`, `14b885b`, `0fba6e3` | 73 теста (unittest+pytest, включая миграции на копии БД с дублями); GitHub Actions: pytest + ruff + black на каждый push/PR. |
-| 18 | Нет README/requirements/.gitignore; data_processing; монолиты; aiogram 2 | частично | `faa428a`, CI-коммит | Документация/.gitignore есть; line endings нормализованы (black + `.gitattributes` `eol=lf`). Осознанно отложено: удаление `data_processing.py`, разбиение `create_advertisement.py`/`inline_keyboards.py`. Миграция на aiogram 3 сделана (Router/FSMContext/middleware v3, PR #6); поднятие до aiogram 3.34 требует Python 3.12+. |
+| 18 | Нет README/requirements/.gitignore; data_processing; монолиты; aiogram 2 | частично | `faa428a`, CI-коммит | Документация/.gitignore есть; line endings нормализованы (black + `.gitattributes` `eol=lf`). Удаление `data_processing.py` и разбиение `create_advertisement.py` выполнены (рефакторинг-серия после PR #14); разбиение `inline_keyboards.py` осознанно отложено. Миграция на aiogram 3 сделана (Router/FSMContext/middleware v3, PR #6); поднятие до aiogram 3.34 требует Python 3.12+. |
 
 ## Секреты и история git (п.1)
 

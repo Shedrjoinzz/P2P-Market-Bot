@@ -3,8 +3,9 @@
 Implementation lives in focused repo modules (users, payments, ads,
 orders, listing) sharing pooled-session/ledger helpers from
 ``_common``. ``DExecute`` re-exports every method through multiple
-inheritance, so call sites (the data_processing facade, tests) are
-unchanged. Methods are plain functions on the classes (no self),
+inheritance; handlers call it directly (the former
+``data_processing`` pass-through facade was removed). Methods are
+plain functions on the classes (no self),
 called via the facade class.
 """
 

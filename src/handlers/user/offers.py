@@ -6,9 +6,9 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.filters.filter import filter_decimal
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.states.state import (
     EditOfferLimit,
     EditOfferPayment,
@@ -24,11 +24,11 @@ logger = logging.getLogger(__name__)
 @router.callback_query(F.data.startswith("myOffersPage_"))
 async def my_offers(call: types.CallbackQuery):
     page = int(call.data.split("_")[1])
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["offers_manager"],
-        reply_markup=await ikb.offers(user.lang_code, datapro, call.from_user.id, page),
+        reply_markup=await ikb.offers(user.lang_code, call.from_user.id, page),
     )
 
 
@@ -50,9 +50,9 @@ async def offer(call: types.CallbackQuery):
 
     id_offer = int(call.data.split("_")[1])
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    offer = await datapro.processing_select_offer(id_offer, call.from_user.id)
+    offer = await DExecute.select_offer(id_offer, call.from_user.id)
 
     if offer is None:
         return await call.answer(
@@ -65,7 +65,7 @@ async def offer(call: types.CallbackQuery):
             parsed_ids.append(int(raw_id))
         except ValueError:
             parsed_ids.append(None)
-    records = await datapro.processing_select_payments_by_ids(
+    records = await DExecute.select_payments_by_ids(
         call.from_user.id, [pid for pid in parsed_ids if pid is not None]
     )
 
@@ -101,9 +101,7 @@ async def offer(call: types.CallbackQuery):
         if call_status_offer[2] == "False":
             status_offer = True
 
-        await datapro.processing_update_status_offer(
-            call.from_user.id, offer.id, status_offer
-        )
+        await DExecute.update_status_offer(call.from_user.id, offer.id, status_offer)
 
     if status_offer == False:
         json_key_method_active = "deactive_ad"

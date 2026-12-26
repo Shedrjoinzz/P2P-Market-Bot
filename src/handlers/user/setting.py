@@ -1,14 +1,14 @@
 from aiogram import F, types
 
 from loader import router
+from src.database.dbase import DExecute
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
 @router.callback_query(F.data == "setting")
 async def setting_user(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["setting"].format(

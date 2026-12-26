@@ -5,9 +5,9 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.handlers.user.offers import offer as main_offer
-from src.processing import data_processing as datapro
 from src.states.state import EditOfferTime, fsm_data
 from src.system.message_system import _messages
 
@@ -20,9 +20,9 @@ async def offer_edit_payment_time(call: types.CallbackQuery, state: FSMContext):
 
     await state.set_state(EditOfferTime.new_time.state)
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
+    offer = await DExecute.select_offer(int(call_msg[1]), call.from_user.id)
 
     if offer is None:
         await state.clear()
@@ -51,7 +51,7 @@ async def offer_edit_payment_time(call: types.CallbackQuery, state: FSMContext):
 async def set_new_timer_deals(call: types.CallbackQuery, state: FSMContext):
     call_msg = call.data.split("_")
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     try:
         new_time = int(call_msg[1])
@@ -84,15 +84,13 @@ async def set_new_timer_deals(call: types.CallbackQuery, state: FSMContext):
     F.data.startswith("saveEditOfferTime_"), StateFilter(EditOfferTime.new_time.state)
 )
 async def save_edit_offer_time(call: types.CallbackQuery, state: FSMContext):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         new_time = data["new_time"]
 
-    updated = await datapro.processing_update_time_offer(
-        call.from_user.id, id_offer, new_time
-    )
+    updated = await DExecute.update_crypto_time(call.from_user.id, id_offer, new_time)
 
     await state.clear()
 

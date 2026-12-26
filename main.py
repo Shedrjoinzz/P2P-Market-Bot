@@ -5,11 +5,12 @@ from aiogram import types
 from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
 
 from loader import bot, dp
+from src.database.dbase import DExecute
 from src.database.dbsession import dispose_engine
 from src.handlers import *  # noqa: F401,F403  (registration side effect)
-from src.processing import data_processing as datapro
 from src.settings.config import SWEEPS_ENABLED, WITHDRAWALS_ENABLED
 from src.settings.set_commands import set_default_commands
+from src.system import wallet_hd
 from src.system.deal_expiry import while_expire_orders
 from src.system.deposit_monitor import while_deposits
 from src.system.message_system import _messages
@@ -33,7 +34,7 @@ async def on_startup():
     global _rates_task, _orders_task, _deposits_task, _withdrawals_task, _sweeps_task
     _rates_task = asyncio.create_task(while_method_update(True))
     _orders_task = asyncio.create_task(while_expire_orders(True))
-    if datapro.processing_onchain_deposits_enabled():
+    if wallet_hd.deposits_enabled():
         _deposits_task = asyncio.create_task(while_deposits(True))
         if WITHDRAWALS_ENABLED:
             _withdrawals_task = asyncio.create_task(while_withdrawals(True))
@@ -95,7 +96,7 @@ async def global_error_handler(event: types.ErrorEvent) -> bool:
     from_user = getattr(inner, "from_user", None)
     if from_user is not None:
         try:
-            user = await datapro.processing_select_all_info_user(from_user.id)
+            user = await DExecute.select_user_all_info(from_user.id)
             if user is not None:
                 lang_code = user.lang_code
         except Exception:

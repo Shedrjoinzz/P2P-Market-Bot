@@ -17,10 +17,10 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.database.model import parse_payment_ids
 from src.filters.filter import parse_finite_positive_float
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.states.state import DealAccept, fsm_data
 from src.system.message_system import _messages
 from src.system.order_notifications import notify_order_event
@@ -39,9 +39,7 @@ def _status_text(lang_code, status):
 async def _offer_payment_records(offer):
     """(payment_id, label) pairs for the offer owner's payment records."""
     payment_ids = parse_payment_ids(offer.payment_method)
-    records_by_id = await datapro.processing_select_payments_by_ids(
-        offer.id_user, payment_ids
-    )
+    records_by_id = await DExecute.select_payments_by_ids(offer.id_user, payment_ids)
     records = []
     for payment_id in payment_ids:
         record = records_by_id.get(payment_id)
@@ -55,7 +53,7 @@ async def _offer_payment_records(offer):
 
 async def _actor_payment_records(user_id):
     """(payment_id, label) pairs for every payment record of a user."""
-    rows = await datapro.processing_select_payments_method(user_id, False) or []
+    rows = await DExecute.select_payments_method(user_id, False) or []
     records = []
     for row in rows:
         record = row[0]
@@ -70,9 +68,7 @@ async def _order_text(order, user_id, lang_code):
     role = _role(order, user_id)
     counterparty = order.seller_id if role == "buyer" else order.buyer_id
     # The fiat account always belongs to the seller (the fiat receiver).
-    payment = await datapro.processing_select_payment_info(
-        order.seller_id, order.payment_id
-    )
+    payment = await DExecute.select_payment_info(order.seller_id, order.payment_id)
     # payment_data is free-form user input rendered into an HTML message
     # shown to the counterparty: escape it (phishing/markup injection).
     payment_method = (
@@ -136,9 +132,9 @@ async def _show_order(call, order, user_id, lang_code, alert=None):
 
 @router.callback_query(F.data == "order_history")
 async def call_order_history(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     lang_code = user.lang_code
-    orders = await datapro.processing_select_user_orders(call.from_user.id)
+    orders = await DExecute.select_user_orders(call.from_user.id)
     text_key = "orders_title" if orders else "orders_empty"
     await call.message.edit_text(
         _messages["message"][lang_code][text_key],
@@ -148,7 +144,7 @@ async def call_order_history(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("viewOrder_"))
 async def call_view_order(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     lang_code = user.lang_code
     try:
         order_id = int(call.data.split("_")[1])
@@ -156,7 +152,7 @@ async def call_view_order(call: types.CallbackQuery):
         return await call.answer(
             _messages["message"][lang_code]["order_not_found"], show_alert=True
         )
-    order = await datapro.processing_select_order(order_id, id_user=call.from_user.id)
+    order = await DExecute.select_order(order_id, id_user=call.from_user.id)
     if order is None:
         return await call.answer(
             _messages["message"][lang_code]["order_not_found"], show_alert=True
@@ -166,14 +162,14 @@ async def call_view_order(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("viewOffer_"))
 async def call_view_offer(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     lang_code = user.lang_code
     messages = _messages["message"][lang_code]
     try:
         offer_id = int(call.data.split("_")[1])
     except ValueError:
         return await call.answer(messages["offer_not_found"], show_alert=True)
-    offer = await datapro.processing_select_offer(offer_id)
+    offer = await DExecute.select_offer(offer_id)
     if offer is None or not offer.advertisement:
         return await call.answer(messages["offer_not_found"], show_alert=True)
     if offer.id_user == call.from_user.id:
@@ -199,14 +195,14 @@ async def call_view_offer(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("acceptOffer_"))
 async def call_accept_offer(call: types.CallbackQuery, state: FSMContext):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     lang_code = user.lang_code
     messages = _messages["message"][lang_code]
     try:
         offer_id = int(call.data.split("_")[1])
     except ValueError:
         return await call.answer(messages["offer_not_found"], show_alert=True)
-    offer = await datapro.processing_select_offer(offer_id)
+    offer = await DExecute.select_offer(offer_id)
     if offer is None or not offer.advertisement:
         return await call.answer(messages["offer_not_found"], show_alert=True)
     if offer.id_user == call.from_user.id:
@@ -239,7 +235,7 @@ async def call_accept_offer(call: types.CallbackQuery, state: FSMContext):
     F.data.startswith("dealPayment_"), StateFilter(DealAccept.payment.state)
 )
 async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     lang_code = user.lang_code
     messages = _messages["message"][lang_code]
     try:
@@ -248,7 +244,7 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
         return await call.answer(messages["payment_not_found"], show_alert=True)
     async with fsm_data(state) as data:
         offer_id = data.get("offer_id")
-    offer = await datapro.processing_select_offer(offer_id) if offer_id else None
+    offer = await DExecute.select_offer(offer_id) if offer_id else None
     if offer is None:
         await state.clear()
         return await call.answer(messages["payment_not_found"], show_alert=True)
@@ -261,8 +257,7 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
             offer.type_add == "sell"
             and payment_id not in parse_payment_ids(offer.payment_method)
         )
-        or await datapro.processing_select_payment_info(fiat_owner_id, payment_id)
-        is None
+        or await DExecute.select_payment_info(fiat_owner_id, payment_id) is None
     ):
         await state.clear()
         return await call.answer(messages["payment_not_found"], show_alert=True)
@@ -292,7 +287,7 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(StateFilter(DealAccept.amount.state))
 async def call_deal_amount(message: types.Message, state: FSMContext):
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
     lang_code = user.lang_code
     messages = _messages["message"][lang_code]
 
@@ -305,7 +300,7 @@ async def call_deal_amount(message: types.Message, state: FSMContext):
         payment_id = data.get("payment_id")
         idempotency_key = data.get("idempotency_key")
 
-    offer = await datapro.processing_select_offer(offer_id) if offer_id else None
+    offer = await DExecute.select_offer(offer_id) if offer_id else None
     if (
         offer is None
         or not offer.advertisement
@@ -328,7 +323,7 @@ async def call_deal_amount(message: types.Message, state: FSMContext):
     if crypto_amount > Decimal(str(offer.count or 0)):
         return await message.answer(limits_error)
 
-    order = await datapro.processing_create_order(
+    order = await DExecute.create_order(
         offer_id,
         message.from_user.id,
         crypto_amount,
@@ -349,19 +344,17 @@ async def call_deal_amount(message: types.Message, state: FSMContext):
 
 
 async def _transition(call: types.CallbackQuery, action: str, alert_key: str):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     lang_code = user.lang_code
     messages = _messages["message"][lang_code]
     try:
         order_id = int(call.data.split("_")[1])
     except ValueError:
         return await call.answer(messages["order_not_found"], show_alert=True)
-    order = await datapro.processing_select_order(order_id, id_user=call.from_user.id)
+    order = await DExecute.select_order(order_id, id_user=call.from_user.id)
     if order is None:
         return await call.answer(messages["order_not_found"], show_alert=True)
-    updated = await datapro.processing_transition_order(
-        order_id, call.from_user.id, action
-    )
+    updated = await DExecute.transition_order(order_id, call.from_user.id, action)
     if not updated:
         return await call.answer(messages["error_deal_state"], show_alert=True)
     if action == "dispute":
@@ -370,7 +363,7 @@ async def _transition(call: types.CallbackQuery, action: str, alert_key: str):
             order_id,
             call.from_user.id,
         )
-    fresh = await datapro.processing_select_order(order_id, id_user=call.from_user.id)
+    fresh = await DExecute.select_order(order_id, id_user=call.from_user.id)
     if fresh is None:
         return await call.answer(messages["order_not_found"], show_alert=True)
     counterparty_id = (

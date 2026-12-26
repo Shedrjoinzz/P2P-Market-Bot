@@ -24,7 +24,7 @@ import aiohttp
 from aiogram.exceptions import TelegramAPIError
 
 from loader import bot
-from src.processing import data_processing as datapro
+from src.database.dbase import DExecute
 from src.settings.config import (
     DEPOSIT_CONFIRMATIONS_BTC,
     DEPOSIT_CONFIRMATIONS_ETH,
@@ -260,11 +260,11 @@ async def _tron_block_number(session, txid):
 
 
 async def _credit_and_notify(deposit_tx_id):
-    info = await datapro.processing_credit_deposit_tx(deposit_tx_id)
+    info = await DExecute.credit_deposit_tx(deposit_tx_id)
     if info is None:
         return
     try:
-        user = await datapro.processing_select_all_info_user(info.id_user)
+        user = await DExecute.select_user_all_info(info.id_user)
         lang_code = user.lang_code if user is not None else "en"
         text = _messages["message"][lang_code]["deposit_credited"].format(
             amount=format(info.amount.normalize(), "f"), coin=info.coin
@@ -284,7 +284,7 @@ async def _process_btc(session, id_user, address, tip_height):
     for txid, amount, block_height in parse_btc_incoming(txs, address):
         if not txid:
             continue
-        row_id = await datapro.processing_record_deposit_tx(
+        row_id = await DExecute.record_deposit_tx(
             txid, "BTC", "BTC", address, id_user, amount
         )
         if row_id is None or block_height is None or tip_height is None:
@@ -302,7 +302,7 @@ async def _process_tron(session, id_user, address, head_number):
     for txid, amount, _block in parse_tron_incoming(payload, address):
         if not txid:
             continue
-        row_id = await datapro.processing_record_deposit_tx(
+        row_id = await DExecute.record_deposit_tx(
             txid, "TRON", "USDT", address, id_user, amount
         )
         if row_id is None or head_number is None:
@@ -321,7 +321,7 @@ async def _process_eth(session, id_user, address, head_number):
     for txid, amount, block in parse_eth_incoming(native, address):
         if not txid:
             continue
-        row_id = await datapro.processing_record_deposit_tx(
+        row_id = await DExecute.record_deposit_tx(
             txid, "ETH", "ETH", address, id_user, amount
         )
         if (
@@ -339,7 +339,7 @@ async def _process_eth(session, id_user, address, head_number):
     ):
         if not txid:
             continue
-        row_id = await datapro.processing_record_deposit_tx(
+        row_id = await DExecute.record_deposit_tx(
             txid, "ETH", "USDT", address, id_user, amount
         )
         if (
@@ -352,7 +352,7 @@ async def _process_eth(session, id_user, address, head_number):
 
 
 async def _cycle(session):
-    rows = await datapro.processing_select_all_deposit_addresses()
+    rows = await DExecute.select_all_deposit_addresses()
     if not rows:
         return
     # One check per unique (network, address): ETH-coin and

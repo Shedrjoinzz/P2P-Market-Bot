@@ -5,6 +5,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.filters.filter import (
     limits,
     one_crypto_rate,
@@ -12,7 +13,6 @@ from src.filters.filter import (
     parse_limit_range,
 )
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.states.state import EditOfferLimit, fsm_data
 from src.system.message_system import _messages
 
@@ -24,9 +24,9 @@ async def advertisement_limit(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(EditOfferLimit.new_limit_deals.state)
     call_msg = call.data.split("_")
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
+    offer = await DExecute.select_offer(int(call_msg[1]), call.from_user.id)
 
     if offer is None:
         await state.clear()
@@ -41,7 +41,7 @@ async def advertisement_limit(call: types.CallbackQuery, state: FSMContext):
     _currency = offer.currency
     _crypto = offer.crypto
 
-    crypto_rate = await one_crypto_rate(_crypto, _currency, datapro)
+    crypto_rate = await one_crypto_rate(_crypto, _currency)
 
     message_amount = offer.count
 
@@ -91,7 +91,7 @@ async def call_edit_limit(call: types.CallbackQuery, state: FSMContext):
         id_offer = data["id_offer"]
         page = data["page"]
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     new_min = parse_finite_positive_float(call_msg[1]) if len(call_msg) > 2 else None
     new_max = parse_finite_positive_float(call_msg[2]) if len(call_msg) > 2 else None
@@ -100,7 +100,7 @@ async def call_edit_limit(call: types.CallbackQuery, state: FSMContext):
             _messages["message"][user.lang_code]["error_min_max_limit"], show_alert=True
         )
 
-    updated = await datapro.processing_update_limit_offer(
+    updated = await DExecute.update_crypto_limit(
         call.from_user.id, id_offer, new_min, new_max
     )
 
@@ -122,10 +122,10 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
         id_offer = data["id_offer"]
         page = data["page"]
 
-    offer = await datapro.processing_select_offer(id_offer, message.from_user.id)
+    offer = await DExecute.select_offer(id_offer, message.from_user.id)
 
     if offer is None:
-        user = await datapro.processing_select_all_info_user(message.from_user.id)
+        user = await DExecute.select_user_all_info(message.from_user.id)
         await state.clear()
         return await message.answer(
             _messages["message"][user.lang_code]["offer_not_found"]
@@ -134,11 +134,11 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     _currency = offer.currency
     _crypto = offer.crypto
 
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
 
-    crypto_rate = await one_crypto_rate(_crypto, _currency, datapro)
+    crypto_rate = await one_crypto_rate(_crypto, _currency)
 
-    message_amount = await datapro.processing_select_one_balance_user(
+    message_amount = await DExecute.select_one_balance_user(
         message.from_user.id, _crypto
     )
 
@@ -186,7 +186,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
             _messages["message"][user.lang_code]["error_ad_limit"].format(_currency)
         )
 
-    updated = await datapro.processing_update_limit_offer(
+    updated = await DExecute.update_crypto_limit(
         message.from_user.id, id_offer, user_min_limit, user_max_limit
     )
 

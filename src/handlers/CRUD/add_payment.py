@@ -5,19 +5,17 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.states.state import AdvertisementState, Payments, fsm_data
 from src.system.message_system import _messages
 
 
 @router.callback_query(F.data == "add_payment_method")
 async def call_add_payment_method(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    count_payments = await datapro.processing_select_count_payments_user(
-        call.from_user.id
-    )
+    count_payments = await DExecute.select_count_payments_user(call.from_user.id)
 
     limit_payments = 15
     if not count_payments is None:
@@ -46,13 +44,13 @@ async def add_payments_user(call: types.CallbackQuery, state: FSMContext):
     async with fsm_data(state) as data:
         data["currency"] = currency
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["message_select_payments"].format(
             currency
         ),
-        reply_markup=await ikb.select_payments_admin(user.lang_code, currency, datapro),
+        reply_markup=await ikb.select_payments_admin(user.lang_code, currency),
     )
 
 
@@ -67,7 +65,7 @@ async def add_payments_users(call: types.CallbackQuery, state: FSMContext):
         data["payment"] = payments[1]
         data["_type"] = payments[2]
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["message_payments_data"].format(
@@ -80,7 +78,7 @@ async def add_payments_users(call: types.CallbackQuery, state: FSMContext):
 @router.message(StateFilter(Payments.payment.state))
 async def message_data_payments(message: types.Message, state: FSMContext):
     payment_data = message.text
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
 
     if len(payment_data) < 5:
         return await message.answer(
@@ -105,10 +103,10 @@ async def message_data_payments(message: types.Message, state: FSMContext):
 
 @router.callback_query(F.data == "skip", StateFilter(Payments.title.state))
 async def call_skip_add_title_payments(call: types.CallbackQuery, state: FSMContext):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     async with fsm_data(state) as data:
-        await datapro.processing_add_payments_user(
+        await DExecute.add_payments_user(
             call.from_user.id,
             data["payment"],
             data["_type"],
@@ -125,7 +123,7 @@ async def call_skip_add_title_payments(call: types.CallbackQuery, state: FSMCont
     await call.message.answer(
         _messages["message"][user.lang_code]["p2p_payment"],
         reply_markup=await ikb.select_all_payment_user(
-            user.lang_code, datapro, call.from_user.id
+            user.lang_code, call.from_user.id
         ),
     )
 
@@ -134,13 +132,13 @@ async def call_skip_add_title_payments(call: types.CallbackQuery, state: FSMCont
 async def message_title_payments(message: types.Message, state: FSMContext):
     payment_data = message.text
 
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
 
     if len(payment_data) > 20:
         payment_data = payment_data[:20]
 
     async with fsm_data(state) as data:
-        await datapro.processing_add_payments_user(
+        await DExecute.add_payments_user(
             message.from_user.id,
             data["payment"],
             data["_type"],
@@ -155,7 +153,7 @@ async def message_title_payments(message: types.Message, state: FSMContext):
     await message.answer(
         _messages["message"][user.lang_code]["p2p_payment"],
         reply_markup=await ikb.select_all_payment_user(
-            user.lang_code, datapro, message.from_user.id
+            user.lang_code, message.from_user.id
         ),
     )
 
@@ -165,11 +163,9 @@ async def message_title_payments(message: types.Message, state: FSMContext):
 )
 async def call_add_payment_method_state(call: types.CallbackQuery, state: FSMContext):
     await state.clear()
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    count_payments = await datapro.processing_select_count_payments_user(
-        call.from_user.id
-    )
+    count_payments = await DExecute.select_count_payments_user(call.from_user.id)
 
     limit_payments = 15
     if not count_payments is None:
@@ -193,7 +189,7 @@ async def call_add_payment_method_state(call: types.CallbackQuery, state: FSMCon
 async def cal_cancel_add_payment_method(call: types.CallbackQuery, state: FSMContext):
     await state.clear()
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["message_select_p2p_payments_currency"],

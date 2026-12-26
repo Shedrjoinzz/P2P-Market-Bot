@@ -13,7 +13,6 @@ os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 
 from src.database.dbase import DExecute
-from src.processing import data_processing as datapro
 from src.system import deposit_monitor as monitor
 from src.system import wallet_hd
 from tests.dbsupport import AsyncDbTestCase
@@ -60,7 +59,7 @@ class WalletDerivationTests(unittest.TestCase):
         wallet_hd._wallet = wallet
         try:
             self.assertEqual(
-                datapro.processing_deposit_networks("USDT"), ("TRON", "ETH")
+                wallet_hd.enabled_deposit_networks("USDT"), ("TRON", "ETH")
             )
         finally:
             wallet_hd._wallet = saved
@@ -74,7 +73,7 @@ class WalletDerivationTests(unittest.TestCase):
         wallet_hd._wallet = None
         try:
             self.assertIsNone(wallet_hd.get_wallet())
-            self.assertFalse(datapro.processing_onchain_deposits_enabled())
+            self.assertFalse(wallet_hd.deposits_enabled())
         finally:
             wallet_hd._wallet = saved
 
@@ -86,37 +85,37 @@ class DepositFlowTests(AsyncDbTestCase):
         self.addCleanup(setattr, wallet_hd, "_wallet", self._saved_wallet)
 
     async def test_address_allocation_is_per_user_and_stable(self):
-        btc42 = await datapro.processing_get_deposit_address(42, "BTC")
+        btc42 = await DExecute.get_deposit_address(42, "BTC")
         self.assertEqual(btc42, BTC_IDX0)  # first BTC index
-        self.assertEqual(await datapro.processing_get_deposit_address(42, "BTC"), btc42)
-        tron42 = await datapro.processing_get_deposit_address(42, "USDT", "TRON")
+        self.assertEqual(await DExecute.get_deposit_address(42, "BTC"), btc42)
+        tron42 = await DExecute.get_deposit_address(42, "USDT", "TRON")
         self.assertEqual(tron42, TRON_IDX0)  # first TRON index (separate chain)
         # USDT without a network is ambiguous now -> None (picker shown).
-        self.assertIsNone(await datapro.processing_get_deposit_address(42, "USDT"))
+        self.assertIsNone(await DExecute.get_deposit_address(42, "USDT"))
         # ETH coin and USDT-on-ETH share the user's Ethereum address.
-        eth42 = await datapro.processing_get_deposit_address(42, "ETH")
-        usdt_eth42 = await datapro.processing_get_deposit_address(42, "USDT", "ETH")
+        eth42 = await DExecute.get_deposit_address(42, "ETH")
+        usdt_eth42 = await DExecute.get_deposit_address(42, "USDT", "ETH")
         self.assertEqual(eth42, ETH_IDX0)
         self.assertEqual(usdt_eth42, ETH_IDX0)
-        btc43 = await datapro.processing_get_deposit_address(43, "BTC")
+        btc43 = await DExecute.get_deposit_address(43, "BTC")
         self.assertNotEqual(btc43, btc42)
         self.assertTrue(btc43.startswith("bc1q"))
         # Unsupported coin -> None (handler falls back to manual deposit).
-        self.assertIsNone(await datapro.processing_get_deposit_address(42, "DOGE"))
+        self.assertIsNone(await DExecute.get_deposit_address(42, "DOGE"))
 
     async def test_credit_exactly_once(self):
-        await datapro.processing_get_deposit_address(42, "BTC")
-        row_id = await datapro.processing_record_deposit_tx(
+        await DExecute.get_deposit_address(42, "BTC")
+        row_id = await DExecute.record_deposit_tx(
             "deadbeef" * 8, "BTC", "BTC", BTC_IDX0, 42, Decimal("0.5")
         )
         self.assertIsNotNone(row_id)
         # Re-recording the same txid returns the same row (no duplicate).
-        again = await datapro.processing_record_deposit_tx(
+        again = await DExecute.record_deposit_tx(
             "deadbeef" * 8, "BTC", "BTC", BTC_IDX0, 42, Decimal("0.5")
         )
         self.assertEqual(again, row_id)
 
-        info = await datapro.processing_credit_deposit_tx(row_id)
+        info = await DExecute.credit_deposit_tx(row_id)
         self.assertIsNotNone(info)
         self.assertEqual(info.amount, Decimal("0.5"))
         self.assertEqual(info.coin, "BTC")
@@ -124,13 +123,13 @@ class DepositFlowTests(AsyncDbTestCase):
         self.assertEqual(Decimal(str(balance)), Decimal("0.5"))
 
         # Second credit attempt is a no-op: balance must not double.
-        self.assertIsNone(await datapro.processing_credit_deposit_tx(row_id))
+        self.assertIsNone(await DExecute.credit_deposit_tx(row_id))
         balance = await DExecute.select_one_balance_user(42, "BTC")
         self.assertEqual(Decimal(str(balance)), Decimal("0.5"))
 
     async def test_disabled_wallet_returns_none(self):
         wallet_hd._wallet = None
-        self.assertIsNone(await datapro.processing_get_deposit_address(42, "BTC"))
+        self.assertIsNone(await DExecute.get_deposit_address(42, "BTC"))
 
 
 class ParserTests(unittest.TestCase):
@@ -285,7 +284,7 @@ class EthMonitorTests(AsyncDbTestCase):
         from unittest import mock as umock
 
         wallet_hd._wallet = wallet_hd.HdWallet(TEST_MNEMONIC)
-        addr = await datapro.processing_get_deposit_address(42, "ETH")
+        addr = await DExecute.get_deposit_address(42, "ETH")
         self.assertEqual(addr, ETH_IDX0)
 
         native_payload = {

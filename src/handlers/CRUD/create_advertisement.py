@@ -5,12 +5,12 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.dbase import DExecute
 from src.filters.filter import (
     amount_balance_min_and_max,
     parse_finite_positive_float,
 )
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -19,9 +19,9 @@ from src.states.state import AdvertisementState, fsm_data
 
 @router.callback_query(F.data == "create_offer")  # 1
 async def advertisement_type(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    offer_volume = await datapro.processing_select_advertisement(call.from_user.id)
+    offer_volume = await DExecute.select_advertisement(call.from_user.id)
 
     if offer_volume is not None and len(offer_volume) >= 15:
         return await call.answer(
@@ -37,7 +37,7 @@ async def advertisement_type(call: types.CallbackQuery):
 @router.callback_query(F.data.startswith("createAdvertisement_"))  # 2
 async def advertisement_cryptoCurrency(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdvertisementState.id_user.state)
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     call_message = call.data.split("_")[1]
 
     await call.message.edit_text(
@@ -47,7 +47,7 @@ async def advertisement_cryptoCurrency(call: types.CallbackQuery, state: FSMCont
             ]
         ),
         reply_markup=await ikb.select_create_advertisement_cryptocurrency(
-            user.lang_code, datapro, call_message
+            user.lang_code, call_message
         ),
     )
 
@@ -58,7 +58,7 @@ async def advertisement_cryptoCurrency(call: types.CallbackQuery, state: FSMCont
 )  # 4
 async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
     call_message = call.data.split("_")
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
     crypto_rates = call_message[1] + user.currency.upper().replace("USD", "USDT")
 
     crypto_rate = 1
@@ -69,7 +69,7 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
         or user.currency != "usd"
         and call_message[1] == "USDT"
     ):
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
     min_crypto_count_ad, min_currency_count_ad = await amount_balance_min_and_max(
         call_message[1], user.currency, crypto_rate
@@ -84,7 +84,7 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
     if call_message[1] == "USDT":
         min_crypto_count_ad = 1
 
-    balance_user = await datapro.processing_select_one_balance_user(
+    balance_user = await DExecute.select_one_balance_user(
         call.from_user.id, call_message[1]
     )
     if balance_user is None:
@@ -113,7 +113,7 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
 
     await state.set_state(AdvertisementState.crypto.state)
 
-    balance_user = await datapro.processing_select_one_balance_user(
+    balance_user = await DExecute.select_one_balance_user(
         call.from_user.id, call_message[1]
     )
     crypto_rate = 1
@@ -143,11 +143,9 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
 async def advertisement_Currency_rate(call: types.CallbackQuery, state: FSMContext):
     call_message = call.data.split("_")
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
-    count_payments = await datapro.processing_select_count_payments_user(
-        call.from_user.id
-    )
+    count_payments = await DExecute.select_count_payments_user(call.from_user.id)
 
     if count_payments is None:
         await state.clear()
@@ -181,7 +179,7 @@ async def advertisement_Currency_rate(call: types.CallbackQuery, state: FSMConte
         or call_message[1] != "usd"
         and _crypto == "USDT"
     ):
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
     async with fsm_data(state) as data:
         data["crypto_rates"] = crypto_rate
@@ -216,7 +214,7 @@ async def advertisement_user_cryptocurrency_rate(
 ):
     await state.set_state(AdvertisementState.crypto_rates.state)
 
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     async with fsm_data(state) as data:
         _type_add = data["type_add"]
@@ -241,7 +239,7 @@ async def advertisement_user_cryptocurrency_rate(
         or call_message != "usd"
         and _crypto == "USDT"
     ):
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
     async with fsm_data(state) as data:
         data["crypto_rates"] = crypto_rate
@@ -282,7 +280,7 @@ async def advertisement_user_cryptocurrency_rate_message(
         call_message = data["currency"]
         _crypto = data["crypto"]
 
-    user = await datapro.processing_select_all_info_user(message.from_user.id)
+    user = await DExecute.select_user_all_info(message.from_user.id)
 
     crypto_rates = _crypto + call_message.replace(
         "USD", "USDT"
@@ -299,7 +297,7 @@ async def advertisement_user_cryptocurrency_rate_message(
         or _call_message != "usd"
         and _crypto == "USDT"
     ):
-        crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
+        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
 
     if crypto_rate is None:
         return await message.answer(

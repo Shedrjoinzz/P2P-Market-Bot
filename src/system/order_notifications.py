@@ -10,7 +10,7 @@ import logging
 from aiogram import exceptions, types
 
 from loader import bot
-from src.processing import data_processing as datapro
+from src.database.dbase import DExecute
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ async def notify_order_event(order, recipient_id: int, text_key: str) -> None:
     if recipient_id is None:
         return
     try:
-        user = await datapro.processing_select_all_info_user(recipient_id)
+        user = await DExecute.select_user_all_info(recipient_id)
         lang_code = user.lang_code if user is not None else "en"
         text = _messages["message"][lang_code][text_key].format(order_id=order.id)
         markup = types.InlineKeyboardMarkup(

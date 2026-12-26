@@ -21,7 +21,7 @@ import aiohttp
 from aiogram.exceptions import TelegramAPIError
 
 from loader import bot
-from src.processing import data_processing as datapro
+from src.database.dbase import DExecute
 from src.settings.config import (
     ADMIN_IDS,
     ETH_RPC_URL,
@@ -159,7 +159,7 @@ async def _eth_candidates(session, wallet, row):
 
 
 async def _discover_and_create(session, wallet):
-    rows = await datapro.processing_select_deposit_addresses_for_sweep()
+    rows = await DExecute.select_deposit_addresses_for_sweep()
     seen = set()
     candidates = []
     eth_native = []
@@ -187,7 +187,7 @@ async def _discover_and_create(session, wallet):
             logger.debug("sweep discovery failed for %s", address, exc_info=True)
     for cand in candidates + eth_native:
         coin, network, address, idx, id_user, amount, dest = cand
-        sweep_id = await datapro.processing_create_sweep(
+        sweep_id = await DExecute.create_sweep(
             coin, network, address, idx, id_user, dest, amount
         )
         if sweep_id is not None:
@@ -363,7 +363,7 @@ async def _broadcast(session, wallet, s):
 async def _notify_admins(s, reason):
     for admin_id in ADMIN_IDS:
         try:
-            user = await datapro.processing_select_all_info_user(admin_id)
+            user = await DExecute.select_user_all_info(admin_id)
             lang_code = user.lang_code if user is not None else "en"
             text = _messages["message"][lang_code]["sweep_failed"].format(
                 coin=s.coin,
@@ -381,7 +381,7 @@ async def _notify_admins(s, reason):
 
 
 async def _fail_and_notify(s, reason):
-    if await datapro.processing_fail_sweep(s.id):
+    if await DExecute.fail_sweep(s.id):
         logger.error(
             "sweep %s failed (%s): %s %s from %s stays at source",
             s.id,
@@ -408,7 +408,7 @@ async def _process_processing(session, wallet, s):
         else:
             logger.warning("sweep %s broadcast failed (retry later): %r", s.id, exc)
         return
-    if await datapro.processing_mark_sweep_broadcast(s.id, txid):
+    if await DExecute.mark_sweep_broadcast(s.id, txid):
         logger.info("sweep %s broadcast: %s %s txid=%s", s.id, s.amount, s.coin, txid)
 
 
@@ -419,7 +419,7 @@ async def _process_broadcast(session, s):
         logger.debug("sweep %s outcome check failed: %r", s.id, exc)
         return
     if outcome == "completed":
-        if await datapro.processing_complete_sweep(s.id):
+        if await DExecute.complete_sweep(s.id):
             logger.info(
                 "sweep %s completed: %s %s -> %s",
                 s.id,
@@ -438,7 +438,7 @@ async def _cycle(session):
     if wallet is None:
         return
     await _discover_and_create(session, wallet)
-    pending = await datapro.processing_select_pending_sweeps()
+    pending = await DExecute.select_pending_sweeps()
     for s in pending:
         try:
             if s.status == "processing":

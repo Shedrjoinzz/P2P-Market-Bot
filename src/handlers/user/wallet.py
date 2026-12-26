@@ -1,20 +1,20 @@
 from aiogram import F, types
 
 from loader import router
+from src.database.dbase import DExecute
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
 @router.callback_query(F.data == "wallet")
 async def call_wallet(call: types.CallbackQuery):
-    user = await datapro.processing_select_all_info_user(call.from_user.id)
+    user = await DExecute.select_user_all_info(call.from_user.id)
 
     rates = {
         symbol: price
-        for symbol, price in (await datapro.processing_select_all_currency() or [])
+        for symbol, price in (await DExecute.select_all_crypto_rates() or [])
     }
-    balances = await datapro.processing_select_crypto_balances(call.from_user.id)
+    balances = await DExecute.select_all_balances(call.from_user.id)
 
     if balances is None:
         return await call.message.edit_text(
