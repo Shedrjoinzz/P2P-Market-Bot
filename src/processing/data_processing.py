@@ -1,6 +1,7 @@
 import asyncio
 
 from src.database.dbase import DExecute
+from src.system import wallet_hd
 
 
 async def processing_select_all_info_user(id_user: int) -> tuple:
@@ -309,3 +310,50 @@ async def processing_select_count_create_type_crypto_advertisement(
 
 async def processing_select_crypto_ad_counts() -> dict:
     return await DExecute.select_crypto_ad_counts()
+
+
+def processing_onchain_deposits_enabled() -> bool:
+    return wallet_hd.get_wallet() is not None
+
+
+async def processing_get_deposit_address(id_user: int, coin: str) -> str | None:
+    """Per-user HD deposit address for supported coins, or None.
+
+    None when on-chain deposits are disabled (no HD_WALLET_SEED) or
+    the coin has no on-chain deposit path yet -- callers fall back to
+    manual deposits via support. Index allocation + insert retry on
+    the address unique constraint keeps concurrent first-deposits
+    for two users from ever sharing an address.
+    """
+    wallet = wallet_hd.get_wallet()
+    network = wallet_hd.DEPOSIT_COINS.get(coin)
+    if wallet is None or network is None:
+        return None
+    existing = await DExecute.select_deposit_address(id_user, coin, network)
+    if existing is not None:
+        return existing
+    for _attempt in range(3):
+        index = await DExecute.allocate_deposit_index(coin, network)
+        address = wallet.address(coin, index)
+        if await DExecute.insert_deposit_address(
+            id_user, coin, network, address, index
+        ):
+            return address
+    # Lost every race (or created concurrently): return whatever exists.
+    return await DExecute.select_deposit_address(id_user, coin, network)
+
+
+async def processing_select_all_deposit_addresses() -> list:
+    return await DExecute.select_all_deposit_addresses()
+
+
+async def processing_record_deposit_tx(
+    txid: str, network: str, coin: str, address: str, id_user: int, amount
+) -> int | None:
+    return await DExecute.record_deposit_tx(
+        txid, network, coin, address, id_user, amount
+    )
+
+
+async def processing_credit_deposit_tx(deposit_tx_id: int):
+    return await DExecute.credit_deposit_tx(deposit_tx_id)

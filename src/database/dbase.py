@@ -9,6 +9,7 @@ called via the facade class.
 """
 
 from .ads_repo import AdsRepo
+from .deposits_repo import DepositsRepo
 from .listing_repo import ListingRepo
 from .model import (
     parse_payment_ids,
@@ -18,5 +19,5 @@ from .payments_repo import PaymentsRepo
 from .users_repo import UsersRepo
 
 
-class DExecute(UsersRepo, PaymentsRepo, AdsRepo, OrdersRepo, ListingRepo):
+class DExecute(UsersRepo, PaymentsRepo, AdsRepo, OrdersRepo, ListingRepo, DepositsRepo):
     """All DB operations, grouped by aggregate in the *_repo modules."""
