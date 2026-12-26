@@ -8,12 +8,14 @@ from loader import bot, dp
 from src.database.dbsession import dispose_engine
 from src.handlers import *  # noqa: F401,F403  (registration side effect)
 from src.processing import data_processing as datapro
+from src.settings.config import WITHDRAWALS_ENABLED
 from src.settings.set_commands import set_default_commands
 from src.system.deal_expiry import while_expire_orders
 from src.system.deposit_monitor import while_deposits
 from src.system.message_system import _messages
 from src.system.middlewares.anti_spam import ThrottlingMiddleware
 from src.system.middlewares.update_currency import while_method_update
+from src.system.withdrawal_worker import while_withdrawals
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -22,20 +24,23 @@ logger = logging.getLogger(__name__)
 _rates_task = None
 _orders_task = None
 _deposits_task = None
+_withdrawals_task = None
 
 
 async def on_startup():
-    global _rates_task, _orders_task, _deposits_task
+    global _rates_task, _orders_task, _deposits_task, _withdrawals_task
     _rates_task = asyncio.create_task(while_method_update(True))
     _orders_task = asyncio.create_task(while_expire_orders(True))
     if datapro.processing_onchain_deposits_enabled():
         _deposits_task = asyncio.create_task(while_deposits(True))
+        if WITHDRAWALS_ENABLED:
+            _withdrawals_task = asyncio.create_task(while_withdrawals(True))
     await set_default_commands(bot, _messages.get("commands", {}))
 
 
 async def on_shutdown():
-    global _rates_task, _orders_task, _deposits_task
-    for task in (_rates_task, _orders_task, _deposits_task):
+    global _rates_task, _orders_task, _deposits_task, _withdrawals_task
+    for task in (_rates_task, _orders_task, _deposits_task, _withdrawals_task):
         if task is not None:
             task.cancel()
             try:
@@ -45,6 +50,7 @@ async def on_shutdown():
     _rates_task = None
     _orders_task = None
     _deposits_task = None
+    _withdrawals_task = None
     try:
         await dp.storage.close()
     except Exception:
