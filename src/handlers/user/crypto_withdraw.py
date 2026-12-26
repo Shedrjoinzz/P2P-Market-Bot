@@ -23,19 +23,12 @@ from src.handlers.keyboards.inline_keyboards import (
 from src.processing import data_processing as datapro
 from src.settings.config import WITHDRAW_FEES, WITHDRAW_MIN, WITHDRAWALS_ENABLED
 from src.states.state import Withdraw
-from src.system import chain_signing
+from src.system import chain_signing, coin_registry
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
 
 router = Router()
-
-_ROUTES = {
-    ("BTC", "BTC"),
-    ("USDT", "TRON"),
-    ("USDT", "ETH"),
-    ("ETH", "ETH"),
-}
 
 _ASK_AMOUNT = "withdraw_ask_amount"
 _ASK_ADDRESS = "withdraw_ask_address"
@@ -97,7 +90,7 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
     if callback.data.startswith("withdraw_coin_"):
         parts = callback.data.split("_")
         coin = parts[2] if len(parts) > 2 else ""
-        networks = [n for (c, n) in _ROUTES if c == coin]
+        networks = coin_registry.withdraw_networks(coin)
         if len(networks) == 1:
             await state.update_data(
                 coin=coin, network=networks[0], amount=None, address=None
@@ -129,7 +122,7 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
             await callback.answer(_text("withdraw_expired", lang_code), show_alert=True)
             return
         coin, network = parts[2], parts[3]
-        if (coin, network) not in _ROUTES:
+        if not coin_registry.withdrawable(coin, network):
             await callback.answer(_text("withdraw_expired", lang_code), show_alert=True)
             return
         await state.update_data(coin=coin, network=network, amount=None, address=None)
