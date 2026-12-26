@@ -39,7 +39,7 @@ class UserInfo(NamedTuple):
 
 class BanInfo(NamedTuple):
     id_user: int
-    discription: str | None
+    description: str | None
     date: date | None
 
 
@@ -242,7 +242,7 @@ class Models:
         __tablename__ = "ban_system"
         id = Column(Integer, primary_key=True)
         id_user = Column(BigInteger)
-        discription = Column(Text)
+        description = Column(Text)
         date = Column(Date)
 
     class Deals(Base):

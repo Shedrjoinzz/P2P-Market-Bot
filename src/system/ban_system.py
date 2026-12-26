@@ -36,7 +36,7 @@ async def is_ban_user(id_user: int) -> bool:
     user = await DExecute.is_user_ban(id_user)
     if not user:
         return False
-    # is_user_ban returns BanInfo(id_user, discription, date)
+    # is_user_ban returns BanInfo(id_user, description, date)
     expiry = user.date
     if is_ban_expired(expiry):
         logger.info("Ban expired for user %s (expiry=%s); removing it", id_user, expiry)

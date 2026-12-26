@@ -236,12 +236,12 @@ class NamedTupleRowTests(AsyncDbTestCase):
 
     async def test_other_rows_named_access(self):
         await self._insert(
-            Models.BanSystem, id_user=42, discription="spam", date=date(2099, 1, 1)
+            Models.BanSystem, id_user=42, description="spam", date=date(2099, 1, 1)
         )
         ban = await DExecute.is_user_ban(42)
         self.assertIsInstance(ban, BanInfo)
         self.assertEqual(ban.date, ban[2])
-        self.assertEqual(ban.discription, "spam")
+        self.assertEqual(ban.description, "spam")
 
         await self._insert(
             Models.P2PMarketUser, id_user=42, agreement=True, currency_market="RUB"

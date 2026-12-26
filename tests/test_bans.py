@@ -27,7 +27,7 @@ class BanExpiryPureTests(unittest.TestCase):
 class BanExpiryDbTests(AsyncDbTestCase):
     async def _ban(self, user, expiry):
         await self._insert(
-            Models.BanSystem, id_user=user, discription="spam", date=expiry
+            Models.BanSystem, id_user=user, description="spam", date=expiry
         )
 
     async def test_no_ban_row(self):

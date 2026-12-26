@@ -97,7 +97,7 @@ class UsersRepo:
                 user = result.scalar_one_or_none()
 
                 if user:
-                    return BanInfo(user.id_user, user.discription, user.date)
+                    return BanInfo(user.id_user, user.description, user.date)
             finally:
                 await session.aclose()
 
@@ -141,14 +141,14 @@ class UsersRepo:
             finally:
                 await session.aclose()
 
-    async def add_in_ban_user(id_user: int, discription: str, days: int) -> bool:
+    async def add_in_ban_user(id_user: int, description: str, days: int) -> bool:
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
                 await session.execute(
                     insert(Models.BanSystem).values(
                         id_user=id_user,
-                        discription=discription,
+                        description=description,
                         date=datetime.now().date() + timedelta(days=days),
                     )
                 )
@@ -171,7 +171,7 @@ class UsersRepo:
                 await session.aclose()
 
     async def update_data_in_ban_user(
-        id_user: int, discription: str, days: int
+        id_user: int, description: str, days: int
     ) -> bool:
         """Extend a ban: new expiry = max(existing expiry, today) + days.
 
@@ -196,7 +196,7 @@ class UsersRepo:
                 await session.execute(
                     update(Models.BanSystem)
                     .where(Models.BanSystem.id_user == user.id_user)
-                    .values(discription=discription, date=new_expiry)
+                    .values(description=description, date=new_expiry)
                 )
                 await session.commit()
                 return True
