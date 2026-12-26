@@ -69,9 +69,17 @@ HD_WALLET_SEED: str | None = os.getenv("HD_WALLET_SEED", "").strip() or None
 # Optional TronGrid API key: raises the deposit monitor's rate limits.
 TRONGRID_API_KEY: str | None = os.getenv("TRONGRID_API_KEY", "").strip() or None
 
+# Ethereum JSON-RPC endpoint for head-block lookups (deposit monitor
+# history comes from the keyless Blockscout API). Override with a
+# private node/provider if the default public endpoint is unhealthy.
+ETH_RPC_URL: str = (
+    os.getenv("ETH_RPC_URL", "").strip() or "https://ethereum-rpc.publicnode.com"
+)
+
 # Network confirmations required before an on-chain deposit credits.
 DEPOSIT_CONFIRMATIONS_BTC = 3
 DEPOSIT_CONFIRMATIONS_TRON = 20
+DEPOSIT_CONFIRMATIONS_ETH = 12
 
 
 def _build_database_url() -> str | None:

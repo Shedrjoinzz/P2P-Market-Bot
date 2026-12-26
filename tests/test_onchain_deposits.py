@@ -27,6 +27,7 @@ TEST_MNEMONIC = (
 # for the canonical test mnemonic above.
 BTC_IDX0 = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
 TRON_IDX0 = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH"
+ETH_IDX0 = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
 
 
 class WalletDerivationTests(unittest.TestCase):
@@ -51,10 +52,22 @@ class WalletDerivationTests(unittest.TestCase):
 
     def test_wallet_dispatch_and_unknown_coin(self):
         wallet = wallet_hd.HdWallet(TEST_MNEMONIC)
-        self.assertEqual(wallet.address("BTC", 0), BTC_IDX0)
-        self.assertEqual(wallet.address("USDT", 0), TRON_IDX0)
+        self.assertEqual(wallet.address("BTC", "BTC", 0), BTC_IDX0)
+        self.assertEqual(wallet.address("USDT", "TRON", 0), TRON_IDX0)
+        self.assertEqual(wallet.address("ETH", "ETH", 0), ETH_IDX0)
+        self.assertEqual(wallet.address("USDT", "ETH", 0), ETH_IDX0)
+        saved = wallet_hd._wallet
+        wallet_hd._wallet = wallet
+        try:
+            self.assertEqual(
+                datapro.processing_deposit_networks("USDT"), ("TRON", "ETH")
+            )
+        finally:
+            wallet_hd._wallet = saved
         with self.assertRaises(ValueError):
-            wallet.address("DOGE", 0)
+            wallet.address("DOGE", "DOGE", 0)
+        with self.assertRaises(ValueError):
+            wallet.address("BTC", "ETH", 0)
 
     def test_no_seed_means_no_wallet(self):
         saved = wallet_hd._wallet
@@ -76,8 +89,15 @@ class DepositFlowTests(AsyncDbTestCase):
         btc42 = await datapro.processing_get_deposit_address(42, "BTC")
         self.assertEqual(btc42, BTC_IDX0)  # first BTC index
         self.assertEqual(await datapro.processing_get_deposit_address(42, "BTC"), btc42)
-        tron42 = await datapro.processing_get_deposit_address(42, "USDT")
+        tron42 = await datapro.processing_get_deposit_address(42, "USDT", "TRON")
         self.assertEqual(tron42, TRON_IDX0)  # first TRON index (separate chain)
+        # USDT without a network is ambiguous now -> None (picker shown).
+        self.assertIsNone(await datapro.processing_get_deposit_address(42, "USDT"))
+        # ETH coin and USDT-on-ETH share the user's Ethereum address.
+        eth42 = await datapro.processing_get_deposit_address(42, "ETH")
+        usdt_eth42 = await datapro.processing_get_deposit_address(42, "USDT", "ETH")
+        self.assertEqual(eth42, ETH_IDX0)
+        self.assertEqual(usdt_eth42, ETH_IDX0)
         btc43 = await datapro.processing_get_deposit_address(43, "BTC")
         self.assertNotEqual(btc43, btc42)
         self.assertTrue(btc43.startswith("bc1q"))
@@ -182,6 +202,134 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(len(hex_addr), 42)
         self.assertTrue(hex_addr.startswith("41"))
         self.assertIsNone(monitor._tron_to_hex("not-an-address"))
+
+
+class EthParserTests(unittest.TestCase):
+    def test_parse_eth_incoming(self):
+        payload = {
+            "items": [
+                {
+                    "hash": "0xaaa",
+                    "value": "1500000000000000000",
+                    "to": {"hash": ETH_IDX0},
+                    "from": {"hash": "0xSender"},
+                    "block_number": 900,
+                    "status": "ok",
+                },
+                {
+                    "hash": "0xbbb",
+                    "value": "999",
+                    "to": {"hash": ETH_IDX0},
+                    "block_number": None,
+                    "status": "ok",
+                },
+                {
+                    "hash": "0xccc",
+                    "value": "1000",
+                    "to": {"hash": "0xSomeoneElse"},
+                    "block_number": 901,
+                    "status": "ok",
+                },
+                {
+                    "hash": "0xddd",
+                    "value": "1000",
+                    "to": {"hash": ETH_IDX0},
+                    "block_number": 902,
+                    "status": "error",
+                },
+            ]
+        }
+        got = monitor.parse_eth_incoming(payload, ETH_IDX0.upper().replace("0X", "0x"))
+        self.assertEqual(
+            got,
+            [
+                ("0xaaa", Decimal("1.5"), 900),
+                ("0xbbb", Decimal("0.000000000000000999"), None),
+            ],
+        )
+
+    def test_parse_erc20_incoming(self):
+        payload = {
+            "items": [
+                {
+                    "tx_hash": "0xeee",
+                    "log_index": 3,
+                    "total": {"value": "2500000", "decimals": "6"},
+                    "token": {"address_hash": monitor.USDT_ETH_CONTRACT},
+                    "to": {"hash": ETH_IDX0},
+                    "block_number": 950,
+                },
+                {
+                    "tx_hash": "0xfff",
+                    "total": {"value": "777000000", "decimals": "18"},
+                    "token": {"address_hash": "0xOtherToken"},
+                    "to": {"hash": ETH_IDX0},
+                    "block_number": 951,
+                },
+                {
+                    "tx_hash": "0x111",
+                    "total": {"value": "1000000", "decimals": "6"},
+                    "token": {"address_hash": monitor.USDT_ETH_CONTRACT},
+                    "to": {"hash": "0xSomeoneElse"},
+                    "block_number": 952,
+                },
+            ]
+        }
+        got = monitor.parse_erc20_incoming(payload, ETH_IDX0, monitor.USDT_ETH_CONTRACT)
+        self.assertEqual(got, [("0xeee:3", Decimal("2.5"), 950)])
+
+
+class EthMonitorTests(AsyncDbTestCase):
+    async def test_process_eth_credits_native_and_erc20(self):
+        from types import SimpleNamespace
+        from unittest import mock as umock
+
+        wallet_hd._wallet = wallet_hd.HdWallet(TEST_MNEMONIC)
+        addr = await datapro.processing_get_deposit_address(42, "ETH")
+        self.assertEqual(addr, ETH_IDX0)
+
+        native_payload = {
+            "items": [
+                {
+                    "hash": "0xaaa",
+                    "value": "1500000000000000000",
+                    "to": {"hash": ETH_IDX0},
+                    "block_number": 900,
+                    "status": "ok",
+                }
+            ]
+        }
+        erc20_payload = {
+            "items": [
+                {
+                    "tx_hash": "0xeee",
+                    "log_index": 1,
+                    "total": {"value": "2500000", "decimals": "6"},
+                    "token": {"address_hash": monitor.USDT_ETH_CONTRACT},
+                    "to": {"hash": ETH_IDX0},
+                    "block_number": 950,
+                }
+            ]
+        }
+
+        async def fake_get_json(session, url, headers=None):
+            if "token-transfers" in url:
+                return erc20_payload
+            return native_payload
+
+        fake_bot = SimpleNamespace(send_message=umock.AsyncMock())
+        with (
+            umock.patch.object(monitor, "_get_json", fake_get_json),
+            umock.patch.object(monitor, "bot", fake_bot),
+        ):
+            await monitor._process_eth(None, 42, ETH_IDX0, 1000)
+
+        eth_balance = await DExecute.select_one_balance_user(42, "ETH")
+        usdt_balance = await DExecute.select_one_balance_user(42, "USDT")
+        self.assertEqual(Decimal(str(eth_balance)), Decimal("1.5"))
+        self.assertEqual(Decimal(str(usdt_balance)), Decimal("2.5"))
+        # User notified about both credits.
+        self.assertEqual(fake_bot.send_message.await_count, 2)
 
 
 if __name__ == "__main__":

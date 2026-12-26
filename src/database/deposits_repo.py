@@ -40,8 +40,33 @@ class DepositsRepo:
                 await session.aclose()
 
     @staticmethod
-    async def allocate_deposit_index(coin: str, network: str) -> int:
-        """Next free derivation index for a coin/network pair.
+    async def select_deposit_address_on_chain(id_user: int, network: str):
+        """(address, derivation_index) of ANY of the user's rows on a chain.
+
+        Ethereum routes (ETH coin and USDT-on-ETH) share one address
+        per user: indices are allocated per chain (network), so a
+        second coin on the same chain reuses the existing address.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(
+                        Models.DepositAddress.address,
+                        Models.DepositAddress.derivation_index,
+                    ).where(
+                        Models.DepositAddress.id_user == id_user,
+                        Models.DepositAddress.network == network,
+                    )
+                )
+                row = result.first()
+                return (row[0], row[1]) if row else None
+            finally:
+                await session.aclose()
+
+    @staticmethod
+    async def allocate_deposit_index(network: str) -> int:
+        """Next free derivation index on a chain (network).
 
         Read-max-plus-one is racy under true concurrency; the insert
         path retries on the address unique constraint, and address
@@ -52,8 +77,7 @@ class DepositsRepo:
             try:
                 result = await session.execute(
                     select(func.max(Models.DepositAddress.derivation_index)).where(
-                        Models.DepositAddress.coin == coin,
-                        Models.DepositAddress.network == network,
+                        Models.DepositAddress.network == network
                     )
                 )
                 current_max = result.scalar_one()
