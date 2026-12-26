@@ -16,6 +16,7 @@ from .model import (
 )  # noqa: F401  (re-exported; tests import it from here)
 from .orders_repo import OrdersRepo
 from .payments_repo import PaymentsRepo
+from .sweeps_repo import SweepsRepo
 from .users_repo import UsersRepo
 from .withdrawals_repo import WithdrawalsRepo
 
@@ -28,5 +29,6 @@ class DExecute(
     ListingRepo,
     DepositsRepo,
     WithdrawalsRepo,
+    SweepsRepo,
 ):
     """All DB operations, grouped by aggregate in the *_repo modules."""

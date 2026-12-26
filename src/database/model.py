@@ -186,6 +186,20 @@ class WithdrawalInfo(NamedTuple):
     date: date | None
 
 
+class SweepInfo(NamedTuple):
+    id: int
+    coin: str | None
+    network: str | None
+    from_address: str | None
+    from_index: int | None
+    id_user: int | None
+    to_address: str | None
+    amount: Decimal | None
+    txid: str | None
+    status: str | None
+    date: date | None
+
+
 class DepositTxInfo(NamedTuple):
     id: int
     txid: str | None
@@ -427,6 +441,24 @@ class Models:
         address = Column(Text, nullable=False)
         amount = Column(Numeric(precision=18, scale=8), nullable=False)
         fee = Column(Numeric(precision=18, scale=8), nullable=False)
+        txid = Column(Text)
+        status = Column(Text, nullable=False)
+        date = Column(Date, nullable=False)
+
+    class Sweeps(Base):
+        """Automatic consolidation of a user deposit address balance
+        into the main wallet. status: processing -> broadcast ->
+        completed | failed (funds simply stay; next cycle retries)."""
+
+        __tablename__ = "sweeps"
+        id = Column(Integer, primary_key=True)
+        coin = Column(Text, nullable=False)
+        network = Column(Text, nullable=False)
+        from_address = Column(Text, nullable=False)
+        from_index = Column(Integer, nullable=False)
+        id_user = Column(BigInteger, nullable=False)
+        to_address = Column(Text, nullable=False)
+        amount = Column(Numeric(precision=18, scale=8), nullable=False)
         txid = Column(Text)
         status = Column(Text, nullable=False)
         date = Column(Date, nullable=False)

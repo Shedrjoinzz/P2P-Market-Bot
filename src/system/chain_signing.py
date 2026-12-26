@@ -207,7 +207,12 @@ def _btc_vbytes(n_inputs: int, n_outputs: int) -> int:
 
 
 def build_btc_tx(
-    priv: int, utxos: list, dest_address: str, amount_sat: int, fee_rate_sat_vb: int
+    priv: int,
+    utxos: list,
+    dest_address: str,
+    amount_sat,
+    fee_rate_sat_vb: int,
+    spend_all: bool = False,
 ):
     """Build+sign a segwit send tx. Change returns to the hot address.
 
@@ -222,24 +227,37 @@ def build_btc_tx(
     change_script = b"\x00\x14" + wallet_hd._hash160(pubkey)
 
     ordered = sorted(utxos, key=lambda u: u["value"], reverse=True)
-    selected = []
-    total = 0
-    for utxo in ordered:
-        selected.append(utxo)
-        total += utxo["value"]
-        fee = _btc_vbytes(len(selected), 2) * fee_rate_sat_vb
-        if total >= amount_sat + fee:
-            break
+    if spend_all:
+        # Sweep: spend every UTXO into one output; the amount is what
+        # remains after the fee (amount_sat is ignored).
+        selected = ordered
+        total = sum(u["value"] for u in selected)
+        fee_sat = _btc_vbytes(len(selected), 1) * fee_rate_sat_vb
+        amount_sat = total - fee_sat
+        if amount_sat <= 0:
+            raise InsufficientFunds(f"BTC sweep: fee {fee_sat} >= total {total}")
+        outputs = [(amount_sat, dest_script)]
     else:
-        raise InsufficientFunds(f"BTC hot UTXOs {total} < amount {amount_sat} + fee")
+        selected = []
+        total = 0
+        for utxo in ordered:
+            selected.append(utxo)
+            total += utxo["value"]
+            fee = _btc_vbytes(len(selected), 2) * fee_rate_sat_vb
+            if total >= amount_sat + fee:
+                break
+        else:
+            raise InsufficientFunds(
+                f"BTC hot UTXOs {total} < amount {amount_sat} + fee"
+            )
 
-    fee_sat = _btc_vbytes(len(selected), 2) * fee_rate_sat_vb
-    change_sat = total - amount_sat - fee_sat
-    outputs = [(amount_sat, dest_script)]
-    if change_sat >= _DUST_LIMIT:
-        outputs.append((change_sat, change_script))
-    else:
-        fee_sat = total - amount_sat  # dust folds into the fee
+        fee_sat = _btc_vbytes(len(selected), 2) * fee_rate_sat_vb
+        change_sat = total - amount_sat - fee_sat
+        outputs = [(amount_sat, dest_script)]
+        if change_sat >= _DUST_LIMIT:
+            outputs.append((change_sat, change_script))
+        else:
+            fee_sat = total - amount_sat  # dust folds into the fee
 
     sequence = 0xFFFFFFFF
     hash_prevouts = hashlib.sha256(
