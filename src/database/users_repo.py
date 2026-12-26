@@ -1,0 +1,363 @@
+"""Users, bans, balances, referrals and user preferences."""
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy import bindparam, delete, func, insert, select, update
+from sqlalchemy.exc import IntegrityError
+
+from src.system import check_crypto
+
+from ._common import (
+    ORDER_ACTIVE_STATUSES,
+    ORDER_CANCELLED,
+    ORDER_COMPLETED,
+    ORDER_CREATED,
+    ORDER_DISPUTED,
+    ORDER_EXPIRED,
+    ORDER_PAID,
+    _credit_balance,
+    _debit_balance_conditional,
+    _has_active_orders,
+    _order_info,
+    _record_ledger,
+    _release_reservation,
+    _to_decimal,
+)
+from .dbsession import create_session_pool
+from .model import (
+    AmountCryptoInfo,
+    BanInfo,
+    ListingInfo,
+    Models,
+    OfferInfo,
+    OrderInfo,
+    P2pMarketInfo,
+    PaymentInfo,
+    UserInfo,
+    UserPaymentInfo,
+    normalize_lang_code,
+    parse_payment_ids,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class UsersRepo:
+    """See module docstring; methods are plain functions on the class (called via the DExecute facade)."""
+
+    async def is_user(id_user: int) -> bool:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users).where(Models.Users.id_user == id_user)
+                )
+                user = result.scalar_one_or_none()
+                if user:
+                    return True
+                return False
+            finally:
+                await session.aclose()
+
+    async def select_user_all_info(id_user: int) -> tuple:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users).where(Models.Users.id_user == id_user)
+                )
+                user = result.scalar_one_or_none()
+
+                if user:
+                    return UserInfo(
+                        user.id_user,
+                        user.name,
+                        user.lastname,
+                        user.username,
+                        user.positive_reviews,
+                        user.negative_reviews,
+                        user.date,
+                        user.currency,
+                        normalize_lang_code(user.lang_code),
+                    )
+            finally:
+                await session.aclose()
+
+    async def is_user_ban(id_user: int) -> tuple:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.BanSystem).where(Models.BanSystem.id_user == id_user)
+                )
+                user = result.scalar_one_or_none()
+
+                if user:
+                    return BanInfo(user.id_user, user.discription, user.date)
+            finally:
+                await session.aclose()
+
+    async def add_new_user(args: tuple) -> bool:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                await session.execute(
+                    insert(Models.Users).values(
+                        id_user=args[0],
+                        name=args[1],
+                        lastname=args[2],
+                        username=args[3],
+                        positive_reviews=args[4],
+                        negative_reviews=args[5],
+                        date=args[6],
+                        lang_code=normalize_lang_code(args[7]),
+                        currency=args[8],
+                    )
+                )
+                await session.commit()
+                return True
+            except IntegrityError:
+                return False
+            finally:
+                await session.aclose()
+
+    async def add_new_ref(args: tuple) -> bool:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                await session.execute(
+                    insert(Models.RefSystem).values(
+                        id_user=args[0], id_ref=args[1], date=args[2]
+                    )
+                )
+                await session.commit()
+                return True
+            except IntegrityError:
+                return False
+            finally:
+                await session.aclose()
+
+    async def add_in_ban_user(id_user: int, discription: str, days: int) -> bool:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                await session.execute(
+                    insert(Models.BanSystem).values(
+                        id_user=id_user,
+                        discription=discription,
+                        date=datetime.now().date() + timedelta(days=days),
+                    )
+                )
+                await session.commit()
+                return True
+            except IntegrityError:
+                return False
+            finally:
+                await session.aclose()
+
+    async def delete_in_ban_user(id_user: int) -> bool:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                await session.execute(
+                    delete(Models.BanSystem).where(Models.BanSystem.id_user == id_user)
+                )
+                await session.commit()
+            finally:
+                await session.aclose()
+
+    async def update_data_in_ban_user(
+        id_user: int, discription: str, days: int
+    ) -> bool:
+        """Extend a ban: new expiry = max(existing expiry, today) + days.
+
+        The old guard ``user.date <= user.date + timedelta(days=days)`` was
+        always true for days >= 0 and simply re-based on the old date.
+        Returns False if there is no ban row for the user.
+        """
+        if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+            return False
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                select_date = await session.execute(
+                    select(Models.BanSystem).where(Models.BanSystem.id_user == id_user)
+                )
+                user = select_date.scalar_one_or_none()
+                if user is None:
+                    return False
+                today = datetime.now().date()
+                current_expiry = user.date if user.date is not None else today
+                new_expiry = max(current_expiry, today) + timedelta(days=days)
+                await session.execute(
+                    update(Models.BanSystem)
+                    .where(Models.BanSystem.id_user == user.id_user)
+                    .values(discription=discription, date=new_expiry)
+                )
+                await session.commit()
+                return True
+            finally:
+                await session.aclose()
+
+    async def update_crypto_balance(
+        id_user: int, crypto: str, amount, method: bool = True
+    ) -> bool:
+        """Atomically debit (method=True) or credit (method=False) a balance.
+
+        The debit is a single conditional UPDATE guarded by ``balance >= amount``,
+        so concurrent debits cannot overdraw the account or lose an update
+        (the previous read-modify-write with floats could do both).
+        Returns False on insufficient funds / invalid amount / missing row (debit);
+        a credit creates the balance row if it does not exist yet.
+        """
+        amount_dec = _to_decimal(amount)
+        if amount_dec is None or amount_dec <= 0:
+            return False
+
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            if method:
+                result = await session.execute(
+                    update(Models.CryptoBalance)
+                    .where(
+                        Models.CryptoBalance.id_user == id_user,
+                        Models.CryptoBalance.crypto == crypto,
+                        Models.CryptoBalance.balance >= amount_dec,
+                    )
+                    .values(balance=Models.CryptoBalance.balance - amount_dec)
+                )
+                if result.rowcount == 1:
+                    await _record_ledger(
+                        session, id_user, crypto, -amount_dec, "balance_debit"
+                    )
+                    return True
+                return False
+
+            result = await session.execute(
+                update(Models.CryptoBalance)
+                .where(
+                    Models.CryptoBalance.id_user == id_user,
+                    Models.CryptoBalance.crypto == crypto,
+                )
+                .values(balance=Models.CryptoBalance.balance + amount_dec)
+            )
+            if result.rowcount == 1:
+                await _record_ledger(
+                    session, id_user, crypto, amount_dec, "balance_credit"
+                )
+                return True
+
+            # No balance row yet: create it with the credited amount.
+            try:
+                await session.execute(
+                    insert(Models.CryptoBalance).values(
+                        id_user=id_user, crypto=crypto, balance=amount_dec
+                    )
+                )
+            except IntegrityError:
+                # A concurrent transaction created the row first; credit it instead.
+                await session.rollback()
+                result = await session.execute(
+                    update(Models.CryptoBalance)
+                    .where(
+                        Models.CryptoBalance.id_user == id_user,
+                        Models.CryptoBalance.crypto == crypto,
+                    )
+                    .values(balance=Models.CryptoBalance.balance + amount_dec)
+                )
+                if result.rowcount == 1:
+                    await _record_ledger(
+                        session, id_user, crypto, amount_dec, "balance_credit"
+                    )
+                    return True
+                return False
+            await _record_ledger(session, id_user, crypto, amount_dec, "balance_credit")
+            return True
+
+    async def select_all_balances(id_user: int) -> list:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.CryptoBalance).where(
+                        Models.CryptoBalance.id_user == id_user
+                    )
+                )
+                balaces = result.all()
+                _list = []
+                if balaces:
+                    for i in balaces:
+                        _list.append((i[0].crypto, i[0].balance))
+                    return _list
+            finally:
+                await session.aclose()
+
+    async def select_one_balance_user(id_user: int, crypto: str):
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.CryptoBalance).where(
+                        Models.CryptoBalance.id_user == id_user,
+                        Models.CryptoBalance.crypto == crypto,
+                    )
+                )
+                balance_user = result.scalar_one_or_none()
+                if balance_user:
+                    return balance_user.balance
+                return None
+            finally:
+                await session.aclose()
+
+    async def select_all_referrals(id_user: int) -> int:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(func.count(Models.RefSystem.id_user)).where(
+                        Models.RefSystem.id_ref == id_user
+                    )
+                )
+                referrals = result.scalar_one_or_none()
+                if referrals:
+                    return referrals
+                return 0
+            finally:
+                await session.aclose()
+
+    async def update_language_bot(id_user: int, lang_code: str) -> None:
+        if normalize_lang_code(lang_code) != lang_code:
+            # Refuse unsupported codes instead of poisoning the stored
+            # language (every handler indexes _messages by it).
+            logger.warning(
+                "Refused unsupported lang_code %r for user %s", lang_code, id_user
+            )
+            return
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(lang_code=lang_code)
+                )
+                await session.commit()
+            finally:
+                await session.aclose()
+
+    async def update_currency_user_bot(id_user: int, currency: str) -> None:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(currency=currency)
+                )
+                await session.commit()
+            finally:
+                await session.aclose()
