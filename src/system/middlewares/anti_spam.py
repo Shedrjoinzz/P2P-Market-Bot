@@ -66,8 +66,8 @@ class ThrottlingMiddleware(BaseMiddleware):
             return None
         info_ban = await datapro.processing_select_info_ban_user(user_id)
         text = self._text(lang_code, "ban")
-        if info_ban and len(info_ban) >= 2 and info_ban.discription:
-            text += f"\n\n<b>Description ban:</b>\n<i>-{info_ban.discription}</i>"
+        if info_ban and len(info_ban) >= 2 and info_ban.description:
+            text += f"\n\n<b>Description ban:</b>\n<i>-{info_ban.description}</i>"
         return text
 
     async def _notify(self, event, text):
