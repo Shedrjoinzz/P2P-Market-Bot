@@ -56,6 +56,10 @@ def _parse_admin_ids() -> set[int]:
 
 ADMIN_IDS: set[int] = _parse_admin_ids()
 
+# Optional: when set, FSM storage uses Redis (survives restarts,
+# several bot processes can share state). Unset — in-memory (dev/tests).
+REDIS_URL: str | None = os.getenv("REDIS_URL", "").strip() or None
+
 
 def _build_database_url() -> str | None:
     direct = os.getenv("DATABASE_URL") or os.getenv("DB_URL")

@@ -1,7 +1,8 @@
 # Архитектура проекта
 
 Монолит на aiogram 2.25.2: polling, асинхронный SQLAlchemy 2.0
-(asyncpg/Postgres в проде, SQLite в тестах), FSM в `MemoryStorage`.
+(asyncpg/Postgres в проде, SQLite в тестах), FSM в Redis при
+заданном `REDIS_URL`, иначе в памяти.
 Код — ~8700 строк в `src/`, Alembic-миграции в `migrations/`, тесты —
 `tests/` (117+, реальный DB-слой на временной SQLite).
 
@@ -82,8 +83,10 @@ system/check_crypto.py                 Binance-клиент (валидация 
   (Users/Bans/Payments/Ads/Orders/Listing).
 - **`inline_keyboards.py`** (~1050 строк) и **`create_advertisement.py`**
   (~1000 строк, одна FSM-цепочка) — монолиты по одной теме.
-- **FSM в `MemoryStorage`** — один процесс, состояние теряется при
-  рестарте; горизонтальное масштабирование требует Redis.
+- **FSM без `REDIS_URL` живёт в памяти процесса** (`MemoryStorage`):
+  один инстанс, состояние теряется при рестарте. С `REDIS_URL`
+  включается `RedisStorage2` — состояние переживает рестарт и
+  шарится между инстансами.
 - **aiogram 2.25.2** — миграция на aiogram 3 отложена (крупная работа,
   не блокер функциональности).
 - **Колонка `ban_system.discription`** — опечатка в имени колонки БД;

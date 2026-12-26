@@ -40,6 +40,10 @@ async def on_shutdown(dispatcher):
                 pass
     _rates_task = None
     _orders_task = None
+    try:
+        await dp.storage.close()
+    except Exception:
+        logger.debug("FSM storage close failed", exc_info=True)
     await dispose_engine()
 
 
