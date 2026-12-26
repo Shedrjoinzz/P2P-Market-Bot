@@ -1845,9 +1845,81 @@ class DExecute:
                 await _release_reservation(session, order)
             return True
 
-    async def expire_orders(limit: int = 100) -> int:
+    async def select_disputed_orders() -> list:
+        """All orders frozen in dispute, oldest first (admin queue)."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.Orders)
+                .where(Models.Orders.status == ORDER_DISPUTED)
+                .order_by(Models.Orders.id)
+            )
+            return [_order_info(order) for order in result.scalars().all()]
+
+    async def resolve_dispute(order_id: int, outcome: str) -> OrderInfo | None:
+        """Resolve a disputed order (admin action, authorized by caller).
+
+        outcome ``release``: escrow credited to the buyer (like
+        confirm_receipt), status completed. outcome ``refund``: the
+        reservation is undone like a cancel (volume restored to the
+        offer; for buy offers the seller's escrow debit is refunded),
+        status cancelled. Returns the updated order, or None when the
+        order is not disputed (or the outcome is unknown).
+        """
+        if outcome not in ("release", "refund"):
+            logger.warning("resolve_dispute: unknown outcome %r", outcome)
+            return None
+        to_status = ORDER_COMPLETED if outcome == "release" else ORDER_CANCELLED
+
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            res = await session.execute(
+                select(Models.Orders)
+                .where(Models.Orders.id == order_id)
+                .with_for_update()
+            )
+            order = res.scalar_one_or_none()
+            if order is None or order.status != ORDER_DISPUTED:
+                logger.warning(
+                    "resolve_dispute denied: order %s is not disputed",
+                    order_id,
+                )
+                return None
+            updated = await session.execute(
+                update(Models.Orders)
+                .where(
+                    Models.Orders.id == order_id,
+                    Models.Orders.status == ORDER_DISPUTED,
+                )
+                .values(status=to_status)
+            )
+            if updated.rowcount != 1:
+                return None
+            if outcome == "release":
+                amount_dec = _to_decimal(order.count) or Decimal("0")
+                if amount_dec > 0:
+                    await _credit_balance(
+                        session, order.buyer_id, order.crypto, amount_dec
+                    )
+                    await _record_ledger(
+                        session,
+                        order.buyer_id,
+                        order.crypto,
+                        amount_dec,
+                        "escrow_release",
+                        offer_id=order.offer_id,
+                    )
+            else:
+                await _release_reservation(session, order)
+            fresh = await session.scalar(
+                select(Models.Orders).where(Models.Orders.id == order_id)
+            )
+            return _order_info(fresh)
+
+    async def expire_orders(limit: int = 100) -> list:
         """Expire unpaid orders past their deadline and undo reservations.
 
+        Returns the orders expired by this sweep (for notifications).
         Comparisons are normalized in Python because SQLite stores naive
         datetimes while Postgres returns aware ones.
         """
@@ -1876,7 +1948,7 @@ class DExecute:
                 if len(due_ids) >= limit:
                     break
 
-            expired = 0
+            expired = []
             for order_id in due_ids:
                 one = await session.execute(
                     select(Models.Orders)
@@ -1896,7 +1968,10 @@ class DExecute:
                 )
                 if updated.rowcount == 1:
                     await _release_reservation(session, order)
-                    expired += 1
+                    fresh = await session.scalar(
+                        select(Models.Orders).where(Models.Orders.id == order_id)
+                    )
+                    expired.append(_order_info(fresh))
             return expired
 
     async def select_order(

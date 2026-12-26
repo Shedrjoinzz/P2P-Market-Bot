@@ -23,6 +23,7 @@ from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
 from src.states.state import DealAccept
 from src.system.message_system import _messages
+from src.system.order_notifications import notify_order_event
 
 logger = logging.getLogger(__name__)
 
@@ -368,6 +369,17 @@ async def _transition(call: types.CallbackQuery, action: str, alert_key: str):
     fresh = await datapro.processing_select_order(order_id, id_user=call.from_user.id)
     if fresh is None:
         return await call.answer(messages["order_not_found"], show_alert=True)
+    counterparty_id = (
+        fresh.seller_id if call.from_user.id == fresh.buyer_id else fresh.buyer_id
+    )
+    notify_map = {
+        "confirm_payment": (fresh.seller_id, "notify_payment_confirmed"),
+        "confirm_receipt": (fresh.buyer_id, "notify_deal_completed"),
+        "cancel": (counterparty_id, "notify_deal_cancelled"),
+        "dispute": (counterparty_id, "notify_dispute_opened"),
+    }
+    notify_recipient, notify_key = notify_map[action]
+    await notify_order_event(fresh, notify_recipient, notify_key)
     await _show_order(
         call, fresh, call.from_user.id, lang_code, alert=messages[alert_key]
     )
