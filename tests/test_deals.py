@@ -129,7 +129,7 @@ class DealFlowTests(AsyncDbTestCase):
         await self._set_balance("1.0", user=2)
         ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
         # Buy ad owner (user 1) is the crypto buyer; actor user 2 sells.
-        order = await DExecute.create_order(ad_id, 2, "0.5", 1, idempotency_key="dk2")
+        order = await DExecute.create_order(ad_id, 2, "0.5", 2, idempotency_key="dk2")
         self.assertIsNotNone(order)
         self.assertEqual((order.buyer_id, order.seller_id), (1, 2))
         self.assertEqual(await self._balance(user=2), Decimal("0.5"))
@@ -147,7 +147,7 @@ class DealFlowTests(AsyncDbTestCase):
     async def test_buy_order_completion_credits_offer_owner(self):
         await self._set_balance("1.0", user=2)
         ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
-        order = await DExecute.create_order(ad_id, 2, "0.5", 1, idempotency_key="dk3")
+        order = await DExecute.create_order(ad_id, 2, "0.5", 2, idempotency_key="dk3")
         self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_payment"))
         self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_receipt"))
         self.assertEqual(await self._balance(user=1), Decimal("0.5"))
@@ -183,7 +183,7 @@ class DealFlowTests(AsyncDbTestCase):
     async def test_create_order_insufficient_seller_funds_buy_offer(self):
         # Actor (seller) has no BTC balance row at all for a buy offer.
         ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
-        self.assertIsNone(await DExecute.create_order(ad_id, 2, "0.5", 1))
+        self.assertIsNone(await DExecute.create_order(ad_id, 2, "0.5", 2))
         self.assertEqual(await self._offer_count(ad_id), Decimal("2.0"))
 
     async def test_idempotent_replay_single_reservation(self):
@@ -256,6 +256,67 @@ class DealFlowTests(AsyncDbTestCase):
         self.assertEqual(await DExecute.select_user_orders(99), [])
         self.assertIsNone(await DExecute.select_order(order.id, id_user=99))
         self.assertIsNotNone(await DExecute.select_order(order.id, id_user=2))
+
+    async def test_create_order_enforces_fiat_limits(self):
+        await self._set_balance("5.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="5.0")
+        # 0.001 BTC * 60000 = 60 RUB < min limit 100.
+        self.assertIsNone(
+            await DExecute.create_order(ad_id, 2, "0.001", 1, idempotency_key="lim1")
+        )
+        # 1.7 BTC * 60000 = 102000 RUB > max limit 100000.
+        self.assertIsNone(
+            await DExecute.create_order(ad_id, 2, "1.7", 1, idempotency_key="lim2")
+        )
+        # Inside the limits: 1.6 BTC -> 96000 RUB.
+        order = await DExecute.create_order(ad_id, 2, "1.6", 1, idempotency_key="lim3")
+        self.assertIsNotNone(order)
+        self.assertEqual(dec(order.amount_fiat), Decimal("96000"))
+
+    async def test_confirm_payment_after_expiry_rejected(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="exp1")
+        self.assertIsNotNone(order)
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            await session.execute(
+                update(Models.Orders)
+                .where(Models.Orders.id == order.id)
+                .values(expires_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+            )
+        # Buyer cannot confirm payment on an already-expired deal.
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 2, "confirm_payment")
+        )
+        self.assertEqual((await DExecute.select_order(order.id)).status, "created")
+        # ...but the background sweep still expires it afterwards.
+        self.assertEqual(await DExecute.expire_orders(), 1)
+        self.assertEqual((await DExecute.select_order(order.id)).status, "expired")
+
+    async def test_buy_order_payment_must_be_sellers(self):
+        await self._set_balance("1.0", user=2)
+        ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
+        # Offer owner's (buyer's) record is NOT the fiat destination.
+        self.assertIsNone(
+            await DExecute.create_order(ad_id, 2, "0.5", 1, idempotency_key="bp1")
+        )
+        # Seller-actor's own record is.
+        order = await DExecute.create_order(ad_id, 2, "0.5", 2, idempotency_key="bp2")
+        self.assertIsNotNone(order)
+        self.assertEqual(order.payment_id, 2)
+        self.assertEqual(order.seller_id, 2)
+
+    async def test_delete_payment_blocked_while_deal_active(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="del1")
+        self.assertIsNotNone(order)
+        self.assertFalse(await DExecute.delete_payment(1, 1))
+        self.assertIsNotNone(await DExecute.select_payment_info(1, 1))
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "cancel"))
+        self.assertTrue(await DExecute.delete_payment(1, 1))
+        self.assertIsNone(await DExecute.select_payment_info(1, 1))
 
 
 if __name__ == "__main__":

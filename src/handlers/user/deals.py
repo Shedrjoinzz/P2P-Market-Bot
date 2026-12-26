@@ -52,13 +52,26 @@ async def _offer_payment_records(offer):
     return records
 
 
+async def _actor_payment_records(user_id):
+    """(payment_id, label) pairs for every payment record of a user."""
+    rows = await datapro.processing_select_payments_method(user_id, False) or []
+    records = []
+    for row in rows:
+        record = row[0]
+        masked = "*" + record.payment_data[-4:] if record.payment_data else ""
+        label = f"{record.payment_method} {masked}".strip()
+        records.append((record.id, label))
+    return records
+
+
 async def _order_text(order, user_id, lang_code):
     messages = _messages["message"][lang_code]
     role = _role(order, user_id)
     counterparty = order.seller_id if role == "buyer" else order.buyer_id
-    # The fiat account always belongs to the offer owner.
-    owner_id = order.buyer_id if order.type_order == "buy" else order.seller_id
-    payment = await datapro.processing_select_payment_info(owner_id, order.payment_id)
+    # The fiat account always belongs to the seller (the fiat receiver).
+    payment = await datapro.processing_select_payment_info(
+        order.seller_id, order.payment_id
+    )
     # payment_data is free-form user input rendered into an HTML message
     # shown to the counterparty: escape it (phishing/markup injection).
     payment_method = (
@@ -197,10 +210,21 @@ async def call_accept_offer(call: types.CallbackQuery, state: FSMContext):
         return await call.answer(messages["offer_not_found"], show_alert=True)
     if offer.id_user == call.from_user.id:
         return await call.answer(messages["error_deal_own_offer"], show_alert=True)
-    records = await _offer_payment_records(offer)
-    if not records:
-        logger.warning("acceptOffer: offer %s has no usable payment records", offer_id)
-        return await call.answer(messages["error_deal_create"], show_alert=True)
+    if offer.type_add == "buy":
+        # The accepting seller is the fiat receiver: they pick one of
+        # their own payment records, not the buyer's (offer owner's).
+        records = await _actor_payment_records(call.from_user.id)
+        if not records:
+            return await call.answer(
+                messages["error_payment_ad"].format(offer.currency), show_alert=True
+            )
+    else:
+        records = await _offer_payment_records(offer)
+        if not records:
+            logger.warning(
+                "acceptOffer: offer %s has no usable payment records", offer_id
+            )
+            return await call.answer(messages["error_deal_create"], show_alert=True)
     await state.set_state(DealAccept.payment.state)
     async with state.proxy() as data:
         data["offer_id"] = offer_id
@@ -224,11 +248,19 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
     async with state.proxy() as data:
         offer_id = data.get("offer_id")
     offer = await datapro.processing_select_offer(offer_id) if offer_id else None
+    if offer is None:
+        await state.finish()
+        return await call.answer(messages["payment_not_found"], show_alert=True)
+    # Fiat receiver: the offer owner for sell offers, the accepting
+    # actor (seller) for buy offers.
+    fiat_owner_id = offer.id_user if offer.type_add == "sell" else call.from_user.id
     if (
-        offer is None
-        or offer.id_user == call.from_user.id
-        or payment_id not in parse_payment_ids(offer.payment_method)
-        or await datapro.processing_select_payment_info(offer.id_user, payment_id)
+        offer.id_user == call.from_user.id
+        or (
+            offer.type_add == "sell"
+            and payment_id not in parse_payment_ids(offer.payment_method)
+        )
+        or await datapro.processing_select_payment_info(fiat_owner_id, payment_id)
         is None
     ):
         await state.finish()
