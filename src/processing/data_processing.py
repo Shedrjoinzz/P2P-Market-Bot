@@ -126,8 +126,8 @@ async def processing_update_payment_title(
     await DExecute.update_payment_title(id_user, _id, payment_title)
 
 
-async def processing_delete_payment(id_user: int, _id: int) -> None:
-    await DExecute.delete_payment(id_user, _id)
+async def processing_delete_payment(id_user: int, _id: int) -> bool:
+    return await DExecute.delete_payment(id_user, _id)
 
 
 async def processing_unban_user(id_user: int) -> None:

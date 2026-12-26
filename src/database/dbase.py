@@ -1003,16 +1003,39 @@ class DExecute:
             finally:
                 await session.aclose()
 
-    async def delete_payment(id_user: int, _id: int) -> None:
+    async def delete_payment(id_user: int, _id: int) -> bool:
+        """Delete a payment record unless an active order references it.
+
+        Orders render payment details from the live record, so deleting a
+        record used by a created/paid/disputed order would blank the deal
+        screen mid-flight. Returns True only when a row was deleted.
+        """
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                await session.execute(
+                active = await session.execute(
+                    select(Models.Orders.id).where(
+                        Models.Orders.payment_id == _id,
+                        Models.Orders.status.in_(ORDER_ACTIVE_STATUSES),
+                        (Models.Orders.seller_id == id_user)
+                        | (Models.Orders.buyer_id == id_user),
+                    )
+                )
+                if active.first() is not None:
+                    logger.warning(
+                        "delete_payment refused: payment %s of user %s is "
+                        "used by an active order",
+                        _id,
+                        id_user,
+                    )
+                    return False
+                deleted = await session.execute(
                     delete(Models.Payments).where(
                         Models.Payments.id_user == id_user, Models.Payments.id == _id
                     )
                 )
                 await session.commit()
+                return deleted.rowcount == 1
             finally:
                 await session.aclose()
 
@@ -1512,7 +1535,9 @@ class DExecute:
         the seller (escrow already held since ad creation) and the actor is
         the buyer; for ``buy`` offers the owner is the buyer and the actor
         (seller) is escrow-debited here. The fiat account used is always a
-        payment record of the *offer owner* listed on the offer. Volume is
+        payment record of the *seller* (the fiat receiver): the offer
+        owner for sell offers, the accepting actor for buy offers.
+        Volume is
         reserved by a conditional decrement of the offer count under a row
         lock, so two simultaneous accepts cannot oversell. Returns the
         created order, the existing order on idempotent replay, or None.
@@ -1585,18 +1610,36 @@ class DExecute:
                     )
                     return None
 
+                rate_dec = _to_decimal(offer.crypto_rates) or Decimal("0")
+                min_limit = _to_decimal(offer.limit_deals_min) or Decimal("0")
+                max_limit = _to_decimal(offer.limit_deals_max) or Decimal("0")
+                fiat_amount = amount_dec * rate_dec
+                if (
+                    rate_dec <= 0
+                    or fiat_amount < min_limit
+                    or (max_limit > 0 and fiat_amount > max_limit)
+                ):
+                    logger.warning(
+                        "create_order rejected: fiat %s outside limits "
+                        "[%s, %s] on offer %s",
+                        fiat_amount,
+                        min_limit,
+                        max_limit,
+                        offer_id,
+                    )
+                    return None
+
                 payment_res = await session.execute(
                     select(Models.Payments).where(
                         Models.Payments.id == payment_id_int,
-                        Models.Payments.id_user == offer.id_user,
+                        Models.Payments.id_user == seller_id,
                     )
                 )
                 if payment_res.scalar_one_or_none() is None:
                     logger.warning(
-                        "create_order rejected: payment %s not owned by offer "
-                        "owner %s",
+                        "create_order rejected: payment %s not owned by seller %s",
                         payment_id_int,
-                        offer.id_user,
+                        seller_id,
                     )
                     return None
 
@@ -1629,7 +1672,6 @@ class DExecute:
                     )
                     return None
 
-                rate_dec = _to_decimal(offer.crypto_rates) or Decimal("0")
                 minutes = (
                     offer.amount_time
                     if isinstance(offer.amount_time, int) and offer.amount_time > 0
@@ -1763,6 +1805,16 @@ class DExecute:
                     from_status,
                 )
                 return False
+            if action == "confirm_payment" and order.expires_at is not None:
+                expires_at = order.expires_at
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                if expires_at <= datetime.now(timezone.utc):
+                    logger.warning(
+                        "transition_order denied: order %s already expired",
+                        order_id,
+                    )
+                    return False
 
             updated = await session.execute(
                 update(Models.Orders)

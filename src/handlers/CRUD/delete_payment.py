@@ -34,7 +34,14 @@ async def yes_delete(call: types.CallbackQuery):
     _id_payment = call.data.split("_")[1]
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
-    await datapro.processing_delete_payment(call.from_user.id, int(_id_payment))
+    deleted = await datapro.processing_delete_payment(
+        call.from_user.id, int(_id_payment)
+    )
+    if not deleted:
+        return await call.answer(
+            _messages["message"][user.lang_code]["payment_in_use_deal"],
+            show_alert=True,
+        )
 
     await call.answer(
         _messages["message"][user.lang_code]["alert_success_delete_payment"],

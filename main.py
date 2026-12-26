@@ -47,29 +47,33 @@ async def on_shutdown(dispatcher):
 async def global_error_handler(update, exception):
     """Log any unhandled handler/middleware exception and notify the user.
 
-    aiogram calls this for exceptions escaping handlers; returning True
-    marks the update as handled so polling keeps going.
+    aiogram 2 passes a types.Update here (not Message/CallbackQuery), so
+    unwrap the concrete event before resolving the user/language. The
+    full update is NOT logged: message text may contain payment details.
+    Returning True marks the update as handled so polling keeps going.
     """
     logger.error(
-        "Unhandled exception while processing update: %s",
-        update,
+        "Unhandled exception in update %s (%s)",
+        getattr(update, "update_id", "?"),
+        type(update).__name__,
         exc_info=(type(exception), exception, exception.__traceback__),
     )
+    event = getattr(update, "message", None) or getattr(update, "callback_query", None)
     lang_code = "en"
-    try:
-        from_user = getattr(update, "from_user", None)
-        if from_user is not None:
+    from_user = getattr(event, "from_user", None)
+    if from_user is not None:
+        try:
             user = await datapro.processing_select_all_info_user(from_user.id)
             if user is not None:
                 lang_code = user.lang_code
-    except Exception:
-        logger.debug("Could not resolve language for error reply", exc_info=True)
+        except Exception:
+            logger.debug("Could not resolve language for error reply", exc_info=True)
     text = _messages["message"][lang_code]["error_generic"]
     try:
-        if isinstance(update, types.Message):
-            await update.answer(text)
-        elif isinstance(update, types.CallbackQuery):
-            await update.answer(text, show_alert=True)
+        if isinstance(event, types.Message):
+            await event.answer(text)
+        elif isinstance(event, types.CallbackQuery):
+            await event.answer(text, show_alert=True)
     except Exception:
         logger.debug("Failed to notify user about unhandled error", exc_info=True)
     return True
