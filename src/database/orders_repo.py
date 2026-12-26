@@ -218,7 +218,7 @@ class OrdersRepo:
                         currency=offer.currency,
                         payment_method=str(payment_id_int),
                         payment_id=payment_id_int,
-                        crypto_rate=float(rate_dec),
+                        crypto_rate=rate_dec,
                         count=amount_dec,
                         amount_fiat=amount_dec * rate_dec,
                         time_deals=minutes,

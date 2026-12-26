@@ -18,6 +18,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.database.dbase import DExecute
+from src.database.model import Models
+from tests.dbsupport import AsyncDbTestCase
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 LEGACY_SCHEMA = """
@@ -230,3 +234,49 @@ class MigrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumericColumnsTests(AsyncDbTestCase):
+    """Post-0004 value types: rates/limits round-trip as Decimal."""
+
+    async def test_ad_and_rates_roundtrip_decimal(self):
+        from datetime import date
+        from decimal import Decimal
+
+        await self._insert(
+            Models.Payments,
+            id=1,
+            id_user=1,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="1111222233334444",
+            payment_title="t",
+            payment_currency="RUB",
+        )
+        ok = await DExecute.add_advertisement(
+            crypto="BTC",
+            currency="USDT",
+            crypto_rates=Decimal("65000.12345678"),
+            count=Decimal("0.5"),
+            payment_method=[1],
+            amount_time=15,
+            date=date(2024, 1, 1),
+            advertisement=False,
+            status=False,
+            id_user=1,
+            type_add="buy",
+            limit_deals=[Decimal("100.5"), Decimal("5000.25")],
+        )
+        self.assertTrue(ok)
+        ads = await DExecute.select_advertisement(1)
+        offer = await DExecute.select_offer(ads[0].id)
+        self.assertIsInstance(offer.crypto_rates, Decimal)
+        self.assertEqual(offer.crypto_rates, Decimal("65000.12345678"))
+        self.assertEqual(offer.limit_deals_min, Decimal("100.5"))
+        self.assertEqual(offer.limit_deals_max, Decimal("5000.25"))
+
+        # Price-feed path: float input is converted at the upsert boundary.
+        await DExecute.update_currency({"BTCUSDT": 65000.1})
+        price = await DExecute.select_one_crypto_rates("BTCUSDT")
+        self.assertIsInstance(price, Decimal)
+        self.assertEqual(price, Decimal("65000.1"))

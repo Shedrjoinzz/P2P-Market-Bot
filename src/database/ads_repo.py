@@ -168,7 +168,7 @@ class AdsRepo:
                     .values(
                         crypto=crypto,
                         currency=currency,
-                        crypto_rates=float(rate_dec),
+                        crypto_rates=rate_dec,
                         count=count_dec,
                         payment_method=json.dumps(payment_ids),
                         amount_time=amount_time,
@@ -177,8 +177,8 @@ class AdsRepo:
                         status=status,
                         id_user=id_user,
                         type_add=type_add,
-                        limit_deals_min=float(limit_min_dec),
-                        limit_deals_max=float(limit_max_dec),
+                        limit_deals_min=limit_min_dec,
+                        limit_deals_max=limit_max_dec,
                     )
                     .returning(Models.Advertisement.id)
                 )
@@ -432,7 +432,7 @@ class AdsRepo:
                         Models.Advertisement.id_user == id_user,
                         Models.Advertisement.id == id_offer,
                     )
-                    .values(crypto_rates=float(rate_dec))
+                    .values(crypto_rates=rate_dec)
                 )
                 await session.commit()
                 return result.rowcount == 1
@@ -547,9 +547,7 @@ class AdsRepo:
                         Models.Advertisement.id_user == id_user,
                         Models.Advertisement.id == id_offer,
                     )
-                    .values(
-                        limit_deals_min=float(min_dec), limit_deals_max=float(max_dec)
-                    )
+                    .values(limit_deals_min=min_dec, limit_deals_max=max_dec)
                 )
                 await session.commit()
                 return result.rowcount == 1

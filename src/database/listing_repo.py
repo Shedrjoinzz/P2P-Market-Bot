@@ -57,6 +57,10 @@ class ListingRepo:
         """
         if not set_list:
             return
+        set_list = {
+            name: (_to_decimal(price) or Decimal("0"))
+            for name, price in set_list.items()
+        }
         pool = await create_session_pool()
         async with pool.begin() as session:
             existing = set(
