@@ -131,6 +131,29 @@ class DepositsRepo:
                 await session.aclose()
 
     @staticmethod
+    async def select_deposit_addresses_for_sweep() -> list:
+        """All deposit addresses with derivation indices, for sweeps.
+
+        Returns (id_user, coin, network, address, derivation_index)
+        tuples; one row per allocated chain address.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(
+                        Models.DepositAddress.id_user,
+                        Models.DepositAddress.coin,
+                        Models.DepositAddress.network,
+                        Models.DepositAddress.address,
+                        Models.DepositAddress.derivation_index,
+                    )
+                )
+                return result.all()
+            finally:
+                await session.aclose()
+
+    @staticmethod
     async def record_deposit_tx(
         txid: str, network: str, coin: str, address: str, id_user: int, amount
     ) -> int | None:

@@ -141,6 +141,31 @@ async def call_hotwallet(message: types.Message):
     await message.answer("\n".join(lines))
 
 
+@router.message(Command("mainwallet"))
+async def call_mainwallet(message: types.Message):
+    """Show the main (sweep destination) wallet addresses (admin only)."""
+    if not _is_admin(message.from_user.id):
+        logger.debug("mainwallet from non-admin %s ignored", message.from_user.id)
+        return
+    messages = await _messages_for(message.from_user.id)
+    from src.system import wallet_hd as _whd
+
+    wallet = _whd.get_wallet()
+    if wallet is None:
+        return await message.answer("HD_WALLET_SEED is not configured")
+    lines = [messages["main_wallet_title"], ""]
+    for coin, network in (
+        ("BTC", "BTC"),
+        ("USDT", "TRON"),
+        ("ETH", "ETH"),
+        ("USDT", "ETH"),
+    ):
+        lines.append(
+            f"{coin}/{network}: <code>{wallet.main_address(coin, network)}</code>"
+        )
+    await message.answer("\n".join(lines))
+
+
 async def _disputes_view(lang_code: str):
     """Text + keyboard listing open disputes for the admin."""
     orders = await datapro.processing_select_disputed_orders()

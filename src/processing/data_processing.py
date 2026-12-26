@@ -405,3 +405,37 @@ async def processing_complete_withdrawal(withdrawal_id: int) -> bool:
 
 async def processing_fail_withdrawal(withdrawal_id: int):
     return await DExecute.fail_withdrawal(withdrawal_id)
+
+
+async def processing_select_deposit_addresses_for_sweep() -> list:
+    return await DExecute.select_deposit_addresses_for_sweep()
+
+
+async def processing_create_sweep(
+    coin: str,
+    network: str,
+    from_address: str,
+    from_index: int,
+    id_user: int,
+    to_address: str,
+    amount,
+) -> int | None:
+    return await DExecute.create_sweep(
+        coin, network, from_address, from_index, id_user, to_address, amount
+    )
+
+
+async def processing_select_pending_sweeps() -> list:
+    return await DExecute.select_pending_sweeps()
+
+
+async def processing_mark_sweep_broadcast(sweep_id: int, txid: str) -> bool:
+    return await DExecute.mark_sweep_broadcast(sweep_id, txid)
+
+
+async def processing_complete_sweep(sweep_id: int) -> bool:
+    return await DExecute.complete_sweep(sweep_id)
+
+
+async def processing_fail_sweep(sweep_id: int) -> bool:
+    return await DExecute.fail_sweep(sweep_id)

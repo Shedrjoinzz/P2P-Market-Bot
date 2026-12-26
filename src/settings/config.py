@@ -104,6 +104,17 @@ WITHDRAW_MIN: dict = {
     "ETH": Decimal("0.002"),
 }
 
+# Sweeps: automatic consolidation of user deposit-address balances
+# into the main wallet (BIP44 account 2). A candidate address must
+# hold at least the per-coin minimum AND be able to pay its own
+# network fee (BTC/ETH-native self-fund; USDT needs TRX on Tron or
+# ETH on Ethereum at the source address).
+SWEEPS_ENABLED: bool = os.getenv("SWEEPS_ENABLED", "").strip().lower() == "true"
+SWEEP_MIN_BTC: Decimal = Decimal(os.getenv("SWEEP_MIN_BTC", "0.001"))
+SWEEP_MIN_USDT: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT", "50"))
+SWEEP_MIN_ETH: Decimal = Decimal(os.getenv("SWEEP_MIN_ETH", "0.02"))
+SWEEP_INTERVAL_SECONDS: int = int(os.getenv("SWEEP_INTERVAL_SECONDS", "3600"))
+
 
 def _build_database_url() -> str | None:
     direct = os.getenv("DATABASE_URL") or os.getenv("DB_URL")

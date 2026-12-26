@@ -268,13 +268,28 @@ def deposit_networks(coin: str) -> tuple:
 
 
 # BIP44 accounts: 0 = user deposit addresses, 1 = the single hot
-# wallet withdrawals are sent from. Never mix the two spaces.
+# wallet withdrawals are sent from, 2 = the main (consolidation)
+# wallet sweeps move user funds into. Never mix the spaces.
 HOT_ACCOUNT = 1
+MAIN_ACCOUNT = 2
 
 _HOT_PATHS = {
     "BTC": [84 | _HARDENED, 0 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
     "TRON": [44 | _HARDENED, 195 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
     "ETH": [44 | _HARDENED, 60 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
+}
+
+_MAIN_PATHS = {
+    "BTC": [84 | _HARDENED, 0 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
+    "TRON": [44 | _HARDENED, 195 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
+    "ETH": [44 | _HARDENED, 60 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
+}
+
+# User-account (account 0) path templates; the last element is the index.
+_USER_PATHS = {
+    "BTC": [84 | _HARDENED, 0 | _HARDENED, 0 | _HARDENED, 0],
+    "TRON": [44 | _HARDENED, 195 | _HARDENED, 0 | _HARDENED, 0],
+    "ETH": [44 | _HARDENED, 60 | _HARDENED, 0 | _HARDENED, 0],
 }
 
 
@@ -308,6 +323,25 @@ class HdWallet:
         if network == "ETH":
             return _eth_address(priv)
         raise ValueError(f"unsupported hot network: {network}")
+
+    def user_privkey(self, network: str, index: int) -> int:
+        """Private key of a user deposit address (account 0)."""
+        return derive_priv(self._seed, _USER_PATHS[network] + [index])
+
+    def main_privkey(self, network: str) -> int:
+        """Private key of the main consolidation wallet on a chain."""
+        return derive_priv(self._seed, _MAIN_PATHS[network])
+
+    def main_address(self, coin: str, network: str) -> str:
+        """The main wallet address sweeps consolidate user funds into."""
+        priv = self.main_privkey(network)
+        if network == "BTC":
+            return _btc_address(priv)
+        if network == "TRON":
+            return _tron_address(priv)
+        if network == "ETH":
+            return _eth_address(priv)
+        raise ValueError(f"unsupported main network: {network}")
 
 
 _wallet: HdWallet | None = None
