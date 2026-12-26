@@ -8,6 +8,7 @@ import asyncio
 import logging
 
 from src.processing import data_processing as datapro
+from src.system.order_notifications import notify_order_event
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +18,14 @@ async def while_expire_orders(flag=True):
         try:
             expired = await datapro.processing_expire_orders()
             if expired:
-                logger.info("Expired %s unpaid deal(s)", expired)
+                logger.info("Expired %s unpaid deal(s)", len(expired))
+                for order in expired:
+                    await notify_order_event(
+                        order, order.buyer_id, "notify_order_expired"
+                    )
+                    await notify_order_event(
+                        order, order.seller_id, "notify_order_expired"
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:

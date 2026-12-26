@@ -269,8 +269,16 @@ async def processing_select_user_orders(id_user: int) -> list:
     return await DExecute.select_user_orders(id_user)
 
 
-async def processing_expire_orders(limit: int = 100) -> int:
+async def processing_expire_orders(limit: int = 100) -> list:
     return await DExecute.expire_orders(limit=limit)
+
+
+async def processing_select_disputed_orders() -> list:
+    return await DExecute.select_disputed_orders()
+
+
+async def processing_resolve_dispute(order_id: int, outcome: str):
+    return await DExecute.resolve_dispute(order_id, outcome)
 
 
 async def processing_add_listing_crypto(name: str) -> bool:

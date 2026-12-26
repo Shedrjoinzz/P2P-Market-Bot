@@ -1,10 +1,12 @@
-"""Admin-only coin listing management.
+"""Admin-only coin listing and dispute management.
 
 Commands (callers must be listed in the ADMIN_IDS env variable; anyone
 else is silently ignored):
   /addcoin <SYMBOL>  - validate on Binance and list the coin (or re-enable)
   /delcoin <SYMBOL>  - delist (status=False; prices/ads stop using it)
   /coins             - list every coin with its status
+  /disputes          - list disputed orders; buttons release escrow to
+                       the buyer or refund the reservation to the seller
 
 A newly listed coin appears in market menus and the ad-creation crypto
 picker immediately (keyboards read crypto_listing dynamically), and the
@@ -15,12 +17,14 @@ Replies are localized via _messages using the admin's stored language.
 import logging
 import re
 
-from aiogram import types
+from aiogram import exceptions, types
+from aiogram.dispatcher.filters import Text
 
 from loader import dp
 from src.processing import data_processing as datapro
 from src.settings.config import ADMIN_IDS
 from src.system.message_system import _messages
+from src.system.order_notifications import notify_order_event
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +41,14 @@ def _parse_symbol(text: str) -> str | None:
     return symbol if _SYMBOL_RE.match(symbol) else None
 
 
+async def _lang_code_for(user_id: int) -> str:
+    user = await datapro.processing_select_all_info_user(user_id)
+    return user.lang_code if user is not None else "ru"
+
+
 async def _messages_for(user_id: int) -> dict:
     """Localized message catalog for the admin (stored language)."""
-    user = await datapro.processing_select_all_info_user(user_id)
-    lang_code = user.lang_code if user is not None else "ru"
-    return _messages["message"][lang_code]
+    return _messages["message"][await _lang_code_for(user_id)]
 
 
 @dp.message_handler(commands=["addcoin"])
@@ -107,3 +114,86 @@ async def call_coins(message: types.Message):
         f"{'✅' if row.status else '⏸'} <b>{row.name}</b> ({row.date})" for row in rows
     ]
     await message.answer(messages["admin_coins_title"] + "\n\n" + "\n".join(lines))
+
+
+async def _disputes_view(lang_code: str):
+    """Text + keyboard listing open disputes for the admin."""
+    orders = await datapro.processing_select_disputed_orders()
+    messages = _messages["message"][lang_code]
+    if not orders:
+        return messages["admin_no_disputes"], None
+    buttons = _messages["button"][lang_code]
+    lines = []
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    for order in orders:
+        lines.append(
+            f"#{order.id} • {order.count} {order.crypto} • "
+            f"{order.amount_fiat} {order.currency} • "
+            f"{order.seller_id} → {order.buyer_id}"
+        )
+        markup.add(
+            types.InlineKeyboardButton(
+                text=buttons["dispute_release_buyer"],
+                callback_data=f"resolveRelease_{order.id}",
+            ),
+            types.InlineKeyboardButton(
+                text=buttons["dispute_refund_seller"],
+                callback_data=f"resolveRefund_{order.id}",
+            ),
+        )
+    return messages["admin_disputes_title"] + "\n\n" + "\n".join(lines), markup
+
+
+@dp.message_handler(commands=["disputes"])
+async def call_disputes(message: types.Message):
+    if not _is_admin(message.from_user.id):
+        logger.debug("disputes from non-admin %s ignored", message.from_user.id)
+        return
+    lang_code = await _lang_code_for(message.from_user.id)
+    text, markup = await _disputes_view(lang_code)
+    await message.answer(text, reply_markup=markup)
+
+
+async def _resolve_dispute(call: types.CallbackQuery, outcome: str) -> None:
+    if not _is_admin(call.from_user.id):
+        logger.debug("resolve dispute from non-admin %s ignored", call.from_user.id)
+        return
+    lang_code = await _lang_code_for(call.from_user.id)
+    messages = _messages["message"][lang_code]
+    try:
+        order_id = int(call.data.split("_")[1])
+    except (ValueError, IndexError):
+        return await call.answer(messages["order_not_found"], show_alert=True)
+    order = await datapro.processing_resolve_dispute(order_id, outcome)
+    if order is None:
+        return await call.answer(messages["order_not_found"], show_alert=True)
+    logger.info(
+        "Admin %s resolved dispute on order %s (%s)",
+        call.from_user.id,
+        order_id,
+        outcome,
+    )
+    admin_key = (
+        "admin_dispute_released" if outcome == "release" else "admin_dispute_refunded"
+    )
+    await call.answer(messages[admin_key].format(order_id=order.id))
+    notify_key = (
+        "notify_dispute_released" if outcome == "release" else "notify_dispute_refunded"
+    )
+    await notify_order_event(order, order.buyer_id, notify_key)
+    await notify_order_event(order, order.seller_id, notify_key)
+    text, markup = await _disputes_view(lang_code)
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except exceptions.TelegramAPIError:
+        logger.debug("Disputes list refresh failed for order %s", order_id)
+
+
+@dp.callback_query_handler(Text(startswith="resolveRelease_"))
+async def call_resolve_release(call: types.CallbackQuery):
+    await _resolve_dispute(call, "release")
+
+
+@dp.callback_query_handler(Text(startswith="resolveRefund_"))
+async def call_resolve_refund(call: types.CallbackQuery):
+    await _resolve_dispute(call, "refund")

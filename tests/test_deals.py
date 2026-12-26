@@ -209,11 +209,11 @@ class DealFlowTests(AsyncDbTestCase):
                 .where(Models.Orders.id == order.id)
                 .values(expires_at=datetime.now(timezone.utc) - timedelta(minutes=1))
             )
-        self.assertEqual(await DExecute.expire_orders(), 1)
+        self.assertEqual(len(await DExecute.expire_orders()), 1)
         self.assertEqual((await DExecute.select_order(order.id)).status, "expired")
         self.assertEqual(await self._offer_count(ad_id), Decimal("1.0"))
         # Second sweep is a no-op.
-        self.assertEqual(await DExecute.expire_orders(), 0)
+        self.assertEqual(len(await DExecute.expire_orders()), 0)
 
     async def test_dispute_freezes_escrow(self):
         await self._set_balance("1.5", user=1)
@@ -291,7 +291,7 @@ class DealFlowTests(AsyncDbTestCase):
         )
         self.assertEqual((await DExecute.select_order(order.id)).status, "created")
         # ...but the background sweep still expires it afterwards.
-        self.assertEqual(await DExecute.expire_orders(), 1)
+        self.assertEqual(len(await DExecute.expire_orders()), 1)
         self.assertEqual((await DExecute.select_order(order.id)).status, "expired")
 
     async def test_buy_order_payment_must_be_sellers(self):
@@ -317,6 +317,53 @@ class DealFlowTests(AsyncDbTestCase):
         self.assertTrue(await DExecute.transition_order(order.id, 2, "cancel"))
         self.assertTrue(await DExecute.delete_payment(1, 1))
         self.assertIsNone(await DExecute.select_payment_info(1, 1))
+
+    async def test_dispute_resolution_release_and_refund(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+
+        # Release: disputed escrow is credited to the buyer.
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dr1")
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_payment"))
+        # Not disputed yet: resolution is a no-op.
+        self.assertIsNone(await DExecute.resolve_dispute(order.id, "release"))
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "dispute"))
+        self.assertIsNone(await DExecute.resolve_dispute(order.id, "bogus"))
+        resolved = await DExecute.resolve_dispute(order.id, "release")
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved.status, "completed")
+        self.assertEqual(await self._balance(user=2), Decimal("0.4"))
+        # Already decided: second resolution does nothing.
+        self.assertIsNone(await DExecute.resolve_dispute(order.id, "refund"))
+
+        # Refund (sell offer): reservation returns to the ad.
+        order2 = await DExecute.create_order(ad_id, 2, "0.3", 1, idempotency_key="dr2")
+        self.assertTrue(
+            await DExecute.transition_order(order2.id, 2, "confirm_payment")
+        )
+        self.assertTrue(await DExecute.transition_order(order2.id, 1, "dispute"))
+        self.assertEqual(
+            [o.id for o in await DExecute.select_disputed_orders()], [order2.id]
+        )
+        resolved2 = await DExecute.resolve_dispute(order2.id, "refund")
+        self.assertEqual(resolved2.status, "cancelled")
+        # 1.0 - 0.4 (released) - 0.3 reserved + 0.3 refunded = 0.6.
+        self.assertEqual(await self._offer_count(ad_id), Decimal("0.6"))
+        self.assertEqual(await self._balance(user=2), Decimal("0.4"))
+        self.assertEqual(await DExecute.select_disputed_orders(), [])
+
+        # Refund (buy offer): seller escrow debit is returned.
+        # (User 2 balance is 0.4 BTC from the release above.)
+        buy_ad = await self._create_ad(type_add="buy", count="2.0", user=1)
+        border = await DExecute.create_order(buy_ad, 2, "0.3", 2, idempotency_key="dr3")
+        self.assertTrue(
+            await DExecute.transition_order(border.id, 1, "confirm_payment")
+        )
+        self.assertTrue(await DExecute.transition_order(border.id, 2, "dispute"))
+        self.assertEqual(await self._balance(user=2), Decimal("0.1"))
+        resolved3 = await DExecute.resolve_dispute(border.id, "refund")
+        self.assertEqual(resolved3.status, "cancelled")
+        self.assertEqual(await self._balance(user=2), Decimal("0.4"))
 
 
 if __name__ == "__main__":
