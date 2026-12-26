@@ -18,7 +18,7 @@ import logging
 import re
 
 from aiogram import F, exceptions, types
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 
 from loader import router
 from src.database.dbase import DExecute
@@ -53,12 +53,12 @@ async def _messages_for(user_id: int) -> dict:
 
 
 @router.message(Command("addcoin"))
-async def call_add_coin(message: types.Message):
+async def call_add_coin(message: types.Message, command: CommandObject):
     if not _is_admin(message.from_user.id):
         logger.debug("addcoin from non-admin %s ignored", message.from_user.id)
         return
     messages = await _messages_for(message.from_user.id)
-    symbol = _parse_symbol(message.get_args())
+    symbol = _parse_symbol(command.args)
     if symbol is None:
         return await message.answer(messages["admin_addcoin_usage"])
     logger.info("Admin %s listing coin %s", message.from_user.id, symbol)
@@ -87,12 +87,12 @@ async def call_add_coin(message: types.Message):
 
 
 @router.message(Command("delcoin"))
-async def call_del_coin(message: types.Message):
+async def call_del_coin(message: types.Message, command: CommandObject):
     if not _is_admin(message.from_user.id):
         logger.debug("delcoin from non-admin %s ignored", message.from_user.id)
         return
     messages = await _messages_for(message.from_user.id)
-    symbol = _parse_symbol(message.get_args())
+    symbol = _parse_symbol(command.args)
     if symbol is None:
         return await message.answer(messages["admin_delcoin_usage"])
     logger.info("Admin %s delisting coin %s", message.from_user.id, symbol)
