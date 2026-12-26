@@ -1,0 +1,414 @@
+"""Instant withdrawal worker: broadcast from the hot wallet, then confirm.
+
+Lifecycle per withdrawal row (see withdrawals_repo):
+  processing -> broadcast (txid) -> completed | failed (refunded)
+
+Broadcasts happen here, not in the handler, so a slow/dead chain API
+can never block (or half-complete) a user's request: the balance was
+already debited atomically at creation; failures refund exactly once
+through the repo's status-guarded fail path.
+
+Failure policy:
+- Insufficient hot-wallet funds -> fail+refund immediately (operator
+  must fund the hot address; the user can retry afterwards).
+- Chain API errors -> retry next cycles; a row still unbroadcast
+  since before today is failed+refunded (stuck safety).
+- Broadcast but unconfirmed for 2+ days -> failed+refunded
+  (mempool-evicted / never-landed transaction).
+- On-chain revert (Tron contractRet != SUCCESS, ETH receipt 0x0)
+  -> failed+refunded.
+"""
+
+import asyncio
+import logging
+from datetime import date
+
+import aiohttp
+from aiogram.exceptions import TelegramAPIError
+
+from loader import bot
+from src.processing import data_processing as datapro
+from src.settings.config import (
+    DEPOSIT_CONFIRMATIONS_BTC,
+    DEPOSIT_CONFIRMATIONS_ETH,
+    DEPOSIT_CONFIRMATIONS_TRON,
+    ETH_RPC_URL,
+    TRONGRID_API_KEY,
+)
+from src.system import chain_signing, wallet_hd
+from src.system.deposit_monitor import (
+    USDT_ETH_CONTRACT,
+    USDT_TRON_CONTRACT,
+    _btc_tip_height,
+    _get_json,
+    _tron_block_number,
+    _tron_head_number,
+    _tron_headers,
+)
+from src.system.message_system import _messages
+
+logger = logging.getLogger(__name__)
+
+_POLL_SECONDS = 30
+_TRON_FEE_LIMIT_SUN = 20_000_000  # 20 TRX max fee budget per transfer
+_TRON_MIN_TRX_SUN = 15_000_000  # require at least this much TRX for fees
+
+
+class ChainApiError(Exception):
+    """Chain API unreachable/rejecting -- retryable until stuck timeout."""
+
+
+async def _post_json(session, url, payload, headers=None):
+    async with session.post(
+        url,
+        json=payload,
+        headers=headers,
+        timeout=aiohttp.ClientTimeout(total=15),
+    ) as response:
+        data = await response.json(content_type=None)
+        if response.status != 200:
+            raise ChainApiError(f"POST {url} -> HTTP {response.status}: {data}")
+        return data
+
+
+async def _rpc(session, method, params):
+    data = await _post_json(
+        session,
+        ETH_RPC_URL,
+        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+    )
+    if not isinstance(data, dict) or data.get("error") or "result" not in data:
+        raise ChainApiError(f"RPC {method} failed: {data}")
+    return data["result"]
+
+
+# -- broadcasts ---------------------------------------------------------------
+
+
+async def _broadcast_btc(session, wallet, w):
+    hot = wallet.hot_address("BTC", "BTC")
+    priv = wallet.hot_privkey("BTC")
+    utxos = await _get_json(session, f"https://mempool.space/api/address/{hot}/utxo")
+    fees = await _get_json(session, "https://mempool.space/api/v1/fees/recommended")
+    if utxos is None or fees is None:
+        raise ChainApiError("mempool.space unavailable")
+    rate = int(fees.get("fastestFee") or 10)
+    amount_sat = int(w.amount * 10**8)
+    built = chain_signing.build_btc_tx(priv, utxos, w.address, amount_sat, rate)
+    async with session.post(
+        "https://mempool.space/api/tx",
+        data=built["raw_hex"],
+        headers={"Content-Type": "text/plain"},
+        timeout=aiohttp.ClientTimeout(total=15),
+    ) as response:
+        body = await response.text()
+        if response.status != 200:
+            raise ChainApiError(
+                f"mempool broadcast HTTP {response.status}: {body[:200]}"
+            )
+        return body.strip() or built["txid"]
+
+
+async def _broadcast_tron(session, wallet, w):
+    hot = wallet.hot_address("USDT", "TRON")
+    priv = wallet.hot_privkey("TRON")
+    account = await _get_json(
+        session,
+        f"https://api.trongrid.io/v1/accounts/{hot}",
+        headers=_tron_headers(),
+    )
+    if account is None:
+        raise ChainApiError("TronGrid account lookup failed")
+    amount_raw = int(w.amount * 10**6)
+    usdt_balance = 0
+    for entry in account.get("trc20", []):
+        if USDT_TRON_CONTRACT in entry:
+            usdt_balance = int(entry[USDT_TRON_CONTRACT])
+    if usdt_balance < amount_raw:
+        raise chain_signing.InsufficientFunds(
+            f"hot TRON USDT {usdt_balance} < {amount_raw}"
+        )
+    if int(account.get("balance") or 0) < _TRON_MIN_TRX_SUN:
+        raise chain_signing.InsufficientFunds("hot TRON TRX below fee reserve")
+
+    trigger = await _post_json(
+        session,
+        "https://api.trongrid.io/wallet/triggertsmartcontract",
+        {
+            "owner_address": chain_signing.tron_hex_address(hot),
+            "contract_address": chain_signing.tron_hex_address(USDT_TRON_CONTRACT),
+            "function_selector": "transfer(address,uint256)",
+            "parameter": [
+                {
+                    "type": "address",
+                    "value": chain_signing.tron_hex_address(w.address)[2:],
+                },
+                {"type": "uint256", "value": str(amount_raw)},
+            ],
+            "fee_limit": _TRON_FEE_LIMIT_SUN,
+            "call_value": 0,
+            "visible": False,
+        },
+        headers=_tron_headers(),
+    )
+    tx = trigger.get("transaction") or {}
+    if not (trigger.get("result") or {}).get("result") or not tx.get("raw_data_hex"):
+        raise ChainApiError(f"TronGrid trigger failed: {trigger.get('result')}")
+    signature = chain_signing.tron_sign(priv, tx["raw_data_hex"])
+    broadcast = await _post_json(
+        session,
+        "https://api.trongrid.io/wallet/broadcasttransaction",
+        {
+            "raw_data_hex": tx["raw_data_hex"],
+            "txID": tx["txID"],
+            "signature": [signature],
+        },
+        headers=_tron_headers(),
+    )
+    if not (broadcast.get("result") or {}).get("result"):
+        raise ChainApiError(f"Tron broadcast rejected: {broadcast}")
+    return tx["txID"]
+
+
+async def _broadcast_eth(session, wallet, w):
+    hot = wallet.hot_address("ETH", "ETH")
+    priv = wallet.hot_privkey("ETH")
+    nonce = int(await _rpc(session, "eth_getTransactionCount", [hot, "pending"]), 16)
+    gas_price = int(await _rpc(session, "eth_gasPrice", []), 16)
+    chain_id = int(await _rpc(session, "eth_chainId", []), 16) or 1
+    eth_balance = int(await _rpc(session, "eth_getBalance", [hot, "latest"]), 16)
+
+    if w.coin == "ETH":
+        value_wei = int(w.amount * 10**18)
+        gas_limit = 21000
+        if eth_balance < value_wei + gas_limit * gas_price:
+            raise chain_signing.InsufficientFunds("hot ETH balance too low")
+        raw, txid = chain_signing.build_eth_tx(
+            priv, nonce, gas_price, gas_limit, w.address, value_wei, b"", chain_id
+        )
+    else:  # USDT on Ethereum (ERC-20)
+        amount_raw = int(w.amount * 10**6)
+        balance_hex = await _rpc(
+            session,
+            "eth_call",
+            [
+                {
+                    "to": USDT_ETH_CONTRACT,
+                    "data": "0x70a08231" + hot[2:].lower().rjust(64, "0"),
+                },
+                "latest",
+            ],
+        )
+        if int(balance_hex, 16) < amount_raw:
+            raise chain_signing.InsufficientFunds("hot USDT-ETH balance too low")
+        data = chain_signing.eth_transfer_data(w.address, amount_raw)
+        try:
+            gas_limit = int(
+                await _rpc(
+                    session,
+                    "eth_estimateGas",
+                    [{"from": hot, "to": USDT_ETH_CONTRACT, "data": "0x" + data.hex()}],
+                ),
+                16,
+            )
+        except ChainApiError:
+            gas_limit = 80000
+        if eth_balance < gas_limit * gas_price:
+            raise chain_signing.InsufficientFunds("hot ETH below gas reserve")
+        raw, txid = chain_signing.build_eth_tx(
+            priv,
+            nonce,
+            gas_price,
+            gas_limit,
+            USDT_ETH_CONTRACT,
+            0,
+            data,
+            chain_id,
+        )
+    sent = await _rpc(session, "eth_sendRawTransaction", ["0x" + raw.hex()])
+    return sent or txid
+
+
+async def _broadcast(session, wallet, w):
+    if (w.coin, w.network) == ("BTC", "BTC"):
+        return await _broadcast_btc(session, wallet, w)
+    if (w.coin, w.network) == ("USDT", "TRON"):
+        return await _broadcast_tron(session, wallet, w)
+    if w.network == "ETH" and w.coin in ("ETH", "USDT"):
+        return await _broadcast_eth(session, wallet, w)
+    raise ChainApiError(f"no broadcast path for {w.coin}/{w.network}")
+
+
+# -- confirmations -------------------------------------------------------------
+
+
+async def _outcome_btc(session, w):
+    tx = await _get_json(session, f"https://mempool.space/api/tx/{w.txid}")
+    if tx is None:
+        return "pending"  # API hiccup or evicted; stuck rule applies by date
+    status = tx.get("status", {})
+    if not status.get("confirmed"):
+        return "pending"
+    tip = await _btc_tip_height(session)
+    if tip is None:
+        return "pending"
+    return (
+        "completed"
+        if tip - int(status["block_height"]) + 1 >= DEPOSIT_CONFIRMATIONS_BTC
+        else "pending"
+    )
+
+
+async def _outcome_tron(session, w):
+    info = await _post_json(
+        session,
+        "https://api.trongrid.io/wallet/gettransactioninfobyid",
+        {"value": w.txid},
+        headers=_tron_headers(),
+    )
+    ret = (info.get("ret") or [{}])[0].get("contractRet")
+    if ret and ret != "SUCCESS":
+        return "failed"
+    block = info.get("blockNumber")
+    if block is None:
+        return "pending"
+    head = await _tron_head_number(session)
+    if head is None:
+        return "pending"
+    return "completed" if head - int(block) >= DEPOSIT_CONFIRMATIONS_TRON else "pending"
+
+
+async def _outcome_eth(session, w):
+    receipt = await _rpc(session, "eth_getTransactionReceipt", [w.txid])
+    if not receipt:
+        return "pending"
+    if receipt.get("status") == "0x0":
+        return "failed"
+    block = receipt.get("blockNumber")
+    if block is None:
+        return "pending"
+    head_resp = await _rpc(session, "eth_blockNumber", [])
+    head = int(head_resp, 16)
+    return (
+        "completed" if head - int(block, 16) >= DEPOSIT_CONFIRMATIONS_ETH else "pending"
+    )
+
+
+async def _outcome(session, w):
+    if w.network == "BTC":
+        return await _outcome_btc(session, w)
+    if w.network == "TRON":
+        return await _outcome_tron(session, w)
+    if w.network == "ETH":
+        return await _outcome_eth(session, w)
+    return "pending"
+
+
+# -- notifications ----------------------------------------------------------
+
+
+async def _notify(w, key, **fmt):
+    try:
+        user = await datapro.processing_select_all_info_user(w.id_user)
+        lang_code = user.lang_code if user is not None else "en"
+        text = _messages["message"][lang_code][key].format(**fmt)
+        await bot.send_message(w.id_user, text)
+    except TelegramAPIError as exc:
+        logger.debug("Could not notify about withdrawal %s: %s", w.id, exc)
+    except Exception:
+        logger.debug("Withdrawal notification failed", exc_info=True)
+
+
+def _fmt_amount(amount):
+    return format(amount.normalize(), "f")
+
+
+async def _fail_and_notify(w, reason):
+    info = await datapro.processing_fail_withdrawal(w.id)
+    if info is None:
+        return
+    logger.error("withdrawal %s failed (%s); refunded user %s", w.id, reason, w.id_user)
+    await _notify(
+        w,
+        "withdraw_failed",
+        amount=_fmt_amount(w.amount),
+        coin=w.coin,
+        total=_fmt_amount(w.amount + w.fee),
+    )
+
+
+# -- per-row processing ---------------------------------------------------------
+
+
+async def _process_processing(session, wallet, w):
+    try:
+        txid = await _broadcast(session, wallet, w)
+    except chain_signing.InsufficientFunds as exc:
+        await _fail_and_notify(w, f"insufficient hot funds: {exc}")
+        return
+    except Exception as exc:
+        if w.date < date.today():
+            await _fail_and_notify(w, f"stuck unbroadcast: {exc!r}")
+        else:
+            logger.warning(
+                "withdrawal %s broadcast failed (retry later): %r", w.id, exc
+            )
+        return
+    if await datapro.processing_mark_withdrawal_broadcast(w.id, txid):
+        await _notify(
+            w,
+            "withdraw_broadcast",
+            amount=_fmt_amount(w.amount),
+            coin=w.coin,
+            txid=txid,
+        )
+
+
+async def _process_broadcast(session, w):
+    try:
+        outcome = await _outcome(session, w)
+    except Exception as exc:
+        logger.debug("withdrawal %s outcome check failed: %r", w.id, exc)
+        return
+    if outcome == "completed":
+        if await datapro.processing_complete_withdrawal(w.id):
+            await _notify(
+                w,
+                "withdraw_completed",
+                amount=_fmt_amount(w.amount),
+                coin=w.coin,
+            )
+    elif outcome == "failed":
+        await _fail_and_notify(w, "on-chain execution failed")
+    elif (date.today() - w.date).days >= 2:
+        await _fail_and_notify(w, "broadcast unconfirmed for 2+ days")
+
+
+async def _cycle(session):
+    wallet = wallet_hd.get_wallet()
+    if wallet is None:
+        return
+    pending = await datapro.processing_select_pending_withdrawals()
+    for w in pending:
+        try:
+            if w.status == "processing":
+                await _process_processing(session, wallet, w)
+            elif w.status == "broadcast":
+                await _process_broadcast(session, w)
+        except Exception:
+            logger.error("withdrawal %s processing crashed", w.id, exc_info=True)
+
+
+async def while_withdrawals(enabled):
+    """Background loop: broadcast payouts and track confirmations."""
+    logger.info("Withdrawal worker started")
+    session = aiohttp.ClientSession()
+    try:
+        while enabled:
+            try:
+                await _cycle(session)
+            except Exception:
+                logger.error("withdrawal worker cycle failed", exc_info=True)
+            await asyncio.sleep(_POLL_SECONDS)
+    finally:
+        await session.close()

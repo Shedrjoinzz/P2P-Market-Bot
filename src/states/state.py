@@ -79,3 +79,8 @@ class EditOfferTime(StatesGroup):
 class DealAccept(StatesGroup):
     payment = State()
     amount = State()
+
+
+class Withdraw(StatesGroup):
+    amount = State()
+    address = State()

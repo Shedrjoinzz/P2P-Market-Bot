@@ -19,6 +19,7 @@ vectors (bip-utils 2.14.1 outputs for the canonical test mnemonic).
 import hashlib
 import hmac
 import logging
+import secrets
 import unicodedata
 
 from Crypto.Hash import RIPEMD160, keccak
@@ -180,12 +181,12 @@ def _tron_address(priv: int) -> str:
     return _base58check(b"\x41" + addr20)
 
 
-def btc_deposit_address(seed: bytes, index: int) -> str:
-    """P2WPKH address at m/84'/0'/0'/0/index."""
+def btc_deposit_address(seed: bytes, index: int, account: int = 0) -> str:
+    """P2WPKH address at m/84'/0'/account'/0/index."""
     path = [
         84 | _HARDENED,
         0 | _HARDENED,
-        0 | _HARDENED,
+        account | _HARDENED,
         0,
         index,
     ]
@@ -199,28 +200,56 @@ def _eth_address(priv: int) -> str:
     return "0x" + keccak.new(digest_bits=256).update(pub).digest()[-20:].hex()
 
 
-def eth_deposit_address(seed: bytes, index: int) -> str:
-    """Ethereum address at m/44'/60'/0'/0/index (lowercase hex)."""
+def eth_deposit_address(seed: bytes, index: int, account: int = 0) -> str:
+    """Ethereum address at m/44'/60'/account'/0/index (lowercase hex)."""
     path = [
         44 | _HARDENED,
         60 | _HARDENED,
-        0 | _HARDENED,
+        account | _HARDENED,
         0,
         index,
     ]
     return _eth_address(derive_priv(seed, path))
 
 
-def tron_deposit_address(seed: bytes, index: int) -> str:
-    """Tron address at m/44'/195'/0'/0/index."""
+def tron_deposit_address(seed: bytes, index: int, account: int = 0) -> str:
+    """Tron address at m/44'/195'/account'/0/index."""
     path = [
         44 | _HARDENED,
         195 | _HARDENED,
-        0 | _HARDENED,
+        account | _HARDENED,
         0,
         index,
     ]
     return _tron_address(derive_priv(seed, path))
+
+
+def secp256k1_pubkey(priv: int, compressed: bool = True) -> bytes:
+    """Encoded secp256k1 public key for a private scalar."""
+    if compressed:
+        return _ser_p(priv)
+    x, y = _point_mul(priv)
+    return b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big")
+
+
+def sign_digest(priv: int, digest: bytes):
+    """ECDSA-sign a 32-byte digest; return (r, s, recovery_id) low-s.
+
+    Ephemeral k from the OS CSPRNG (``secrets``); recovery id lets
+    Ethereum/Tron verifiers recover the signer. Used for withdrawal
+    signing (BTC segwit via DER encoding by the caller, Tron raw
+    signatures, Ethereum EIP-155).
+    """
+    z = int.from_bytes(digest, "big")
+    k = secrets.randbelow(_N - 1) + 1
+    rx, ry = _point_mul(k)
+    r = rx % _N
+    recid = (ry & 1) | (2 if rx >= _N else 0)
+    s = (pow(k, -1, _N) * (z + r * priv)) % _N
+    if s > _N // 2:
+        s = _N - s
+        recid ^= 1
+    return r, s, recid
 
 
 # Deposit routes: coin -> networks (chains) it can be received on.
@@ -238,6 +267,17 @@ def deposit_networks(coin: str) -> tuple:
     return DEPOSIT_ROUTES.get(coin, ())
 
 
+# BIP44 accounts: 0 = user deposit addresses, 1 = the single hot
+# wallet withdrawals are sent from. Never mix the two spaces.
+HOT_ACCOUNT = 1
+
+_HOT_PATHS = {
+    "BTC": [84 | _HARDENED, 0 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
+    "TRON": [44 | _HARDENED, 195 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
+    "ETH": [44 | _HARDENED, 60 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
+}
+
+
 class HdWallet:
     """Derives per-user deposit addresses from the master mnemonic."""
 
@@ -253,6 +293,21 @@ class HdWallet:
         if network == "ETH" and coin in ("ETH", "USDT"):
             return eth_deposit_address(self._seed, index)
         raise ValueError(f"unsupported deposit route: {coin} on {network}")
+
+    def hot_privkey(self, network: str) -> int:
+        """Private key of the single hot wallet on a chain (for signing)."""
+        return derive_priv(self._seed, _HOT_PATHS[network])
+
+    def hot_address(self, coin: str, network: str) -> str:
+        """The hot wallet address withdrawals are sent from."""
+        priv = self.hot_privkey(network)
+        if network == "BTC":
+            return _btc_address(priv)
+        if network == "TRON":
+            return _tron_address(priv)
+        if network == "ETH":
+            return _eth_address(priv)
+        raise ValueError(f"unsupported hot network: {network}")
 
 
 _wallet: HdWallet | None = None

@@ -1,0 +1,326 @@
+"""User-initiated withdrawals: hot wallet, signing, ledger atomicity.
+
+Covers derivation/signing vectors, chain transaction building and
+signature verification, address validation, repo lifecycle (atomic
+debit, exactly-once refund, state machine), and UI wiring.
+Broadcasting itself is exercised against the pure builders (no live
+network in tests).
+"""
+
+import hashlib
+import os
+import sys
+import unittest
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+
+from Crypto.Hash import keccak
+
+from src.settings.config import WITHDRAW_FEES, WITHDRAW_MIN
+from src.system import chain_signing, wallet_hd
+from tests.dbsupport import AsyncDbTestCase
+
+MNEMONIC = (
+    "abandon abandon abandon abandon abandon abandon abandon "
+    "abandon abandon abandon abandon about"
+)
+TRON_DEST = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH"
+BTC_DEST = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+ETH_DEST = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+USER_ID = 910002
+
+
+def _ecdsa_verify(priv, digest, r, s):
+    z = int.from_bytes(digest, "big")
+    winv = pow(s, -1, wallet_hd._N)
+    point = wallet_hd._point_add(
+        wallet_hd._point_mul((z * winv) % wallet_hd._N),
+        wallet_hd._point_mul((r * winv) % wallet_hd._N, wallet_hd._point_mul(priv)),
+    )
+    return point is not None and point[0] % wallet_hd._N == r
+
+
+class HotWalletTests(unittest.TestCase):
+    def setUp(self):
+        self.wallet = wallet_hd.HdWallet(MNEMONIC)
+
+    def test_hot_addresses_distinct_from_user_accounts(self):
+        self.assertNotEqual(
+            self.wallet.hot_address("BTC", "BTC"), self.wallet.address("BTC", "BTC", 0)
+        )
+        self.assertNotEqual(
+            self.wallet.hot_address("USDT", "TRON"),
+            self.wallet.address("USDT", "TRON", 0),
+        )
+        self.assertNotEqual(
+            self.wallet.hot_address("ETH", "ETH"),
+            self.wallet.address("ETH", "ETH", 0),
+        )
+
+    def test_hot_addresses_valid_and_privkeys_in_range(self):
+        for coin, network in (("BTC", "BTC"), ("USDT", "TRON"), ("ETH", "ETH")):
+            priv = self.wallet.hot_privkey(network)
+            self.assertTrue(0 < priv < wallet_hd._N)
+            self.assertTrue(
+                chain_signing.validate_address(
+                    network, self.wallet.hot_address(coin, network)
+                )
+            )
+
+    def test_user_derivation_unchanged(self):
+        self.assertEqual(self.wallet.address("BTC", "BTC", 0), BTC_DEST)
+        self.assertEqual(self.wallet.address("USDT", "TRON", 0), TRON_DEST)
+        self.assertEqual(self.wallet.address("ETH", "ETH", 0), ETH_DEST)
+
+    def test_account_parameter_isolation(self):
+        # hot (account 1) must not collide with any user index (account 0)
+        hot = self.wallet.hot_address("BTC", "BTC")
+        for idx in range(5):
+            self.assertNotEqual(hot, self.wallet.address("BTC", "BTC", idx))
+
+
+class SigningTests(unittest.TestCase):
+    def test_sign_digest_low_s_and_verifiable(self):
+        for i in range(5):
+            priv = 10**30 + i * 7919
+            digest = hashlib.sha256(f"msg{i}".encode()).digest()
+            r, s, recid = wallet_hd.sign_digest(priv, digest)
+            self.assertLessEqual(s, wallet_hd._N // 2)
+            self.assertIn(recid, (0, 1, 2, 3))
+            self.assertTrue(_ecdsa_verify(priv, digest, r, s))
+
+
+class AddressValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.wallet = wallet_hd.HdWallet(MNEMONIC)
+
+    def test_btc_validation(self):
+        self.assertTrue(chain_signing.validate_address("BTC", BTC_DEST))
+        corrupted = BTC_DEST[:-1] + ("q" if BTC_DEST[-1] != "q" else "p")
+        self.assertFalse(chain_signing.validate_address("BTC", corrupted))
+        self.assertFalse(chain_signing.validate_address("BTC", "bc1qinvalid"))
+
+    def test_tron_validation(self):
+        self.assertTrue(chain_signing.validate_address("TRON", TRON_DEST))
+        self.assertFalse(chain_signing.validate_address("TRON", TRON_DEST[:-1] + "1"))
+
+    def test_eth_validation(self):
+        self.assertTrue(chain_signing.validate_address("ETH", ETH_DEST))
+        self.assertFalse(chain_signing.validate_address("ETH", "0xZZZ"))
+        self.assertFalse(chain_signing.validate_address("ETH", ETH_DEST[2:]))
+
+    def test_unknown_network_rejected(self):
+        self.assertFalse(chain_signing.validate_address("DOGE", "whatever"))
+
+    def test_btc_scriptpubkey(self):
+        self.assertEqual(
+            chain_signing.btc_address_to_scriptpubkey(BTC_DEST).hex(),
+            "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2",
+        )
+        # Genesis-block P2PKH address (independently famous + valid).
+        script = chain_signing.btc_address_to_scriptpubkey(
+            "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
+        )
+        self.assertEqual(
+            script.hex(),
+            "76a91462e907b15cbf27d5425399ebf6f0fb50ebb88f1888ac",
+        )
+
+
+class BtcTxBuildingTests(unittest.TestCase):
+    def test_build_and_verify(self):
+        wallet = wallet_hd.HdWallet(MNEMONIC)
+        priv = wallet.hot_privkey("BTC")
+        built = chain_signing.build_btc_tx(
+            priv,
+            [
+                {"txid": "aa" * 32, "vout": 0, "value": 50000},
+                {"txid": "bb" * 32, "vout": 1, "value": 80000},
+            ],
+            BTC_DEST,
+            40000,
+            10,
+        )
+        self.assertEqual(len(built["inputs"]), 1)  # largest UTXO covers it
+        self.assertGreater(built["fee_sat"], 0)
+        total_in = sum(u["value"] for u in built["inputs"])
+        self.assertGreaterEqual(total_in - built["fee_sat"], 40000)
+        for digest, r, s in built["signatures"]:
+            self.assertTrue(_ecdsa_verify(priv, digest, r, s))
+
+    def test_insufficient_utxos(self):
+        wallet = wallet_hd.HdWallet(MNEMONIC)
+        with self.assertRaises(chain_signing.InsufficientFunds):
+            chain_signing.build_btc_tx(
+                wallet.hot_privkey("BTC"),
+                [{"txid": "aa" * 32, "vout": 0, "value": 1000}],
+                BTC_DEST,
+                40000,
+                10,
+            )
+
+
+class EthTxBuildingTests(unittest.TestCase):
+    def test_rlp_vectors(self):
+        self.assertEqual(chain_signing.rlp_encode(b"").hex(), "80")
+        self.assertEqual(chain_signing.rlp_encode(b"dog").hex(), "83646f67")
+        self.assertEqual(chain_signing.rlp_encode([]).hex(), "c0")
+        self.assertEqual(chain_signing.rlp_encode(1024).hex(), "820400")
+        self.assertEqual(chain_signing.rlp_encode(15).hex(), "0f")
+
+    def test_eth_tx_building(self):
+        wallet = wallet_hd.HdWallet(MNEMONIC)
+        raw, txid = chain_signing.build_eth_tx(
+            wallet.hot_privkey("ETH"),
+            5,
+            20_000_000_000,
+            21000,
+            ETH_DEST,
+            10**18,
+        )
+        expect = "0x" + keccak.new(digest_bits=256).update(raw).digest().hex()
+        self.assertEqual(txid, expect)
+        self.assertGreater(len(raw), 80)
+
+    def test_erc20_calldata(self):
+        data = chain_signing.eth_transfer_data(ETH_DEST, 1234567)
+        self.assertEqual(data[:4].hex(), "a9059cbb")
+        self.assertEqual(
+            data[4:36].hex(),
+            "0000000000000000000000009858effd232b4033e47d90003d41ec34ecaeda94",
+        )
+        self.assertEqual(int.from_bytes(data[36:], "big"), 1234567)
+
+
+class TronSigningTests(unittest.TestCase):
+    def test_tron_sign(self):
+        wallet = wallet_hd.HdWallet(MNEMONIC)
+        priv = wallet.hot_privkey("TRON")
+        raw_data = "0a020801" + "ab" * 20
+        sig_hex = chain_signing.tron_sign(priv, raw_data)
+        self.assertEqual(len(sig_hex), 130)
+        r = int(sig_hex[:64], 16)
+        s = int(sig_hex[64:128], 16)
+        v = int(sig_hex[128:], 16)
+        self.assertIn(v, (27, 28, 29, 30))
+        digest = hashlib.sha256(bytes.fromhex(raw_data)).digest()
+        self.assertTrue(_ecdsa_verify(priv, digest, r, s))
+
+    def test_tron_hex_address(self):
+        wallet = wallet_hd.HdWallet(MNEMONIC)
+        hex_addr = chain_signing.tron_hex_address(wallet.hot_address("USDT", "TRON"))
+        self.assertTrue(hex_addr.startswith("41"))
+        self.assertEqual(len(hex_addr), 42)
+
+
+class FeeConfigTests(unittest.TestCase):
+    def test_fee_config(self):
+        self.assertEqual(WITHDRAW_FEES[("BTC", "BTC")], Decimal("0.0001"))
+        self.assertEqual(WITHDRAW_FEES[("USDT", "TRON")], Decimal("0.1"))
+        self.assertEqual(WITHDRAW_FEES[("ETH", "ETH")], Decimal("0.00042"))
+        self.assertEqual(WITHDRAW_FEES[("USDT", "ETH")], Decimal("1.0"))
+        self.assertGreater(WITHDRAW_MIN["BTC"], WITHDRAW_FEES[("BTC", "BTC")])
+        self.assertEqual(WITHDRAW_MIN["USDT"], Decimal("1"))
+        self.assertEqual(WITHDRAW_MIN["ETH"], Decimal("0.002"))
+
+
+class WithdrawalRepoTests(AsyncDbTestCase):
+    async def _seed(self):
+        from src.database.model import Models
+
+        await self._insert(
+            Models.Users,
+            id_user=USER_ID,
+            username="wd_user",
+            date=date.today(),
+            lang_code="en",
+        )
+        await self._set_balance("100", user=USER_ID, crypto="USDT")
+
+    async def _balance(self):
+        from src.database.dbase import DExecute
+
+        return Decimal(str(await DExecute.select_one_balance_user(USER_ID, "USDT")))
+
+    async def test_lifecycle_and_no_refund_after_completion(self):
+        from src.database.dbase import DExecute
+
+        await self._seed()
+        fee = WITHDRAW_FEES[("USDT", "TRON")]
+        wid = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("10"), fee
+        )
+        self.assertIsNotNone(wid)
+        self.assertEqual(await self._balance(), Decimal("100") - 10 - fee)
+
+        self.assertTrue(await DExecute.mark_withdrawal_broadcast(wid, "txid123"))
+        self.assertFalse(await DExecute.mark_withdrawal_broadcast(wid, "txid456"))
+        self.assertTrue(await DExecute.complete_withdrawal(wid))
+        self.assertFalse(await DExecute.complete_withdrawal(wid))
+        self.assertIsNone(await DExecute.fail_withdrawal(wid))
+        self.assertEqual(await self._balance(), Decimal("100") - 10 - fee)
+
+    async def test_fail_refunds_exactly_once(self):
+        from src.database.dbase import DExecute
+
+        await self._seed()
+        wid = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("5"), Decimal("0.1")
+        )
+        self.assertIsNotNone(wid)
+        info = await DExecute.fail_withdrawal(wid)
+        self.assertIsNotNone(info)
+        self.assertEqual(info.status, "processing")
+        self.assertEqual(await self._balance(), Decimal("100"))
+        self.assertIsNone(await DExecute.fail_withdrawal(wid))
+        self.assertEqual(await self._balance(), Decimal("100"))
+
+    async def test_insufficient_balance_creates_nothing(self):
+        from src.database.dbase import DExecute
+
+        await self._seed()
+        wid = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("1000"), Decimal("0.1")
+        )
+        self.assertIsNone(wid)
+        self.assertEqual(await self._balance(), Decimal("100"))
+
+
+class UiWiringTests(unittest.TestCase):
+    def test_withdraw_keyboards(self):
+        from src.handlers.keyboards.inline_keyboards import (
+            withdraw_coins_keyboard,
+            withdraw_networks_keyboard,
+        )
+
+        callbacks = {
+            b.callback_data
+            for row in withdraw_coins_keyboard("en").inline_keyboard
+            for b in row
+        }
+        self.assertEqual(
+            callbacks,
+            {"withdraw_coin_BTC", "withdraw_coin_USDT", "withdraw_coin_ETH"},
+        )
+        net_callbacks = {
+            b.callback_data
+            for row in withdraw_networks_keyboard("USDT", "en").inline_keyboard
+            for b in row
+        }
+        self.assertEqual(
+            net_callbacks, {"withdraw_net_USDT_TRON", "withdraw_net_USDT_ETH"}
+        )
+
+    def test_admin_hotwallet_command_registered(self):
+        from src.handlers.user.admin import router
+
+        self.assertGreaterEqual(len(router.message.handlers), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

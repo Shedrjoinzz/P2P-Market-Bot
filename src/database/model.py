@@ -173,6 +173,19 @@ class OrderInfo(NamedTuple):
     updated_at: datetime | None
 
 
+class WithdrawalInfo(NamedTuple):
+    id: int
+    id_user: int | None
+    coin: str | None
+    network: str | None
+    address: str | None
+    amount: Decimal | None
+    fee: Decimal | None
+    txid: str | None
+    status: str | None
+    date: date | None
+
+
 class DepositTxInfo(NamedTuple):
     id: int
     txid: str | None
@@ -398,3 +411,22 @@ class Models:
         __table_args__ = (
             UniqueConstraint("txid", "network", name="uq_deposit_tx_network"),
         )
+
+    class Withdrawals(Base):
+        """User-initiated instant withdrawal from the hot wallet.
+
+        status: processing (debited, awaiting broadcast) -> broadcast
+        (txid known) -> completed | failed (refunded exactly once).
+        """
+
+        __tablename__ = "withdrawals"
+        id = Column(Integer, primary_key=True)
+        id_user = Column(BigInteger, nullable=False)
+        coin = Column(Text, nullable=False)
+        network = Column(Text, nullable=False)
+        address = Column(Text, nullable=False)
+        amount = Column(Numeric(precision=18, scale=8), nullable=False)
+        fee = Column(Numeric(precision=18, scale=8), nullable=False)
+        txid = Column(Text)
+        status = Column(Text, nullable=False)
+        date = Column(Date, nullable=False)

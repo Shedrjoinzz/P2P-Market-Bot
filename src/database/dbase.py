@@ -17,7 +17,16 @@ from .model import (
 from .orders_repo import OrdersRepo
 from .payments_repo import PaymentsRepo
 from .users_repo import UsersRepo
+from .withdrawals_repo import WithdrawalsRepo
 
 
-class DExecute(UsersRepo, PaymentsRepo, AdsRepo, OrdersRepo, ListingRepo, DepositsRepo):
+class DExecute(
+    UsersRepo,
+    PaymentsRepo,
+    AdsRepo,
+    OrdersRepo,
+    ListingRepo,
+    DepositsRepo,
+    WithdrawalsRepo,
+):
     """All DB operations, grouped by aggregate in the *_repo modules."""

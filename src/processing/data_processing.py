@@ -381,3 +381,27 @@ async def processing_record_deposit_tx(
 
 async def processing_credit_deposit_tx(deposit_tx_id: int):
     return await DExecute.credit_deposit_tx(deposit_tx_id)
+
+
+async def processing_create_withdrawal(
+    id_user: int, coin: str, network: str, address: str, amount, fee
+) -> int | None:
+    return await DExecute.create_withdrawal(
+        id_user, coin, network, address, amount, fee
+    )
+
+
+async def processing_select_pending_withdrawals() -> list:
+    return await DExecute.select_pending_withdrawals()
+
+
+async def processing_mark_withdrawal_broadcast(withdrawal_id: int, txid: str) -> bool:
+    return await DExecute.mark_withdrawal_broadcast(withdrawal_id, txid)
+
+
+async def processing_complete_withdrawal(withdrawal_id: int) -> bool:
+    return await DExecute.complete_withdrawal(withdrawal_id)
+
+
+async def processing_fail_withdrawal(withdrawal_id: int):
+    return await DExecute.fail_withdrawal(withdrawal_id)

@@ -3,6 +3,37 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from src.filters.filter import crypto_rate_from_map, filter_decimal
 from src.system.message_system import _messages
 
+_WITHDRAW_NETWORKS = {"USDT": ("TRON", "ETH")}
+
+
+def withdraw_network_label(coin: str, network: str) -> str:
+    if coin == "USDT" and network == "TRON":
+        return "TRON (TRC-20)"
+    if coin == "USDT" and network == "ETH":
+        return "Ethereum (ERC-20)"
+    return network
+
+
+def withdraw_coins_keyboard(lang_code: str):
+    builder = _MarkupBuilder()
+    for coin in ("BTC", "USDT", "ETH"):
+        builder.add(
+            InlineKeyboardButton(text=coin, callback_data=f"withdraw_coin_{coin}")
+        )
+    return builder.build()
+
+
+def withdraw_networks_keyboard(coin: str, lang_code: str):
+    builder = _MarkupBuilder()
+    for network in _WITHDRAW_NETWORKS.get(coin, ()):
+        builder.add(
+            InlineKeyboardButton(
+                text=withdraw_network_label(coin, network),
+                callback_data=f"withdraw_net_{coin}_{network}",
+            )
+        )
+    return builder.build()
+
 
 class _MarkupBuilder:
     """Collects buttons with aiogram 2 ``add``/``insert`` packing semantics.
@@ -180,7 +211,7 @@ async def selection_wallet(lang_code):
         text=_messages["button"][lang_code]["deposit"], callback_data="deposit"
     )
     in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["withdraw"], callback_data="withdraw"
+        text=_messages["button"][lang_code]["withdraw"], callback_data="withdraw_"
     )
     in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="back_menu"

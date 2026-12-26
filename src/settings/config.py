@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -80,6 +81,28 @@ ETH_RPC_URL: str = (
 DEPOSIT_CONFIRMATIONS_BTC = 3
 DEPOSIT_CONFIRMATIONS_TRON = 20
 DEPOSIT_CONFIRMATIONS_ETH = 12
+
+# Instant withdrawals from the hot wallet (see withdrawal_worker).
+# Disabled by default: enable only after funding the hot addresses
+# (see /hotwallet) -- every withdrawal pays a FLAT fee on top of the
+# amount (charged to the user's balance); the actual network fee is
+# paid from the hot wallet and the difference is house P&L.
+WITHDRAWALS_ENABLED: bool = (
+    os.getenv("WITHDRAWALS_ENABLED", "").strip().lower() == "true"
+)
+
+
+WITHDRAW_FEES: dict = {
+    ("BTC", "BTC"): Decimal("0.0001"),
+    ("USDT", "TRON"): Decimal("0.1"),
+    ("ETH", "ETH"): Decimal("0.00042"),
+    ("USDT", "ETH"): Decimal("1.0"),
+}
+WITHDRAW_MIN: dict = {
+    "BTC": Decimal("0.0003"),
+    "USDT": Decimal("1"),
+    "ETH": Decimal("0.002"),
+}
 
 
 def _build_database_url() -> str | None:
