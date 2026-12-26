@@ -1,9 +1,8 @@
 import logging
 
-from aiogram import types
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
 
-from loader import dp
+from loader import router
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
 from src.system.message_system import _messages
@@ -11,7 +10,7 @@ from src.system.message_system import _messages
 logger = logging.getLogger(__name__)
 
 
-@dp.callback_query_handler(text="sell")
+@router.callback_query(F.data == "sell")
 async def sell_crypto(call: types.CallbackQuery):
     logger.debug("sell menu opened")
     user = await datapro.processing_select_all_info_user(call.from_user.id)
@@ -21,7 +20,7 @@ async def sell_crypto(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="p2pSellType_"))
+@router.callback_query(F.data.startswith("p2pSellType_"))
 async def sell_pay(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
     p2p_currency = await datapro.processing_select_user_p2p_market(call.from_user.id)
@@ -48,7 +47,7 @@ async def sell_pay(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="p2pTypePayments_"))
+@router.callback_query(F.data.startswith("p2pTypePayments_"))
 async def give_offers_users(call: types.CallbackQuery):
     call_data = call.data.split("_")
     user = await datapro.processing_select_all_info_user(call.from_user.id)

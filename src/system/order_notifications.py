@@ -24,12 +24,15 @@ async def notify_order_event(order, recipient_id: int, text_key: str) -> None:
         user = await datapro.processing_select_all_info_user(recipient_id)
         lang_code = user.lang_code if user is not None else "en"
         text = _messages["message"][lang_code][text_key].format(order_id=order.id)
-        markup = types.InlineKeyboardMarkup()
-        markup.add(
-            types.InlineKeyboardButton(
-                text=_messages["button"][lang_code]["open_order"],
-                callback_data=f"viewOrder_{order.id}",
-            )
+        markup = types.InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    types.InlineKeyboardButton(
+                        text=_messages["button"][lang_code]["open_order"],
+                        callback_data=f"viewOrder_{order.id}",
+                    )
+                ]
+            ]
         )
         await bot.send_message(recipient_id, text, reply_markup=markup)
     except exceptions.TelegramAPIError:

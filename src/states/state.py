@@ -1,4 +1,22 @@
-from aiogram.dispatcher.filters.state import State, StatesGroup
+from contextlib import asynccontextmanager
+
+from aiogram.fsm.state import State, StatesGroup
+
+
+@asynccontextmanager
+async def fsm_data(state):
+    """aiogram 3 replacement for the v2 ``state.proxy()`` pattern.
+
+    Loads the FSM data dict, yields it for mutation, and saves it back
+    on exit -- including early return/exception exits, matching v2
+    proxy semantics exactly (handlers rely on writes persisting even
+    when the block returns early).
+    """
+    data = await state.get_data()
+    try:
+        yield data
+    finally:
+        await state.set_data(data)
 
 
 class AdvertisementState(StatesGroup):

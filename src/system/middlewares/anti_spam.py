@@ -1,5 +1,9 @@
 """Anti-flood + ban middleware for both callback queries and text messages.
 
+Registered separately on the message and callback_query observers
+(see main.py). Returning without calling the next handler swallows
+the update (the aiogram 3 way; v2 raised CancelHandler).
+
 Previously only ``on_process_callback_query`` was implemented, so every
 text/FSM message handler bypassed both throttling and ban checks, and a
 ban was only lifted when checked on its exact expiry day.
@@ -7,13 +11,11 @@ ban was only lifted when checked on its exact expiry day.
 
 import asyncio
 import logging
+import time
 
-from aiogram import types
-from aiogram.dispatcher.handler import CancelHandler, current_handler
-from aiogram.dispatcher.middlewares import BaseMiddleware
-from aiogram.utils.exceptions import TelegramAPIError, Throttled
+from aiogram import BaseMiddleware
+from aiogram.exceptions import TelegramAPIError
 
-from loader import dp
 from src.processing import data_processing as datapro
 from src.system.ban_system import is_ban_user
 from src.system.message_system import _messages
@@ -22,28 +24,23 @@ logger = logging.getLogger(__name__)
 
 
 class ThrottlingMiddleware(BaseMiddleware):
+    """Per-user rate limit + ban enforcement, one instance per event kind.
 
-    def __init__(self, limit=2, key_prefix="antiflood"):
+    Throttle buckets are keyed by (user_id, kind): a user may perform
+    one action per ``limit`` seconds per event kind. The first call
+    sets the bucket; calls inside the window are notified (up to 5
+    times), slept out, and dropped. aiogram 3 has no built-in
+    ``Dispatcher.throttle``, hence the local bucket dict.
+    """
+
+    def __init__(self, kind="message", limit=2, key_prefix="antiflood"):
+        super().__init__()
+        self.kind = kind
         self.rate_limit = limit
         self.prefix = key_prefix
-        super().__init__()
+        self._buckets: dict = {}
 
     # -- helpers ---------------------------------------------------------
-
-    def _limit_and_key(self):
-        try:
-            handler = current_handler.get()
-        except LookupError:
-            handler = None
-        if handler:
-            limit = getattr(handler, "throttling_rate_limit", self.rate_limit)
-            key = getattr(
-                handler, "throttling_key", f"{self.prefix}_{handler.__name__}"
-            )
-        else:
-            limit = self.rate_limit
-            key = f"{self.prefix}_message"
-        return limit, key
 
     def _text(self, lang_code, key):
         messages = _messages.get("message", {})
@@ -73,74 +70,69 @@ class ThrottlingMiddleware(BaseMiddleware):
             text += f"\n\n<b>Description ban:</b>\n<i>-{info_ban.discription}</i>"
         return text
 
-    async def _throttle(self, lang_code, notify, user_id):
-        """Return True if allowed; on throttle, notify + sleep and return False."""
-        dispatcher = dp.get_current()
-        limit, key = self._limit_and_key()
-        try:
-            # user_id is explicit: Dispatcher.throttle would otherwise fall
-            # back to the current-user context var. Equivalent bucket under
-            # aiogram 2.25, but no reliance on context-var timing here.
-            await dispatcher.throttle(key, rate=limit, user_id=user_id)
-            return True
-        except Throttled as throttled:
-            if throttled.exceeded_count <= 5:
-                await notify(self._text(lang_code, "time_take_user"))
-            delta = max(throttled.rate - throttled.delta, 0)
-            await asyncio.sleep(delta)
-            return False
+    async def _notify(self, event, text):
+        if self.kind == "callback":
+            await event.answer(text, show_alert=True)
+        else:
+            await event.answer(text)
 
-    # -- hooks -----------------------------------------------------------
-
-    async def on_process_callback_query(self, call: types.CallbackQuery, data: dict):
-        lang = await self._resolve_lang(
-            call.from_user.id, getattr(call.from_user, "language_code", None)
-        )
-
-        ban_text = await self._active_ban_text(call.from_user.id, lang)
-        if ban_text is not None:
-            shown = False
-            # Inline-message callbacks have call.message=None; media
-            # messages cannot be text-edited. Fall back to callback answer.
-            if call.message is not None:
-                try:
-                    await call.message.edit_text(ban_text)
-                    shown = True
-                except TelegramAPIError as exc:
-                    logger.debug(
-                        "Could not show ban message by editing callback message: %s",
-                        exc,
-                    )
-            if not shown:
-                try:
-                    await call.answer(ban_text, show_alert=True)
-                except TelegramAPIError as exc:
-                    logger.debug(
-                        "Could not show ban message in callback answer: %s", exc
-                    )
-            raise CancelHandler()
-
-        async def notify(text):
-            await call.answer(text, show_alert=True)
-
-        if not await self._throttle(lang, notify, call.from_user.id):
-            raise CancelHandler()
-
-    async def on_process_message(self, message: types.Message, data: dict):
-        lang = await self._resolve_lang(
-            message.from_user.id, getattr(message.from_user, "language_code", None)
-        )
-
-        ban_text = await self._active_ban_text(message.from_user.id, lang)
-        if ban_text is not None:
+    async def _notify_ban(self, event, ban_text):
+        if self.kind != "callback":
             try:
-                await message.answer(ban_text)
+                await event.answer(ban_text)
             except TelegramAPIError as exc:
                 logger.debug("Could not show ban message in message answer: %s", exc)
-            raise CancelHandler()
+            return
+        shown = False
+        # Inline-message callbacks have event.message=None; media
+        # messages cannot be text-edited. Fall back to callback answer.
+        if event.message is not None:
+            try:
+                await event.message.edit_text(ban_text)
+                shown = True
+            except TelegramAPIError as exc:
+                logger.debug(
+                    "Could not show ban message by editing callback message: %s",
+                    exc,
+                )
+        if not shown:
+            try:
+                await event.answer(ban_text, show_alert=True)
+            except TelegramAPIError as exc:
+                logger.debug("Could not show ban message in callback answer: %s", exc)
 
-        async def notify(text):
-            await message.answer(text)
+    async def _throttle(self, lang_code, event, user_id):
+        """Return True if allowed; on throttle, notify + sleep and return False."""
+        key = (user_id, self.kind)
+        now = time.monotonic()
+        last, exceeded = self._buckets.get(key, (0.0, 0))
+        delta = now - last
+        if delta >= self.rate_limit:
+            self._buckets[key] = (now, 0)
+            return True
+        exceeded += 1
+        self._buckets[key] = (last, exceeded)
+        if exceeded <= 5:
+            try:
+                await self._notify(event, self._text(lang_code, "time_take_user"))
+            except TelegramAPIError as exc:
+                logger.debug("Could not show throttle notice: %s", exc)
+        await asyncio.sleep(max(self.rate_limit - delta, 0))
+        return False
 
-        if not await self._throttle(lang, notify, message.from_user.id):
-            raise CancelHandler()
+    # -- entry point -----------------------------------------------------
+
+    async def __call__(self, handler, event, data):
+        user_id = event.from_user.id
+        lang = await self._resolve_lang(
+            user_id, getattr(event.from_user, "language_code", None)
+        )
+
+        ban_text = await self._active_ban_text(user_id, lang)
+        if ban_text is not None:
+            await self._notify_ban(event, ban_text)
+            return None
+
+        if not await self._throttle(lang, event, user_id):
+            return None
+        return await handler(event, data)

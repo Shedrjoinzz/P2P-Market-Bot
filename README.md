@@ -1,6 +1,6 @@
 # P2P Market Bot
 
-Telegram-бот P2P-обмена криптовалюты (aiogram 2, PostgreSQL, SQLAlchemy async).
+Telegram-бот P2P-обмена криптовалюты (aiogram 3, PostgreSQL, SQLAlchemy async).
 
 ## Быстрый старт
 
@@ -227,5 +227,5 @@ SQLite-базе и моках aiogram-апдейтов.
   «Выплатить покупателю» / «Вернуть продавцу». Контрагент получает
   уведомление при каждой смене статуса сделки (оплата, завершение,
   отмена, спор, истечение).
-- Стек на aiogram 2 (EOL); миграция на aiogram 3 — отдельная задача.
+- Стек на aiogram 3.24; FSM в Redis при заданном `REDIS_URL`, иначе в памяти.
 - `manual.txt` — устаревший список зависимостей, используйте `requirements.txt`.

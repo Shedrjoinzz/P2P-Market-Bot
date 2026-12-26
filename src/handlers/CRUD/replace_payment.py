@@ -1,15 +1,15 @@
-from aiogram import types
-from aiogram.dispatcher.filters import Text
-from aiogram.dispatcher.storage import FSMContext
+from aiogram import F, types
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
 
-from loader import dp
+from loader import router
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
-from src.states.state import EditTitlePayment
+from src.states.state import EditTitlePayment, fsm_data
 from src.system.message_system import _messages
 
 
-@dp.callback_query_handler(Text(startswith="editPayment_"))
+@router.callback_query(F.data.startswith("editPayment_"))
 async def call_edit_payment(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(EditTitlePayment.id_payment.state)
 
@@ -21,12 +21,12 @@ async def call_edit_payment(call: types.CallbackQuery, state: FSMContext):
         await datapro.processing_select_payment_info(call.from_user.id, _id_payment)
         is None
     ):
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["payment_not_found"], show_alert=True
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["id_payment"] = _id_payment
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
@@ -37,7 +37,7 @@ async def call_edit_payment(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.message_handler(state=EditTitlePayment.id_payment)
+@router.message(StateFilter(EditTitlePayment.id_payment))
 async def message_new_title(message: types.Message, state: FSMContext):
     payment_title = message.text
 
@@ -51,13 +51,13 @@ async def message_new_title(message: types.Message, state: FSMContext):
     if len(payment_title) > 20:
         payment_title = message.text[:20]
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _id_payment = data["id_payment"]
         await datapro.processing_update_payment_title(
             message.from_user.id, _id_payment, payment_title
         )
 
-    await state.finish()
+    await state.clear()
 
     await message.answer(
         _messages["message"][user.lang_code]["p2p_payment"],
@@ -67,9 +67,9 @@ async def message_new_title(message: types.Message, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(text="cancel_edit_payment", state=EditTitlePayment)
+@router.callback_query(F.data == "cancel_edit_payment", StateFilter(EditTitlePayment))
 async def cancel_edit_payment(call: types.CallbackQuery, state: FSMContext):
-    await state.finish()
+    await state.clear()
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 

@@ -17,10 +17,10 @@ Replies are localized via _messages using the admin's stored language.
 import logging
 import re
 
-from aiogram import exceptions, types
-from aiogram.dispatcher.filters import Text
+from aiogram import F, exceptions, types
+from aiogram.filters import Command
 
-from loader import dp
+from loader import router
 from src.processing import data_processing as datapro
 from src.settings.config import ADMIN_IDS
 from src.system.message_system import _messages
@@ -51,7 +51,7 @@ async def _messages_for(user_id: int) -> dict:
     return _messages["message"][await _lang_code_for(user_id)]
 
 
-@dp.message_handler(commands=["addcoin"])
+@router.message(Command("addcoin"))
 async def call_add_coin(message: types.Message):
     if not _is_admin(message.from_user.id):
         logger.debug("addcoin from non-admin %s ignored", message.from_user.id)
@@ -86,7 +86,7 @@ async def call_add_coin(message: types.Message):
     )
 
 
-@dp.message_handler(commands=["delcoin"])
+@router.message(Command("delcoin"))
 async def call_del_coin(message: types.Message):
     if not _is_admin(message.from_user.id):
         logger.debug("delcoin from non-admin %s ignored", message.from_user.id)
@@ -101,7 +101,7 @@ async def call_del_coin(message: types.Message):
     return await message.answer(messages["admin_coin_not_listed"].format(coin=symbol))
 
 
-@dp.message_handler(commands=["coins"])
+@router.message(Command("coins"))
 async def call_coins(message: types.Message):
     if not _is_admin(message.from_user.id):
         logger.debug("coins from non-admin %s ignored", message.from_user.id)
@@ -124,27 +124,30 @@ async def _disputes_view(lang_code: str):
         return messages["admin_no_disputes"], None
     buttons = _messages["button"][lang_code]
     lines = []
-    markup = types.InlineKeyboardMarkup(row_width=2)
+    rows = []
     for order in orders:
         lines.append(
             f"#{order.id} • {order.count} {order.crypto} • "
             f"{order.amount_fiat} {order.currency} • "
             f"{order.seller_id} → {order.buyer_id}"
         )
-        markup.add(
-            types.InlineKeyboardButton(
-                text=buttons["dispute_release_buyer"],
-                callback_data=f"resolveRelease_{order.id}",
-            ),
-            types.InlineKeyboardButton(
-                text=buttons["dispute_refund_seller"],
-                callback_data=f"resolveRefund_{order.id}",
-            ),
+        rows.append(
+            [
+                types.InlineKeyboardButton(
+                    text=buttons["dispute_release_buyer"],
+                    callback_data=f"resolveRelease_{order.id}",
+                ),
+                types.InlineKeyboardButton(
+                    text=buttons["dispute_refund_seller"],
+                    callback_data=f"resolveRefund_{order.id}",
+                ),
+            ]
         )
+    markup = types.InlineKeyboardMarkup(inline_keyboard=rows)
     return messages["admin_disputes_title"] + "\n\n" + "\n".join(lines), markup
 
 
-@dp.message_handler(commands=["disputes"])
+@router.message(Command("disputes"))
 async def call_disputes(message: types.Message):
     if not _is_admin(message.from_user.id):
         logger.debug("disputes from non-admin %s ignored", message.from_user.id)
@@ -189,11 +192,11 @@ async def _resolve_dispute(call: types.CallbackQuery, outcome: str) -> None:
         logger.debug("Disputes list refresh failed for order %s", order_id)
 
 
-@dp.callback_query_handler(Text(startswith="resolveRelease_"))
+@router.callback_query(F.data.startswith("resolveRelease_"))
 async def call_resolve_release(call: types.CallbackQuery):
     await _resolve_dispute(call, "release")
 
 
-@dp.callback_query_handler(Text(startswith="resolveRefund_"))
+@router.callback_query(F.data.startswith("resolveRefund_"))
 async def call_resolve_refund(call: types.CallbackQuery):
     await _resolve_dispute(call, "refund")

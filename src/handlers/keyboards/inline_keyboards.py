@@ -4,8 +4,40 @@ from src.filters.filter import crypto_rate_from_map, filter_decimal
 from src.system.message_system import _messages
 
 
+class _MarkupBuilder:
+    """Collects buttons with aiogram 2 ``add``/``insert`` packing semantics.
+
+    aiogram 3 ``InlineKeyboardMarkup`` only accepts a ready-made
+    ``inline_keyboard`` grid (no ``row_width``/``add``/``insert``).
+    This builder reproduces the v2 layout exactly: buttons flow into
+    the last row while it has fewer than ``row_width`` buttons, then a
+    new row starts. Call ``.build()`` to get the markup.
+    """
+
+    def __init__(self, row_width: int = 1):
+        self.row_width = row_width
+        self.rows: list[list] = []
+
+    def _push(self, button):
+        if not self.rows or len(self.rows[-1]) >= self.row_width:
+            self.rows.append([])
+        self.rows[-1].append(button)
+        return self
+
+    def add(self, *buttons):
+        for button in buttons:
+            self._push(button)
+        return self
+
+    def insert(self, button):
+        return self._push(button)
+
+    def build(self):
+        return InlineKeyboardMarkup(inline_keyboard=self.rows)
+
+
 async def main_menu(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["wallet"], callback_data="wallet"
     )
@@ -17,13 +49,13 @@ async def main_menu(lang_code):
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 # i[0].advertisement - это статус объявление (снят - публикован -> False - True)
 # i[0].status - это включение торгов (выключены - включены -> False - True)
 async def market_menu(lang_code, datapro, id_user):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_buy"], callback_data="buy"
     )
@@ -75,11 +107,11 @@ async def market_menu(lang_code, datapro, id_user):
     inline_markup.add(in5)
     inline_markup.add(in6)
     inline_markup.add(in7)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def market_payment_currency(lang_code, currency_market):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["currency_p2p_market"].format(
             currency_market
@@ -96,11 +128,11 @@ async def market_payment_currency(lang_code, currency_market):
     inline_markup.add(in1)
     inline_markup.add(in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def crypto_deposit(lang_code, datapro):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     for cryptocurrency in await datapro.processing_select_listing_crypto():
         in1 = InlineKeyboardButton(
             text=str(cryptocurrency), callback_data=f"deposit_{cryptocurrency}"
@@ -110,11 +142,11 @@ async def crypto_deposit(lang_code, datapro):
         text=_messages["button"][lang_code]["back"], callback_data="back_menu"
     )
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def selection_wallet(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["deposit"], callback_data="deposit"
     )
@@ -126,11 +158,11 @@ async def selection_wallet(lang_code):
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def selection_network(lang_code, network: list):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     for net in network:
         in1 = InlineKeyboardButton(text=net, callback_data=f"network_{net}")
         inline_markup.add(in1)
@@ -138,20 +170,20 @@ async def selection_network(lang_code, network: list):
         text=_messages["button"][lang_code]["back"], callback_data="deposit_"
     )
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def back_to_menu(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="deposit"
     )
     inline_markup.add(in1)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def setting_menu(lang_code, currencu):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["referral_program"],
         callback_data="referral_program",
@@ -174,20 +206,20 @@ async def setting_menu(lang_code, currencu):
     inline_markup.add(in3)
     inline_markup.add(in4)
     inline_markup.add(in5)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def back_to_setting(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="setting"
     )
     inline_markup.add(in1)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_language_bot(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(text="🇺🇸 English", callback_data="selectLanguageBot_en")
     in2 = InlineKeyboardButton(text="🇷🇺 Русский", callback_data="selectLanguageBot_ru")
     in4 = InlineKeyboardButton(
@@ -217,7 +249,7 @@ async def select_language_bot(lang_code):
     inline_markup.add(in8, in9)
     inline_markup.add(in10, in11)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_currency_bot(lang_code, currency, _local, _call):
@@ -229,7 +261,7 @@ async def select_currency_bot(lang_code, currency, _local, _call):
     if currency.upper() == usd:
         usd = "• USD •"
 
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(text=rub, callback_data=f"selectCurrency{_local}_rub")
     in2 = InlineKeyboardButton(text=usd, callback_data=f"selectCurrency{_local}_usd")
     in3 = InlineKeyboardButton(
@@ -237,11 +269,11 @@ async def select_currency_bot(lang_code, currency, _local, _call):
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_create_advertisement_type(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_buy"],
         callback_data="createAdvertisement_buy",
@@ -255,11 +287,11 @@ async def select_create_advertisement_type(lang_code):
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_create_advertisement_cryptocurrency(lang_code, datapro, _type):
-    inline_markup = InlineKeyboardMarkup(row_width=4)
+    inline_markup = _MarkupBuilder(row_width=4)
     crypto_listing = await datapro.processing_select_listing_crypto()
     for cryptocurrency in crypto_listing:
         in1 = InlineKeyboardButton(
@@ -272,11 +304,11 @@ async def select_create_advertisement_cryptocurrency(lang_code, datapro, _type):
         callback_data="Advertisement_cancel",
     )
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_create_advertisement_currency(lang_code, _type):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text="RUB", callback_data="selectAdvertisementCurrency_rub"
     )
@@ -289,7 +321,7 @@ async def select_create_advertisement_currency(lang_code, _type):
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_create_advertisement_currency_rate(lang_code, select_fixed):
@@ -297,7 +329,7 @@ async def select_create_advertisement_currency_rate(lang_code, select_fixed):
     if select_fixed:
         title_fixed_select = f"• {_messages['button'][lang_code]['currency_ad_rate']} •"
 
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=title_fixed_select, callback_data="crypto_rate_fixed"
     )
@@ -311,11 +343,11 @@ async def select_create_advertisement_currency_rate(lang_code, select_fixed):
     inline_markup.add(in1)
     inline_markup.add(in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def advertisement_amount_user_max(lang_code, amount, crypto, _type="sell"):
-    inline_matkup = InlineKeyboardMarkup()
+    inline_matkup = _MarkupBuilder()
 
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["message_max_amount_ad_user"].format(
@@ -331,11 +363,11 @@ async def advertisement_amount_user_max(lang_code, amount, crypto, _type="sell")
         callback_data="Advertisement_cancel",
     )
     inline_matkup.add(in2)
-    return inline_matkup
+    return inline_matkup.build()
 
 
 async def advertisement_limit(lang_code, min_limit, user_limit, max_limit):
-    inline_keyboard = InlineKeyboardMarkup()
+    inline_keyboard = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=f"{min_limit}-{user_limit:.2f}",
         callback_data=f"advertisementLimit_{min_limit}_{user_limit}",
@@ -351,11 +383,11 @@ async def advertisement_limit(lang_code, min_limit, user_limit, max_limit):
     inline_keyboard.add(in1)
     inline_keyboard.add(in2)
     inline_keyboard.add(in3)
-    return inline_keyboard
+    return inline_keyboard.build()
 
 
 async def advertisement_add_payment(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["add_new_payment"],
         callback_data="payment_method",
@@ -365,11 +397,11 @@ async def advertisement_add_payment(lang_code):
     )
     inline_markup.add(in1)
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_payments_admin(lang_code, currency, datapro):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     payments = await datapro.processing_select_payments()
     for payment in payments:
         pay = ""
@@ -398,11 +430,11 @@ async def select_payments_admin(lang_code, currency, datapro):
         callback_data="cancel_add_payment_method",
     )
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_all_payment_user(lang_code, datapro, id_user):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["add_new_payment"],
         callback_data="add_payment_method",
@@ -426,30 +458,30 @@ async def select_all_payment_user(lang_code, datapro, id_user):
         text=_messages["button"][lang_code]["back"], callback_data="payment_currency"
     )
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def state_add_payments_back(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["cancel_state"],
         callback_data="cancel_add_payment_method",
     )
     inline_markup.add(in1)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def skip_add_title_payments(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["skip"], callback_data="skip"
     )
     inline_markup.add(in1)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def menu_payment_nav(lang_code, _id):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["edit_title_payment"],
         callback_data=f"editPayment_{_id}",
@@ -463,21 +495,21 @@ async def menu_payment_nav(lang_code, _id):
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def cancel_edit_payment(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["cancel_state"],
         callback_data="cancel_edit_payment",
     )
     inline_markup.add(in1)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def is_delete_payment(lang_code, _id):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["yes"], callback_data=f"yesDelete_{_id}"
     )
@@ -489,13 +521,13 @@ async def is_delete_payment(lang_code, _id):
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_advertisement_payment(
     lang_code, datapro, id_user, payment_id, currency
 ):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["add_new_payment"],
         callback_data="add_payment_method_state",
@@ -534,11 +566,11 @@ async def select_advertisement_payment(
         callback_data="Advertisement_cancel",
     )
     inline_markup.add(in4)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_timer_deals(lang_code, _timer):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["time_min"].format("15"),
         callback_data="timerDeals_15",
@@ -572,11 +604,11 @@ async def select_timer_deals(lang_code, _timer):
     inline_markup.add(in1, in2, in3)
     inline_markup.add(in4)
     inline_markup.add(in5)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def create_offer_user(lang_code):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_offer"],
         callback_data="create_p2p_offer_user",
@@ -587,11 +619,11 @@ async def create_offer_user(lang_code):
     )
     inline_markup.add(in1)
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def market_sell(lang_code, datapro, id_user):
-    inline_markup = InlineKeyboardMarkup(row_width=4)
+    inline_markup = _MarkupBuilder(row_width=4)
 
     user_p2p_currency = await datapro.processing_select_user_p2p_market(id_user)
 
@@ -625,11 +657,11 @@ async def market_sell(lang_code, datapro, id_user):
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def offers(lang_code, datapro, id_user, page_id):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_offer"], callback_data="create_offer"
     )
@@ -688,11 +720,11 @@ async def offers(lang_code, datapro, id_user, page_id):
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
     inline_markup.add(in5)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def view_offer(lang_code, status_offer, id_offer, page):
-    inline_markup = InlineKeyboardMarkup(row_width=2)
+    inline_markup = _MarkupBuilder(row_width=2)
 
     json_key_turn_offer_status = "turn_offer_off"
 
@@ -740,7 +772,7 @@ async def view_offer(lang_code, status_offer, id_offer, page):
     inline_markup.insert(in6)
     inline_markup.add(in7)
     inline_markup.add(in8)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def edit_offer_crypto_rate(lang_code, select_fixed, id_offer, page):
@@ -748,7 +780,7 @@ async def edit_offer_crypto_rate(lang_code, select_fixed, id_offer, page):
     if select_fixed:
         title_fixed_select = f"• {_messages['button'][lang_code]['currency_ad_rate']} •"
 
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=title_fixed_select, callback_data=f"newCryptoRateFixed_{id_offer}_{page}"
     )
@@ -763,13 +795,13 @@ async def edit_offer_crypto_rate(lang_code, select_fixed, id_offer, page):
     inline_markup.add(in1)
     inline_markup.add(in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def edit_offer_amount_user_max(
     lang_code, amount, crypto, id_offer, page, _type="sell"
 ):
-    inline_matkup = InlineKeyboardMarkup()
+    inline_matkup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["message_max_amount_ad_user"].format(
             amount, crypto
@@ -783,21 +815,21 @@ async def edit_offer_amount_user_max(
     if _type == "sell":
         inline_matkup.add(in1)
     inline_matkup.add(in2)
-    return inline_matkup
+    return inline_matkup.build()
 
 
 async def back_to_offer(lang_code, id_offer, page):
-    inline_matkup = InlineKeyboardMarkup()
+    inline_matkup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"],
         callback_data=f"BackFromEditOffer_{id_offer}_{page}",
     )
     inline_matkup.add(in1)
-    return inline_matkup
+    return inline_matkup.build()
 
 
 async def edit_offer_limit(lang_code, min_limit, user_limit, max_limit, id_offer, page):
-    inline_keyboard = InlineKeyboardMarkup()
+    inline_keyboard = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=f"{min_limit}-{user_limit:.2f}",
         callback_data=f"EditOfferLimit_{min_limit}_{user_limit}",
@@ -813,13 +845,13 @@ async def edit_offer_limit(lang_code, min_limit, user_limit, max_limit, id_offer
     inline_keyboard.add(in1)
     inline_keyboard.add(in2)
     inline_keyboard.add(in3)
-    return inline_keyboard
+    return inline_keyboard.build()
 
 
 async def edit_offer_payment(
     lang_code, id_user, currency, payment_id, datapro, id_offer, page
 ):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
 
     numeb = await datapro.processing_select_payments_method(id_user, _all=False)
 
@@ -851,11 +883,11 @@ async def edit_offer_payment(
     )
     inline_markup.add(in2)
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def edit_offer_time(lang_code, _timer, id_offer, page):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["time_min"].format("15"),
         callback_data=f"newTimerDeals_15",
@@ -889,11 +921,11 @@ async def edit_offer_time(lang_code, _timer, id_offer, page):
     inline_markup.add(in1, in2, in3)
     inline_markup.add(in4)
     inline_markup.add(in5)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def delete_offer(lang_code, id_offer, page):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["yes"],
         callback_data=f"offerDeleteYes_{id_offer}_{page}",
@@ -904,13 +936,13 @@ async def delete_offer(lang_code, id_offer, page):
     )
     inline_markup.add(in1)
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def select_sell_payment_method_type(
     lang_code, type_p2p_char, datapro, call_prev_data, side="sell"
 ):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     pay = await datapro.processing_select_payments()
 
     _index = 0
@@ -930,11 +962,11 @@ async def select_sell_payment_method_type(
     )
     inline_markup.add(in2)
 
-    return inline_markup
+    return inline_markup.build()
 
 
 async def market_buy(lang_code, datapro, id_user):
-    inline_markup = InlineKeyboardMarkup(row_width=4)
+    inline_markup = _MarkupBuilder(row_width=4)
 
     user_p2p_currency = await datapro.processing_select_user_p2p_market(id_user)
 
@@ -968,11 +1000,11 @@ async def market_buy(lang_code, datapro, id_user):
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
     inline_markup.add(in3)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def offers_for_deal(lang_code, offers, side):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     for offer in offers:
         in1 = InlineKeyboardButton(
             text=f"{offer.crypto} • {offer.crypto_rates} • {offer.count}",
@@ -983,11 +1015,11 @@ async def offers_for_deal(lang_code, offers, side):
         text=_messages["button"][lang_code]["back"], callback_data=side
     )
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def deal_offer_view(lang_code, offer_id):
-    inline_markup = InlineKeyboardMarkup(row_width=2)
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["accept_offer"],
         callback_data=f"acceptOffer_{offer_id}",
@@ -996,11 +1028,11 @@ async def deal_offer_view(lang_code, offer_id):
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
     inline_markup.add(in1, in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def deal_payment_keyboard(lang_code, records):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     for payment_id, label in records:
         in1 = InlineKeyboardButton(
             text=label, callback_data=f"dealPayment_{payment_id}"
@@ -1010,11 +1042,11 @@ async def deal_payment_keyboard(lang_code, records):
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def orders_history(lang_code, orders):
-    inline_markup = InlineKeyboardMarkup()
+    inline_markup = _MarkupBuilder()
     messages = _messages["message"][lang_code]
     for order in orders:
         status_text = messages.get(f"deal_status_{order.status}", order.status)
@@ -1027,11 +1059,11 @@ async def orders_history(lang_code, orders):
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
     inline_markup.add(in2)
-    return inline_markup
+    return inline_markup.build()
 
 
 async def order_view(lang_code, order, role):
-    inline_markup = InlineKeyboardMarkup(row_width=2)
+    inline_markup = _MarkupBuilder(row_width=2)
     buttons = _messages["button"][lang_code]
     if order.status == "created":
         if role == "buyer":
@@ -1064,4 +1096,4 @@ async def order_view(lang_code, order, role):
     inline_markup.add(
         InlineKeyboardButton(text=buttons["p2p_order"], callback_data="order_history")
     )
-    return inline_markup
+    return inline_markup.build()

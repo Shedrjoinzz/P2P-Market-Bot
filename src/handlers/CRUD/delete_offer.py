@@ -1,14 +1,13 @@
-from aiogram import types
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
 
-from loader import dp
+from loader import router
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.handlers.user.offers import offer as main_offer
 from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
-@dp.callback_query_handler(Text(startswith="offerDelete_"))
+@router.callback_query(F.data.startswith("offerDelete_"))
 async def offer_delete(call: types.CallbackQuery):
     call_msg = call.data.split("_")
 
@@ -22,7 +21,7 @@ async def offer_delete(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="offerDeleteYes_"))
+@router.callback_query(F.data.startswith("offerDeleteYes_"))
 async def offer_delete_yes(call: types.CallbackQuery):
     call_msg = call.data.split("_")
 
@@ -50,6 +49,6 @@ async def offer_delete_yes(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="offerDeleteNo_"))
+@router.callback_query(F.data.startswith("offerDeleteNo_"))
 async def offer_delete_no(call: types.CallbackQuery):
     await main_offer(call)

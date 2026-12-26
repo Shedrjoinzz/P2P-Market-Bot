@@ -1,24 +1,24 @@
 import logging
 
-from aiogram import types
-from aiogram.dispatcher import FSMContext
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
 
-from loader import dp
+from loader import router
 from src.filters.filter import parse_finite_positive_float
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
-from src.states.state import EditOfferPrice
+from src.states.state import EditOfferPrice, fsm_data
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
 from ..user.offers import offer as main_offer
 
 
-@dp.callback_query_handler(
-    Text(startswith="newCryptoRateFixed_"), state=EditOfferPrice.states
+@router.callback_query(
+    F.data.startswith("newCryptoRateFixed_"), StateFilter(EditOfferPrice)
 )
-@dp.callback_query_handler(Text(startswith="offerEditPrice_"))
+@router.callback_query(F.data.startswith("offerEditPrice_"))
 async def call(call: types.CallbackQuery, state: FSMContext):
     id_offer = int(call.data.split("_")[1])
 
@@ -27,7 +27,7 @@ async def call(call: types.CallbackQuery, state: FSMContext):
     offer = await datapro.processing_select_offer(id_offer, call.from_user.id)
 
     if offer is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
@@ -57,13 +57,13 @@ async def call(call: types.CallbackQuery, state: FSMContext):
     ):
         crypto_rate = await datapro.processing_select_one_crypto_rates(_crypto_rate)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["id_offer"] = offer.id
         data["new_crypto_rate"] = crypto_rate
         data["page"] = call.data.split("_")[2]
 
     if crypto_rate is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["error_ad_crypto_rate"],
             show_alert=True,
@@ -99,12 +99,12 @@ async def call(call: types.CallbackQuery, state: FSMContext):
         logger.debug("Could not refresh edit-rate message", exc_info=True)
 
 
-@dp.message_handler(state=EditOfferPrice.new_crypto_rate.state)  # 4
+@router.message(StateFilter(EditOfferPrice.new_crypto_rate.state))  # 4
 async def advertisement_user_cryptocurrency_rate_message(
     message: types.Message, state: FSMContext
 ):
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         page = data["page"]
 
@@ -112,7 +112,7 @@ async def advertisement_user_cryptocurrency_rate_message(
 
     if offer is None:
         user = await datapro.processing_select_all_info_user(message.from_user.id)
-        await state.finish()
+        await state.clear()
         return await message.answer(
             _messages["message"][user.lang_code]["offer_not_found"]
         )
@@ -180,7 +180,7 @@ async def advertisement_user_cryptocurrency_rate_message(
             _messages["message"][user.lang_code]["error_ad_crypto_rate"]
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["new_crypto_rate"] = user_crypto_rate
 
     if _call_message == "usd":
@@ -207,18 +207,19 @@ async def advertisement_user_cryptocurrency_rate_message(
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="saveEditPrice_"), state=EditOfferPrice.new_crypto_rate.state
+@router.callback_query(
+    F.data.startswith("saveEditPrice_"),
+    StateFilter(EditOfferPrice.new_crypto_rate.state),
 )
 async def call_save_edit_price(call: types.CallbackQuery, state: FSMContext):
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         new_crypto_rate = data["new_crypto_rate"]
 
     updated = await datapro.processing_update_crypto_rates_offer(
         call.from_user.id, id_offer, new_crypto_rate
     )
-    await state.finish()
+    await state.clear()
 
     if not updated:
         user = await datapro.processing_select_all_info_user(call.from_user.id)

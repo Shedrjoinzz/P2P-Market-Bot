@@ -17,11 +17,11 @@
 | 11 | Индексы tuple (`user[8]`, `offer[10]`…) в ~268 местах | сделано | `14b885b` | Все выборки DB-слоя возвращают NamedTuple (UserInfo/OfferInfo/PaymentInfo/BanInfo/P2pMarketInfo/UserPaymentInfo/AmountCryptoInfo); 361 доступ в `src/` переведён на атрибуты. Остались только `i[0]` — распаковка Row→entity в клавиатурах. |
 | 12 | Нет constraints; payment_method CSV | сделано | `faa428a`, `14b885b`, `0fba6e3` | `nullable=False` + UNIQUE через Alembic 0001 с дедупликацией на существующей БД; payment ids хранятся JSON, непустой выбор и ownership проверяются в DB-слое и callback'ах. (`payment_data` — одиночный текст реквизитов, таблицей не требуется.) |
 | 13 | NaN/Inf проходят валидацию | сделано | `11a61a5` | Хелперы `parse_finite_positive_float`/`parse_limit_range` + DB-валидация. |
-| 14 | FSM в памяти, `skip_updates=False` | частично | `11a61a5`, `14b885b` | `skip_updates=True` и идемпотентность создания (ключ в FSM + ledger) сделаны. MemoryStorage — дефолт без REDIS_URL; с REDIS_URL включается RedisStorage2. |
+| 14 | FSM в памяти, `skip_updates=False` | частично | `11a61a5`, `14b885b` | `skip_updates=True` и идемпотентность создания (ключ в FSM + ledger) сделаны. MemoryStorage — дефолт без REDIS_URL; с REDIS_URL включается RedisStorage (aiogram 3). |
 | 15 | Мёртвые заглушки и `print(1)`/`skip_updates` | сделано | `11a61a5` | Все три `pass`-заглушки удалены, `LoggerFactory` исправлен. |
 | 16 | `except: pass`/`print` вместо логирования | сделано | `11a61a5` | Глобальный errors_handler + logging по коду. Остался один осознанный `pass` на `CancelledError` при shutdown. |
 | 17 | Нет тестов и CI | сделано | `11a61a5`, `14b885b`, `0fba6e3` | 73 теста (unittest+pytest, включая миграции на копии БД с дублями); GitHub Actions: pytest + ruff + black на каждый push/PR. |
-| 18 | Нет README/requirements/.gitignore; data_processing; монолиты; aiogram 2 | частично | `faa428a`, CI-коммит | Документация/.gitignore есть; line endings нормализованы (black + `.gitattributes` `eol=lf`). Осознанно отложено: удаление `data_processing.py`, разбиение `create_advertisement.py`/`inline_keyboards.py`, миграция на aiogram 3. |
+| 18 | Нет README/requirements/.gitignore; data_processing; монолиты; aiogram 2 | частично | `faa428a`, CI-коммит | Документация/.gitignore есть; line endings нормализованы (black + `.gitattributes` `eol=lf`). Осознанно отложено: удаление `data_processing.py`, разбиение `create_advertisement.py`/`inline_keyboards.py`. Миграция на aiogram 3 сделана (Router/FSMContext/middleware v3, PR #6); поднятие до aiogram 3.34 требует Python 3.12+. |
 
 ## Секреты и история git (п.1)
 
