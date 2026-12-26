@@ -143,3 +143,87 @@ class EmptyDbContractTests(AsyncDbTestCase):
         self.assertTrue(deposit_markup.inline_keyboard)  # at least "back"
         payments_markup = await ikb.select_payments_admin("en", "RUB")
         self.assertTrue(payments_markup.inline_keyboard)  # at least "cancel"
+
+
+class AdminCommandArgsTests(unittest.IsolatedAsyncioTestCase):
+    """Regression: /addcoin and /delcoin read args from the injected
+    CommandObject. The old code called message.get_args() (aiogram 2 API,
+    absent on a real aiogram 3 Message) and crashed with AttributeError."""
+
+    async def _run(self, handler, command_name, args, patched):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+
+        from aiogram import types
+        from aiogram.filters import CommandObject
+
+        from src.handlers.user import admin as admin_module
+
+        message = types.Message(
+            message_id=1,
+            date=datetime.now(timezone.utc),
+            chat=types.Chat(id=100, type="private"),
+            from_user=types.User(id=100, is_bot=False, first_name="Admin"),
+            text=f"/{command_name} {args}" if args else f"/{command_name}",
+        )
+        sent = []
+        patches = [
+            mock.patch.object(admin_module, "ADMIN_IDS", {100}),
+            mock.patch.object(
+                DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=SimpleNamespace(lang_code="en")),
+            ),
+            mock.patch.object(
+                types.Message,
+                "answer",
+                new=mock.AsyncMock(side_effect=lambda text, **kw: sent.append(text)),
+            ),
+        ] + patched
+        for patcher in patches:
+            patcher.start()
+        try:
+            await handler(
+                message,
+                CommandObject(command=command_name, args=args, prefix="/"),
+            )
+        finally:
+            for patcher in reversed(patches):
+                patcher.stop()
+        return sent
+
+    async def test_addcoin_uses_command_args(self):
+        from src.handlers.user.admin import call_add_coin
+
+        add = mock.AsyncMock(return_value=True)
+        all_rows = mock.AsyncMock(return_value=[])
+        sent = await self._run(
+            call_add_coin,
+            "addcoin",
+            "btc",
+            [
+                mock.patch.object(DExecute, "add_listing_crypto", add),
+                mock.patch.object(DExecute, "select_all_listing_crypto", all_rows),
+            ],
+        )
+        add.assert_awaited_once_with("BTC")
+        self.assertEqual(len(sent), 1)
+
+    async def test_delcoin_uses_command_args(self):
+        from src.handlers.user.admin import call_del_coin
+
+        update = mock.AsyncMock(return_value=True)
+        sent = await self._run(
+            call_del_coin,
+            "delcoin",
+            "eth",
+            [mock.patch.object(DExecute, "update_listing_status", update)],
+        )
+        update.assert_awaited_once_with("ETH", False)
+        self.assertEqual(len(sent), 1)
+
+    async def test_addcoin_without_args_shows_usage(self):
+        from src.handlers.user.admin import call_add_coin
+
+        sent = await self._run(call_add_coin, "addcoin", None, [])
+        self.assertEqual(len(sent), 1)
