@@ -52,11 +52,11 @@ async def advertisement_user_cryptocurrency_count(
 
     if _type_add == "sell":
         if currency_user_local_bot == "RUB":
-            balance_rate = f"{(float(balance_user) * crypto_rate):.2f}₽"
+            balance_rate = f"{(float(balance_user) * float(crypto_rate)):.2f}₽"
 
         if currency_user_local_bot == "USD":
             if _crypto != "USDT":
-                balance_rate = f"${(float(balance_user) * crypto_rate):.2f}"
+                balance_rate = f"${(float(balance_user) * float(crypto_rate)):.2f}"
             else:
                 balance_rate = f"${balance_user}"
 
@@ -186,14 +186,14 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
     if _currency == "RUB":
         max_limit = 5_000_000
         min_limit = 100
-        message_amount_currency = str(crypto_rate * message_amount) + "₽"
-        _amount_currency = crypto_rate * float(message_amount)
+        message_amount_currency = str(float(crypto_rate) * float(message_amount)) + "₽"
+        _amount_currency = float(crypto_rate) * float(message_amount)
 
     if _currency == "USD":
         max_limit = 100_000
         min_limit = 2
-        message_amount_currency = "$" + str(crypto_rate * message_amount)
-        _amount_currency = crypto_rate * float(message_amount)
+        message_amount_currency = "$" + str(float(crypto_rate) * float(message_amount))
+        _amount_currency = float(crypto_rate) * float(message_amount)
         if _crypto == "USDT":
             message_amount_currency = "$" + str(message_amount)
 
