@@ -42,7 +42,7 @@ class ListingDbTests(AsyncDbTestCase):
             self.assertTrue(await DExecute.add_listing_crypto("ETH"))
 
         self.assertTrue(await DExecute.update_listing_status("eth", False))
-        self.assertIsNone(await DExecute.select_listing_crypto())
+        self.assertEqual(await DExecute.select_listing_crypto(), [])
         rows = await DExecute.select_all_listing_crypto()
         self.assertEqual([(r.name, r.status) for r in rows], [("ETH", False)])
 
@@ -122,3 +122,24 @@ class CrossRateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmptyDbContractTests(AsyncDbTestCase):
+    """Fresh DB (nothing listed/seeded yet): collection repos must return
+    empty collections, not None — keyboards iterate the results directly
+    and used to crash with TypeError on a brand-new deployment."""
+
+    async def test_collection_repos_return_empty_on_fresh_db(self):
+        self.assertEqual(await DExecute.select_listing_crypto(), [])
+        self.assertEqual(await DExecute.select_all_crypto_rates(), [])
+        self.assertEqual(await DExecute.select_payments(), [])
+        self.assertEqual(await DExecute.select_all_balances(999), [])
+        self.assertEqual(await DExecute.select_count_payments_user(999), 0)
+
+    async def test_keyboards_build_on_fresh_db(self):
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        deposit_markup = await ikb.crypto_deposit("en")
+        self.assertTrue(deposit_markup.inline_keyboard)  # at least "back"
+        payments_markup = await ikb.select_payments_admin("en", "RUB")
+        self.assertTrue(payments_markup.inline_keyboard)  # at least "cancel"
