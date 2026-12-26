@@ -1,20 +1,20 @@
 import logging
 
-from aiogram import exceptions, types
-from aiogram.dispatcher import FSMContext
-from aiogram.dispatcher.filters import Text
+from aiogram import F, exceptions, types
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
 
-from loader import dp
+from loader import router
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.handlers.user.offers import offer as main_offer
 from src.processing import data_processing as datapro
-from src.states.state import EditOfferTime
+from src.states.state import EditOfferTime, fsm_data
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
 
 
-@dp.callback_query_handler(Text(startswith="offerEditPaymentTime_"))
+@router.callback_query(F.data.startswith("offerEditPaymentTime_"))
 async def offer_edit_payment_time(call: types.CallbackQuery, state: FSMContext):
     call_msg = call.data.split("_")
 
@@ -25,12 +25,12 @@ async def offer_edit_payment_time(call: types.CallbackQuery, state: FSMContext):
     offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
 
     if offer is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["id_offer"] = int(call_msg[1])
         data["new_time"] = offer.amount_time
         data["page"] = int(call_msg[2])
@@ -45,8 +45,8 @@ async def offer_edit_payment_time(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="newTimerDeals_"), state=EditOfferTime.new_time.state
+@router.callback_query(
+    F.data.startswith("newTimerDeals_"), StateFilter(EditOfferTime.new_time.state)
 )
 async def set_new_timer_deals(call: types.CallbackQuery, state: FSMContext):
     call_msg = call.data.split("_")
@@ -64,7 +64,7 @@ async def set_new_timer_deals(call: types.CallbackQuery, state: FSMContext):
             _messages["message"][user.lang_code]["error_invalid_value"], show_alert=True
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         data["new_time"] = new_time
         page = data["page"]
@@ -76,17 +76,17 @@ async def set_new_timer_deals(call: types.CallbackQuery, state: FSMContext):
                 user.lang_code, call.data, id_offer, page
             ),
         )
-    except exceptions.MessageNotModified:
+    except exceptions.TelegramBadRequest:
         logger.debug("Timer selection message not modified")
 
 
-@dp.callback_query_handler(
-    Text(startswith="saveEditOfferTime_"), state=EditOfferTime.new_time.state
+@router.callback_query(
+    F.data.startswith("saveEditOfferTime_"), StateFilter(EditOfferTime.new_time.state)
 )
 async def save_edit_offer_time(call: types.CallbackQuery, state: FSMContext):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         new_time = data["new_time"]
 
@@ -94,7 +94,7 @@ async def save_edit_offer_time(call: types.CallbackQuery, state: FSMContext):
         call.from_user.id, id_offer, new_time
     )
 
-    await state.finish()
+    await state.clear()
 
     if not updated:
         return await call.answer(

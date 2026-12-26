@@ -1,13 +1,12 @@
-from aiogram import types
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
 
-from loader import dp
+from loader import router
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
-@dp.callback_query_handler(Text(startswith="page:"))
+@router.callback_query(F.data.startswith("page:"))
 async def call_page_my_offers(call: types.CallbackQuery):
     page = int(call.data.split(":")[1])
     user = await datapro.processing_select_all_info_user(call.from_user.id)

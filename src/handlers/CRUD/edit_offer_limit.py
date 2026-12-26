@@ -1,10 +1,10 @@
 import logging
 
-from aiogram import types
-from aiogram.dispatcher import FSMContext
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
 
-from loader import dp
+from loader import router
 from src.filters.filter import (
     limits,
     one_crypto_rate,
@@ -13,13 +13,13 @@ from src.filters.filter import (
 )
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
-from src.states.state import EditOfferLimit
+from src.states.state import EditOfferLimit, fsm_data
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
 
 
-@dp.callback_query_handler(Text(startswith="offerEditLimits_"))
+@router.callback_query(F.data.startswith("offerEditLimits_"))
 async def advertisement_limit(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(EditOfferLimit.new_limit_deals.state)
     call_msg = call.data.split("_")
@@ -29,12 +29,12 @@ async def advertisement_limit(call: types.CallbackQuery, state: FSMContext):
     offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
 
     if offer is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["id_offer"] = int(call_msg[1])
         data["page"] = int(call_msg[2])
 
@@ -50,7 +50,7 @@ async def advertisement_limit(call: types.CallbackQuery, state: FSMContext):
     )
 
     if min_limit is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["error_ad_crypto_rate"],
             show_alert=True,
@@ -82,12 +82,12 @@ async def advertisement_limit(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="EditOfferLimit_"), state=EditOfferLimit.states
+@router.callback_query(
+    F.data.startswith("EditOfferLimit_"), StateFilter(EditOfferLimit)
 )
 async def call_edit_limit(call: types.CallbackQuery, state: FSMContext):
     call_msg = call.data.split("_")
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         page = data["page"]
 
@@ -105,7 +105,7 @@ async def call_edit_limit(call: types.CallbackQuery, state: FSMContext):
     )
 
     if not updated:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
@@ -116,9 +116,9 @@ async def call_edit_limit(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.message_handler(state=EditOfferLimit.new_limit_deals.state)
+@router.message(StateFilter(EditOfferLimit.new_limit_deals.state))
 async def advertisement_limit_orders(message: types.Message, state: FSMContext):
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         page = data["page"]
 
@@ -126,7 +126,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
 
     if offer is None:
         user = await datapro.processing_select_all_info_user(message.from_user.id)
-        await state.finish()
+        await state.clear()
         return await message.answer(
             _messages["message"][user.lang_code]["offer_not_found"]
         )
@@ -191,7 +191,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     )
 
     if not updated:
-        await state.finish()
+        await state.clear()
         return await message.answer(
             _messages["message"][user.lang_code]["offer_not_found"]
         )

@@ -1,13 +1,12 @@
-from aiogram import types
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
 
-from loader import dp
+from loader import router
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
-@dp.callback_query_handler(Text(startswith="deletePayment_"))
+@router.callback_query(F.data.startswith("deletePayment_"))
 async def call_edit_payment(call: types.CallbackQuery):
     _id_payment = call.data.split("_")[1]
 
@@ -29,7 +28,7 @@ async def call_edit_payment(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="yesDelete_"))
+@router.callback_query(F.data.startswith("yesDelete_"))
 async def yes_delete(call: types.CallbackQuery):
     _id_payment = call.data.split("_")[1]
 

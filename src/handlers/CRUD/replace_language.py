@@ -1,14 +1,13 @@
-from aiogram import types
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
 
-from loader import dp
+from loader import router
 from src.database.model import normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
-@dp.callback_query_handler(text="bot_language")
+@router.callback_query(F.data == "bot_language")
 async def replace_language_bot(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
@@ -18,7 +17,7 @@ async def replace_language_bot(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="selectLanguageBot_"))
+@router.callback_query(F.data.startswith("selectLanguageBot_"))
 async def set_language_bot(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 

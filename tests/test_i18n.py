@@ -153,9 +153,9 @@ class LangDbTests(AsyncDbTestCase):
 
 class SetCommandsTests(unittest.IsolatedAsyncioTestCase):
     async def test_registers_per_language_and_default(self):
-        dp = SimpleNamespace(bot=SimpleNamespace(set_my_commands=mock.AsyncMock()))
-        await set_default_commands(dp, _messages.get("commands", {}))
-        calls = dp.bot.set_my_commands.await_args_list
+        bot = SimpleNamespace(set_my_commands=mock.AsyncMock())
+        await set_default_commands(bot, _messages.get("commands", {}))
+        calls = bot.set_my_commands.await_args_list
         languages = {call.kwargs.get("language_code") for call in calls}
         self.assertEqual(
             languages,

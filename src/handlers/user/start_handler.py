@@ -2,8 +2,10 @@ import logging
 from datetime import datetime
 
 from aiogram import types
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 
-from loader import bot, dp
+from loader import bot, router
 from src.database.model import normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
@@ -12,8 +14,8 @@ from src.system.message_system import _messages
 logger = logging.getLogger(__name__)
 
 
-@dp.message_handler(commands=["start"])
-async def start_handler(message: types.Message):
+@router.message(Command("start"))
+async def start_handler(message: types.Message, state: FSMContext):
     # Bans are enforced by ThrottlingMiddleware before handlers run; the
     # old per-handler ban branch here was unreachable dead code.
     start_message = message.text
@@ -101,7 +103,7 @@ async def start_handler(message: types.Message):
             ),
         )
 
-    await dp.storage.reset_state(chat=message.chat.id, user=message.from_user.id)
+    await state.set_state(None)
     await message.answer(
         _messages["message"][user.lang_code][
             "old_user"

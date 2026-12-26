@@ -1,11 +1,11 @@
 import html
 import logging
 
-from aiogram import types
-from aiogram.dispatcher import FSMContext
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
 
-from loader import dp
+from loader import router
 from src.filters.filter import filter_decimal
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
@@ -21,7 +21,7 @@ from src.system.message_system import _messages
 logger = logging.getLogger(__name__)
 
 
-@dp.callback_query_handler(Text(startswith="myOffersPage_"))
+@router.callback_query(F.data.startswith("myOffersPage_"))
 async def my_offers(call: types.CallbackQuery):
     page = int(call.data.split("_")[1])
     user = await datapro.processing_select_all_info_user(call.from_user.id)
@@ -32,20 +32,16 @@ async def my_offers(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="BackFromEditOffer_"),
-    state=[
-        EditOfferPrice,
-        EditOfferVolume,
-        EditOfferLimit,
-        EditOfferPayment,
-        EditOfferTime,
-    ],
+@router.callback_query(
+    F.data.startswith("BackFromEditOffer_"),
+    StateFilter(
+        EditOfferPrice, EditOfferVolume, EditOfferLimit, EditOfferPayment, EditOfferTime
+    ),
 )
-@dp.callback_query_handler(Text(startswith="EditOfferSave_"), state=EditOfferPrice)
-@dp.callback_query_handler(Text(startswith="openOfferEdit_"))
+@router.callback_query(F.data.startswith("EditOfferSave_"), StateFilter(EditOfferPrice))
+@router.callback_query(F.data.startswith("openOfferEdit_"))
 async def open_offer_edit(call: types.CallbackQuery, state: FSMContext):
-    await state.finish()
+    await state.clear()
     await offer(call)
 
 

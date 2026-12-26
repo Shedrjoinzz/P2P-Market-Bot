@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 
-from aiogram.utils.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError
+from aiogram.methods import SendMessage
 
 from src.system import order_notifications as notify
 
@@ -53,7 +54,9 @@ class NotifyOrderEventTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_delivery_errors_are_swallowed(self):
         order = SimpleNamespace(id=1)
-        error = TelegramAPIError("blocked")
+        error = TelegramAPIError(
+            method=SendMessage(chat_id=1, text="t"), message="blocked"
+        )
         with (
             mock.patch.object(
                 notify.datapro,

@@ -4,11 +4,11 @@ import math
 import uuid
 from datetime import datetime
 
-from aiogram import exceptions, types
-from aiogram.dispatcher import FSMContext
-from aiogram.dispatcher.filters import Text
+from aiogram import F, exceptions, types
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
 
-from loader import dp
+from loader import router
 from src.filters.filter import (
     amount_balance_min_and_max,
     limits,
@@ -20,10 +20,10 @@ from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
-from src.states.state import AdvertisementState
+from src.states.state import AdvertisementState, fsm_data
 
 
-@dp.callback_query_handler(text="create_offer")  # 1
+@router.callback_query(F.data == "create_offer")  # 1
 async def advertisement_type(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
@@ -40,7 +40,7 @@ async def advertisement_type(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="createAdvertisement_"))  # 2
+@router.callback_query(F.data.startswith("createAdvertisement_"))  # 2
 async def advertisement_cryptoCurrency(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdvertisementState.id_user.state)
     user = await datapro.processing_select_all_info_user(call.from_user.id)
@@ -58,9 +58,9 @@ async def advertisement_cryptoCurrency(call: types.CallbackQuery, state: FSMCont
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="selectAdvertisementCryptocurrency_"),
-    state=AdvertisementState.id_user.state,
+@router.callback_query(
+    F.data.startswith("selectAdvertisementCryptocurrency_"),
+    StateFilter(AdvertisementState.id_user.state),
 )  # 4
 async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
     call_message = call.data.split("_")
@@ -97,7 +97,7 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
         balance_user = 0
 
     if float(balance_user) < min_crypto_count_ad and call_message[2] == "sell":
-        await state.finish()
+        await state.clear()
         await call.message.edit_text(
             _messages["message"][user.lang_code]["select_type_ad"],
             reply_markup=await ikb.select_create_advertisement_type(user.lang_code),
@@ -124,7 +124,7 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
     )
     crypto_rate = 1
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["id_user"] = call.from_user.id
         data["type_add"] = call_message[2]
         data["crypto"] = call_message[1]
@@ -142,9 +142,9 @@ async def advertisement_Currency(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="selectAdvertisementCurrency_"),
-    state=AdvertisementState.crypto.state,
+@router.callback_query(
+    F.data.startswith("selectAdvertisementCurrency_"),
+    StateFilter(AdvertisementState.crypto.state),
 )  # 4
 async def advertisement_Currency_rate(call: types.CallbackQuery, state: FSMContext):
     call_message = call.data.split("_")
@@ -156,7 +156,7 @@ async def advertisement_Currency_rate(call: types.CallbackQuery, state: FSMConte
     )
 
     if count_payments is None:
-        await state.finish()
+        await state.clear()
         return await call.message.edit_text(
             _messages["message"][user.lang_code]["error_payment_ad"].format(
                 call_message[1].upper()
@@ -166,7 +166,7 @@ async def advertisement_Currency_rate(call: types.CallbackQuery, state: FSMConte
 
     await state.set_state(AdvertisementState.crypto_rates.state)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _type_add = data["type_add"]
         data["currency"] = call_message[1].upper()
         _crypto = data["crypto"]
@@ -189,7 +189,7 @@ async def advertisement_Currency_rate(call: types.CallbackQuery, state: FSMConte
     ):
         crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["crypto_rates"] = crypto_rate
 
     if call_message[1] == "usd":
@@ -214,8 +214,8 @@ async def advertisement_Currency_rate(call: types.CallbackQuery, state: FSMConte
     )
 
 
-@dp.callback_query_handler(
-    text="crypto_rate_fixed", state=AdvertisementState.crypto_rates.state
+@router.callback_query(
+    F.data == "crypto_rate_fixed", StateFilter(AdvertisementState.crypto_rates.state)
 )  # 4 | reset fixed cryptocurrency rate
 async def advertisement_user_cryptocurrency_rate(
     call: types.CallbackQuery, state: FSMContext
@@ -224,7 +224,7 @@ async def advertisement_user_cryptocurrency_rate(
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _type_add = data["type_add"]
         call_message = data["currency"]
         _crypto = data["crypto"]
@@ -249,7 +249,7 @@ async def advertisement_user_cryptocurrency_rate(
     ):
         crypto_rate = await datapro.processing_select_one_crypto_rates(crypto_rates)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["crypto_rates"] = crypto_rate
 
     if call_message == "usd":
@@ -279,11 +279,11 @@ async def advertisement_user_cryptocurrency_rate(
         logger.debug("Could not refresh fixed-rate message", exc_info=True)
 
 
-@dp.message_handler(state=AdvertisementState.crypto_rates.state)  # 4
+@router.message(StateFilter(AdvertisementState.crypto_rates.state))  # 4
 async def advertisement_user_cryptocurrency_rate_message(
     message: types.Message, state: FSMContext
 ):
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _type_add = data["type_add"]
         call_message = data["currency"]
         _crypto = data["crypto"]
@@ -345,7 +345,7 @@ async def advertisement_user_cryptocurrency_rate_message(
             _messages["message"][user.lang_code]["error_ad_crypto_rate"]
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["crypto_rates"] = user_crypto_rate
 
     if _call_message == "usd":
@@ -372,14 +372,14 @@ async def advertisement_user_cryptocurrency_rate_message(
     )
 
 
-@dp.callback_query_handler(
-    text="continue", state=AdvertisementState.crypto_rates.state
+@router.callback_query(
+    F.data == "continue", StateFilter(AdvertisementState.crypto_rates.state)
 )  # 5
 async def advertisement_user_cryptocurrency_count(
     call: types.CallbackQuery, state: FSMContext
 ):
     await state.set_state(AdvertisementState.count.state)
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _type_add = data["type_add"]
         _crypto = data["crypto"]
 
@@ -433,11 +433,11 @@ async def advertisement_user_cryptocurrency_count(
     )
 
 
-@dp.message_handler(state=AdvertisementState.count.state)
+@router.message(StateFilter(AdvertisementState.count.state))
 async def advertisement_amount_user_message(message: types.Message, state: FSMContext):
     user = await datapro.processing_select_all_info_user(message.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _type_add = data["type_add"]
         _currency = data["currency"]
         _crypto = data["crypto"]
@@ -532,7 +532,7 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
         return await message.answer(
             _messages["message"][user.lang_code]["error_ad_crypto_rate"]
         )
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["count"] = message_amount
 
     await state.set_state(AdvertisementState.limit_deals.state)
@@ -575,13 +575,13 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
     )
 
 
-@dp.callback_query_handler(
-    text="sellAmountAdvertisement_max", state=AdvertisementState.count.state
+@router.callback_query(
+    F.data == "sellAmountAdvertisement_max", StateFilter(AdvertisementState.count.state)
 )
 async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdvertisementState.limit_deals.state)
     user = await datapro.processing_select_all_info_user(call.from_user.id)
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _currency = data["currency"]
         _crypto = data["crypto"]
 
@@ -605,13 +605,13 @@ async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext
     )
 
     if min_limit is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["error_ad_crypto_rate"],
             show_alert=True,
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["count"] = message_amount
 
     await call.message.edit_text(
@@ -635,9 +635,9 @@ async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext
     )
 
 
-@dp.message_handler(state=AdvertisementState.limit_deals.state)
+@router.message(StateFilter(AdvertisementState.limit_deals.state))
 async def advertisement_limit_orders(message: types.Message, state: FSMContext):
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _currency = data["currency"]
         _crypto = data["crypto"]
 
@@ -702,7 +702,7 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
             _messages["message"][user.lang_code]["error_ad_limit"].format(_currency)
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["limit_deals"] = [user_min_limit, user_max_limit]
     await state.set_state(AdvertisementState.payment_method.state)
 
@@ -714,8 +714,9 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="advertisementLimit_"), state=AdvertisementState.limit_deals.state
+@router.callback_query(
+    F.data.startswith("advertisementLimit_"),
+    StateFilter(AdvertisementState.limit_deals.state),
 )
 async def advertisement_limits(call: types.CallbackQuery, state: FSMContext):
     user_limit = call.data.split("_")
@@ -735,7 +736,7 @@ async def advertisement_limits(call: types.CallbackQuery, state: FSMContext):
 
     await state.set_state(AdvertisementState.payment_method.state)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["limit_deals"] = [
             new_min,
             new_max,
@@ -749,9 +750,9 @@ async def advertisement_limits(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="advertisementPayment_"),
-    state=AdvertisementState.payment_method.state,
+@router.callback_query(
+    F.data.startswith("advertisementPayment_"),
+    StateFilter(AdvertisementState.payment_method.state),
 )
 async def select_payments_new(call: types.CallbackQuery, state: FSMContext):
     payment_id = call.data.split("_")[1]
@@ -765,7 +766,7 @@ async def select_payments_new(call: types.CallbackQuery, state: FSMContext):
             _messages["message"][user.lang_code]["payment_not_found"], show_alert=True
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _payment_method = data.get(
             "payment_method", []
         )  # Получаем текущий список способов оплаты
@@ -780,7 +781,7 @@ async def select_payments_new(call: types.CallbackQuery, state: FSMContext):
             payment_method=_payment_method
         )  # Обновляем состояние с новым списком способов оплаты
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _payment_methods = data[
             "payment_method"
         ]  # Получаем обновленный список способов оплаты
@@ -795,15 +796,16 @@ async def select_payments_new(call: types.CallbackQuery, state: FSMContext):
                 user.lang_code, datapro, call.from_user.id, _payment_methods, currency
             ),
         )
-    except exceptions.MessageNotModified:
+    except exceptions.TelegramBadRequest:
         logger.debug("Message not modified")
 
 
-@dp.callback_query_handler(
-    text="continue_advertisement", state=AdvertisementState.payment_method.state
+@router.callback_query(
+    F.data == "continue_advertisement",
+    StateFilter(AdvertisementState.payment_method.state),
 )
 async def call_continue_advertisement(call: types.CallbackQuery, state: FSMContext):
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         selected_payments = data.get("payment_method") or []
         ad_currency = data.get("currency", "")
 
@@ -818,7 +820,7 @@ async def call_continue_advertisement(call: types.CallbackQuery, state: FSMConte
         )
 
     await state.set_state(AdvertisementState.amount_time.state)
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["amount_time"] = 15
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
@@ -828,19 +830,19 @@ async def call_continue_advertisement(call: types.CallbackQuery, state: FSMConte
             _messages["message"][user.lang_code]["select_time_deals"],
             reply_markup=await ikb.select_timer_deals(user.lang_code, "timerDeals_15"),
         )
-    except exceptions.MessageNotModified:
+    except exceptions.TelegramBadRequest:
         logger.debug("Message not modified")
 
 
-@dp.callback_query_handler(
-    Text(startswith="timerDeals_"), state=AdvertisementState.amount_time.state
+@router.callback_query(
+    F.data.startswith("timerDeals_"), StateFilter(AdvertisementState.amount_time.state)
 )
 async def call_continue_advertisement(call: types.CallbackQuery, state: FSMContext):
     _timer = call.data.split("_")[1]
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["amount_time"] = int(_timer)
 
     try:
@@ -848,12 +850,12 @@ async def call_continue_advertisement(call: types.CallbackQuery, state: FSMConte
             _messages["message"][user.lang_code]["select_time_deals"],
             reply_markup=await ikb.select_timer_deals(user.lang_code, call.data),
         )
-    except exceptions.MessageNotModified:
+    except exceptions.TelegramBadRequest:
         logger.debug("Message not modified")
 
 
-@dp.callback_query_handler(
-    text="continue_timer_deals", state=AdvertisementState.amount_time.state
+@router.callback_query(
+    F.data == "continue_timer_deals", StateFilter(AdvertisementState.amount_time.state)
 )
 async def call_verification_and_confirmation(
     call: types.CallbackQuery, state: FSMContext
@@ -861,7 +863,7 @@ async def call_verification_and_confirmation(
     await state.set_state(AdvertisementState.date.state)
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _type = data["type_add"]
         crypto = data["crypto"]
         currency = data["currency"]
@@ -929,14 +931,14 @@ async def call_verification_and_confirmation(
     )
 
 
-@dp.callback_query_handler(
-    text="create_p2p_offer_user", state=AdvertisementState.date.state
+@router.callback_query(
+    F.data == "create_p2p_offer_user", StateFilter(AdvertisementState.date.state)
 )
 async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdvertisementState.advertisement.state)
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         crypto = data["crypto"]
         type_add = data["type_add"]
         currency = data["currency"]
@@ -973,7 +975,7 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
         idempotency_key=idempotency_key,
     )
     if not created:
-        await state.finish()
+        await state.clear()
         balance_user = await datapro.processing_select_one_balance_user(
             call.from_user.id, crypto
         )
@@ -984,7 +986,7 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
             show_alert=True,
         )
 
-    await state.finish()
+    await state.clear()
     await call.answer(
         _messages["message"][user.lang_code]["alert_success_create_offer"],
         show_alert=False,
@@ -995,10 +997,12 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(text="Advertisement_cancel", state=AdvertisementState)
+@router.callback_query(
+    F.data == "Advertisement_cancel", StateFilter(AdvertisementState)
+)
 async def call_cancel_state(call: types.CallbackQuery, state: FSMContext):
-    await state.finish()
-    await state.reset_state(with_data=False)
+    await state.clear()
+    await state.set_state(None)
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 

@@ -1,17 +1,17 @@
 import asyncio
 
-from aiogram import exceptions, types
-from aiogram.dispatcher.filters import Text
-from aiogram.dispatcher.storage import FSMContext
+from aiogram import F, exceptions, types
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
 
-from loader import dp
+from loader import router
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
-from src.states.state import AdvertisementState, Payments
+from src.states.state import AdvertisementState, Payments, fsm_data
 from src.system.message_system import _messages
 
 
-@dp.callback_query_handler(text="add_payment_method")
+@router.callback_query(F.data == "add_payment_method")
 async def call_add_payment_method(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
@@ -37,13 +37,13 @@ async def call_add_payment_method(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="selectCurrencyPayments_"))
+@router.callback_query(F.data.startswith("selectCurrencyPayments_"))
 async def add_payments_user(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(Payments.currency.state)
 
     currency = call.data.split("_")[1].upper()
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["currency"] = currency
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
@@ -56,14 +56,14 @@ async def add_payments_user(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="addPaymentsAdmin_"), state=Payments.currency.state
+@router.callback_query(
+    F.data.startswith("addPaymentsAdmin_"), StateFilter(Payments.currency.state)
 )
 async def add_payments_users(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(Payments.payment.state)
     payments = call.data.split("_")
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["payment"] = payments[1]
         data["_type"] = payments[2]
 
@@ -77,7 +77,7 @@ async def add_payments_users(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.message_handler(state=Payments.payment.state)
+@router.message(StateFilter(Payments.payment.state))
 async def message_data_payments(message: types.Message, state: FSMContext):
     payment_data = message.text
     user = await datapro.processing_select_all_info_user(message.from_user.id)
@@ -92,7 +92,7 @@ async def message_data_payments(message: types.Message, state: FSMContext):
             _messages["message"][user.lang_code]["message_max_characters"]
         )
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["data"] = message.text
 
     await state.set_state(Payments.title.state)
@@ -103,11 +103,11 @@ async def message_data_payments(message: types.Message, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(text="skip", state=Payments.title.state)
+@router.callback_query(F.data == "skip", StateFilter(Payments.title.state))
 async def call_skip_add_title_payments(call: types.CallbackQuery, state: FSMContext):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         await datapro.processing_add_payments_user(
             call.from_user.id,
             data["payment"],
@@ -116,7 +116,7 @@ async def call_skip_add_title_payments(call: types.CallbackQuery, state: FSMCont
             None,
             data["currency"],
         )
-    await state.finish()
+    await state.clear()
 
     await call.message.edit_text(
         _messages["message"][user.lang_code]["message_successfully_add_payments"]
@@ -130,7 +130,7 @@ async def call_skip_add_title_payments(call: types.CallbackQuery, state: FSMCont
     )
 
 
-@dp.message_handler(state=Payments.title.state)
+@router.message(StateFilter(Payments.title.state))
 async def message_title_payments(message: types.Message, state: FSMContext):
     payment_data = message.text
 
@@ -139,7 +139,7 @@ async def message_title_payments(message: types.Message, state: FSMContext):
     if len(payment_data) > 20:
         payment_data = payment_data[:20]
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         await datapro.processing_add_payments_user(
             message.from_user.id,
             data["payment"],
@@ -148,7 +148,7 @@ async def message_title_payments(message: types.Message, state: FSMContext):
             payment_data,
             data["currency"],
         )
-    await state.finish()
+    await state.clear()
     await message.answer(
         _messages["message"][user.lang_code]["message_successfully_add_payments"]
     )
@@ -160,9 +160,11 @@ async def message_title_payments(message: types.Message, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(text="add_payment_method_state", state=AdvertisementState)
+@router.callback_query(
+    F.data == "add_payment_method_state", StateFilter(AdvertisementState)
+)
 async def call_add_payment_method_state(call: types.CallbackQuery, state: FSMContext):
-    await state.finish()
+    await state.clear()
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
     count_payments = await datapro.processing_select_count_payments_user(
@@ -187,9 +189,9 @@ async def call_add_payment_method_state(call: types.CallbackQuery, state: FSMCon
     )
 
 
-@dp.callback_query_handler(text="cancel_add_payment_method", state=Payments)
+@router.callback_query(F.data == "cancel_add_payment_method", StateFilter(Payments))
 async def cal_cancel_add_payment_method(call: types.CallbackQuery, state: FSMContext):
-    await state.finish()
+    await state.clear()
 
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 

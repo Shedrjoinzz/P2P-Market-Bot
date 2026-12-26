@@ -1,13 +1,12 @@
-from aiogram import types
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
 
-from loader import dp
+from loader import router
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
 from src.system.message_system import _messages
 
 
-@dp.callback_query_handler(text="payment_method")
+@router.callback_query(F.data == "payment_method")
 async def payment_method(call: types.CallbackQuery):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
@@ -19,7 +18,7 @@ async def payment_method(call: types.CallbackQuery):
     )
 
 
-@dp.callback_query_handler(Text(startswith="givePayment_"))
+@router.callback_query(F.data.startswith("givePayment_"))
 async def call_give_payment(call: types.CallbackQuery):
     _id_payment = call.data.split("_")[1]
 

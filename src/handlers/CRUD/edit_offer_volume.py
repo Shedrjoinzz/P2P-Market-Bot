@@ -1,15 +1,15 @@
 import logging
 import math
 
-from aiogram import types
-from aiogram.dispatcher import FSMContext
-from aiogram.dispatcher.filters import Text
+from aiogram import F, types
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
 
-from loader import dp
+from loader import router
 from src.filters.filter import amount_balance_min_and_max, one_crypto_rate
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.processing import data_processing as datapro
-from src.states.state import EditOfferVolume
+from src.states.state import EditOfferVolume, fsm_data
 from src.system.message_system import _messages
 
 from ..user.offers import offer
@@ -17,12 +17,12 @@ from ..user.offers import offer
 logger = logging.getLogger(__name__)
 
 
-@dp.callback_query_handler(Text(startswith="offerEditVolume_"))
+@router.callback_query(F.data.startswith("offerEditVolume_"))
 async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(EditOfferVolume.new_crypto_volume.state)
     call_msg = call.data.split("_")
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         data["id_offer"] = int(call_msg[1])
         data["page"] = int(call_msg[2])
 
@@ -31,7 +31,7 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
     _offer = await datapro.processing_select_offer(int(call_msg[1]), call.from_user.id)
 
     if _offer is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
@@ -39,7 +39,7 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
     crypto_rate = await one_crypto_rate(_offer.crypto, _offer.currency, datapro)
 
     if crypto_rate is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["error_ad_crypto_rate"],
             show_alert=True,
@@ -88,19 +88,19 @@ async def offer_edit_volume(call: types.CallbackQuery, state: FSMContext):
     )
 
 
-@dp.callback_query_handler(
-    Text(startswith="sellAmountAdvertisementMax_"), state=EditOfferVolume.states
+@router.callback_query(
+    F.data.startswith("sellAmountAdvertisementMax_"), StateFilter(EditOfferVolume)
 )
 async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
     user = await datapro.processing_select_all_info_user(call.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _id_offer = data["id_offer"]
 
     _offer = await datapro.processing_select_offer(_id_offer, call.from_user.id)
 
     if _offer is None:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
@@ -121,7 +121,7 @@ async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
     )
 
     if not updated:
-        await state.finish()
+        await state.clear()
         return await call.answer(
             _messages["message"][user.lang_code]["error_insufficient_balance"].format(
                 balance_user if balance_user is not None else 0, _offer.crypto
@@ -132,22 +132,22 @@ async def edit_max_volume_offer(call: types.CallbackQuery, state: FSMContext):
     await call.answer(
         _messages["message"][user.lang_code]["success_edit_volume"], show_alert=False
     )
-    await state.finish()
+    await state.clear()
     await offer(call)
 
 
-@dp.message_handler(state=EditOfferVolume.new_crypto_volume.state)
+@router.message(StateFilter(EditOfferVolume.new_crypto_volume.state))
 async def message_new_crypto_volume_offer(message: types.Message, state: FSMContext):
     user = await datapro.processing_select_all_info_user(message.from_user.id)
 
-    async with state.proxy() as data:
+    async with fsm_data(state) as data:
         _id_offer = data["id_offer"]
         page = data["page"]
 
     _offer = await datapro.processing_select_offer(_id_offer, message.from_user.id)
 
     if _offer is None:
-        await state.finish()
+        await state.clear()
         return await message.answer(
             _messages["message"][user.lang_code]["offer_not_found"]
         )

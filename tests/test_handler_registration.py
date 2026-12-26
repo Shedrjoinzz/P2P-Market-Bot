@@ -47,12 +47,14 @@ class HandlerRegistrationTests(unittest.TestCase):
             f"handler modules not imported by src/handlers/__init__.py: {missing}",
         )
 
-    def test_handlers_actually_register_on_dispatcher(self):
+    def test_handlers_actually_register_on_router(self):
         import src.handlers  # noqa: F401  (registration side effect)
-        from loader import dp
+        from loader import router
 
-        count = len(dp.callback_query_handlers.handlers)
-        self.assertGreaterEqual(count, 70)
+        callbacks = len(router.callback_query.handlers)
+        messages = len(router.message.handlers)
+        self.assertGreaterEqual(callbacks, 70)
+        self.assertGreaterEqual(callbacks + messages, 90)
 
 
 if __name__ == "__main__":
