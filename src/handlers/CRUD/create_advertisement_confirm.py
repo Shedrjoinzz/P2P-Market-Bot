@@ -89,7 +89,9 @@ async def call_verification_and_confirmation(
         payment_method = data["payment_method"]
         amount_time = data["amount_time"]
         data["date"] = datetime.now().date()
-        data["advertisement"] = False
+        # Publish immediately: the ad appears in the market right away
+        # (the owner can still deactivate it from "My offers").
+        data["advertisement"] = True
         data["status"] = False
         if not data.get("create_idempotency_key"):
             data["create_idempotency_key"] = uuid.uuid4().hex

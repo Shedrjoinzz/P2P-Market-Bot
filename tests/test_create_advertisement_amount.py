@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 
+from src.database.dbase import DExecute
 from src.database.model import Models
 from src.states.state import AdvertisementState
 from tests.dbsupport import AsyncDbTestCase
@@ -180,3 +181,87 @@ class FreshUserAmountFlowTests(AsyncDbTestCase):
         await select_payments_new(call, self.ctx)
         data = await self.ctx.get_data()
         self.assertEqual(data["payment_method"], ["1"])
+
+
+class CreateOfferPublishesTests(AsyncDbTestCase):
+    """A freshly created ad must be live in the market immediately
+    (advertisement=True); the owner can still deactivate it from
+    "My offers". Regression for ads being created unpublished."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from aiogram.fsm.context import FSMContext
+        from aiogram.fsm.storage.base import StorageKey
+        from aiogram.fsm.storage.memory import MemoryStorage
+
+        await self._insert(
+            Models.Users,
+            id_user=USER_ID,
+            name="Ivan",
+            lastname="Petrov",
+            username="ivan",
+            date=date(2024, 1, 1),
+            lang_code="en",
+            currency="rub",
+        )
+        await self._set_balance("0.5", user=USER_ID, crypto="BTC")
+        await self._insert(
+            Models.CryptocurrencyRates,
+            crypto="BTCRUB",
+            price=Decimal("9000000"),
+        )
+        await self._insert(
+            Models.Payments,
+            id_user=USER_ID,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="1234567890",
+            payment_title=None,
+            payment_currency="RUB",
+        )
+        self.ctx = FSMContext(
+            storage=MemoryStorage(),
+            key=StorageKey(bot_id=1, chat_id=USER_ID, user_id=USER_ID),
+        )
+        await self.ctx.set_data(
+            {
+                "type_add": "sell",
+                "crypto": "BTC",
+                "currency": "RUB",
+                "crypto_rates": Decimal("9000000"),
+                "count": "0.1",
+                "limit_deals": [100, 100000],
+                "payment_method": ["1"],
+                "amount_time": 15,
+            }
+        )
+
+    async def test_created_offer_is_published_and_escrowed(self):
+        from src.handlers.CRUD.create_advertisement_confirm import (
+            call_create_offer,
+            call_verification_and_confirmation,
+        )
+
+        def _call(data):
+            return SimpleNamespace(
+                from_user=SimpleNamespace(id=USER_ID),
+                data=data,
+                message=SimpleNamespace(edit_text=mock.AsyncMock()),
+                answer=mock.AsyncMock(),
+            )
+
+        await call_verification_and_confirmation(
+            _call("continue_timer_deals"), self.ctx
+        )
+        data = await self.ctx.get_data()
+        self.assertIs(data["advertisement"], True)
+
+        await call_create_offer(_call("create_p2p_offer_user"), self.ctx)
+        ads = await DExecute.select_advertisement(USER_ID)
+        self.assertEqual(len(ads), 1)
+        self.assertIs(ads[0].advertisement, True)
+        # Escrow debited exactly once for the 0.1 BTC volume.
+        self.assertEqual(
+            await DExecute.select_one_balance_user(USER_ID, "BTC"),
+            Decimal("0.4"),
+        )

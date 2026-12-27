@@ -346,13 +346,13 @@ class AdsRepo:
                 await session.aclose()
 
     async def select_crypto_ad_counts() -> dict:
-        """{crypto: advertisement count} for every crypto, one GROUP BY query."""
+        """{crypto: published advertisement count} for the market badges, one GROUP BY query."""
         pool = await create_session_pool()
         async with pool.begin() as session:
             result = await session.execute(
-                select(Models.Advertisement.crypto, func.count()).group_by(
-                    Models.Advertisement.crypto
-                )
+                select(Models.Advertisement.crypto, func.count())
+                .where(Models.Advertisement.advertisement.is_(True))
+                .group_by(Models.Advertisement.crypto)
             )
             return {crypto: count for crypto, count in result.all()}
 

@@ -12,8 +12,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 
-from sqlalchemy import event
+from sqlalchemy import event, update
 
+from src.database import dbsession
 from src.database.dbase import DExecute
 from src.database.model import Models
 from src.filters.filter import crypto_rate_from_map
@@ -67,6 +68,13 @@ class AdCountsTests(AsyncDbTestCase):
         await self._insert_ad(crypto="BTC")
         await self._insert_ad(crypto="BTC")
         await self._insert_ad(crypto="ETH")
+        # Market badges count published ads only (the listing filter).
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            await session.execute(
+                update(Models.Advertisement).values(advertisement=True)
+            )
+        await self._insert_ad(crypto="BTC")  # unpublished draft: not counted
         self.assertEqual(await DExecute.select_crypto_ad_counts(), {"BTC": 2, "ETH": 1})
 
     async def test_single_count_keeps_none_semantics(self):

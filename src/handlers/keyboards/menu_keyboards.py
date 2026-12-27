@@ -5,7 +5,7 @@ from src.system.message_system import _messages
 
 
 async def main_menu(lang_code):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["wallet"], callback_data="wallet"
     )
