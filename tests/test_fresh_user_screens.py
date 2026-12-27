@@ -68,3 +68,37 @@ class FreshUserScreensTests(AsyncDbTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MainMenuLayoutTests(unittest.IsolatedAsyncioTestCase):
+    async def test_main_menu_is_two_columns(self):
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        markup = await ikb.main_menu("en")
+        self.assertEqual(
+            [[b.callback_data for b in row] for row in markup.inline_keyboard],
+            [["wallet", "market"], ["setting"]],
+        )
+
+
+class PublishedAdCountsTests(AsyncDbTestCase):
+    async def test_counts_exclude_unpublished_ads(self):
+        from decimal import Decimal
+
+        base = dict(
+            crypto="BTC",
+            currency="RUB",
+            crypto_rates=Decimal("9000000"),
+            count=Decimal("0.1"),
+            payment_method="[1]",
+            amount_time=15,
+            date=date(2024, 1, 1),
+            status=True,
+            id_user=USER_ID,
+            type_add="sell",
+            limit_deals_min=Decimal("100"),
+            limit_deals_max=Decimal("100000"),
+        )
+        await self._insert(Models.Advertisement, advertisement=True, **base)
+        await self._insert(Models.Advertisement, advertisement=False, **base)
+        self.assertEqual(await DExecute.select_crypto_ad_counts(), {"BTC": 1})
