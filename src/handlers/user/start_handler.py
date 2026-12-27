@@ -15,6 +15,12 @@ from src.system.middlewares.nav_tracker import nav_tracker
 logger = logging.getLogger(__name__)
 
 
+async def _show_check_preview(message, code, lang_code, user_id):
+    from src.handlers.user.checks import show_check_preview
+
+    return await show_check_preview(message, code, lang_code, user_id)
+
+
 @router.message(Command("start"))
 async def start_handler(message: types.Message, state: FSMContext):
     # Bans are enforced by ThrottlingMiddleware before handlers run; the
@@ -22,6 +28,10 @@ async def start_handler(message: types.Message, state: FSMContext):
     start_message = message.text
     ref_id = str(start_message[7:])
     list_start_message = start_message[7:].split("-")
+    payload = start_message[7:].strip()
+    check_code = payload[len("check_") :] if payload.startswith("check_") else None
+    if check_code:
+        check_code = check_code.split()[0]
 
     user = await DExecute.select_user_all_info(message.chat.id)
 
@@ -87,6 +97,15 @@ async def start_handler(message: types.Message, state: FSMContext):
                 args=(message.from_user.id, None, datetime.now().date())
             )
 
+        if check_code:
+            sent = await _show_check_preview(
+                message, check_code, code_lang, message.from_user.id
+            )
+            await nav_tracker.activate(
+                bot, message.chat.id, message.from_user.id, sent.message_id
+            )
+            return sent
+
         if (
             "market" in list_start_message
         ):  # если в ссылке содержалось слово market то откроется раздел P2P (заметим что этот блок для тех кто ещё не зарегестрирован в боте, по этому берём code_lang, а не user.lang_code -> 'ru' or 'en')
@@ -104,6 +123,16 @@ async def start_handler(message: types.Message, state: FSMContext):
         sent = await message.answer(
             _messages["message"][code_lang]["new_user"],
             reply_markup=await ikb.main_menu(lang_code=code_lang),
+        )
+        await nav_tracker.activate(
+            bot, message.chat.id, message.from_user.id, sent.message_id
+        )
+        return sent
+
+    if check_code:
+        await state.set_state(None)
+        sent = await _show_check_preview(
+            message, check_code, user.lang_code, message.from_user.id
         )
         await nav_tracker.activate(
             bot, message.chat.id, message.from_user.id, sent.message_id

@@ -68,6 +68,13 @@ from .payment_keyboards import (
     state_add_payments_back,
 )
 from .wallet_keyboards import (
+    check_cancel_confirm_keyboard,
+    check_claim_keyboard,
+    check_coins_keyboard,
+    check_confirm_keyboard,
+    check_view_keyboard,
+    checks_list_keyboard,
+    checks_menu_keyboard,
     crypto_deposit,
     deposit_network_label,
     select_deposit_network,
@@ -81,6 +88,13 @@ from .wallet_keyboards import (
 __all__ = [
     "_MarkupBuilder",
     "withdraw_network_label",
+    "check_cancel_confirm_keyboard",
+    "check_claim_keyboard",
+    "check_coins_keyboard",
+    "check_confirm_keyboard",
+    "check_view_keyboard",
+    "checks_list_keyboard",
+    "checks_menu_keyboard",
     "withdraw_coins_keyboard",
     "withdraw_networks_keyboard",
     "crypto_deposit",

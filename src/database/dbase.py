@@ -10,6 +10,7 @@ called via the facade class.
 """
 
 from .ads_repo import AdsRepo
+from .checks_repo import ChecksRepo
 from .deposits_repo import DepositsRepo
 from .listing_repo import ListingRepo
 from .model import (
@@ -31,5 +32,6 @@ class DExecute(
     DepositsRepo,
     WithdrawalsRepo,
     SweepsRepo,
+    ChecksRepo,
 ):
     """All DB operations, grouped by aggregate in the *_repo modules."""
