@@ -245,6 +245,9 @@ class Models:
         date = Column(Date)
         lang_code = Column(Text)
         currency = Column(Text)
+        # Moment the user accepted the terms during onboarding
+        # (NULL for accounts registered before onboarding existed).
+        terms_accepted_at = Column(DateTime(timezone=True), nullable=True)
 
     class RefSystem(Base):
         __tablename__ = "ref_system"

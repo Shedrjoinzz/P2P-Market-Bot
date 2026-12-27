@@ -13,10 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from sqlalchemy import select
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 
+from src.database import dbsession
 from src.database.dbase import DExecute
 from src.database.model import Models
 from tests.dbsupport import AsyncDbTestCase
@@ -87,23 +90,38 @@ class ChallengeTests(unittest.TestCase):
 
 
 class CaptchaStartFlowTests(AsyncDbTestCase):
-    async def test_start_challenges_then_registers_on_correct_answer(self):
+    async def _fake_call(self, data, user_id=NEW_USER):
+        msg = FakeStartMessage(user_id=user_id)
+        return SimpleNamespace(
+            data=data,
+            from_user=msg.from_user,
+            message=msg,
+            answer=mock.AsyncMock(),
+        )
+
+    async def test_full_onboarding_flow_with_captcha(self):
         from src.handlers.user import captcha as captcha_h
-        from src.handlers.user import start_handler
+        from src.handlers.user import onboarding, start_handler
 
         await DExecute.set_bot_setting("captcha_enabled", "1")
         state = FakeState()
         message = FakeStartMessage()
         await start_handler.start_handler(message, state)
 
-        # Not registered yet; a challenge was sent with a refresh button.
+        # Step 2: language choice first; nothing registered yet.
         self.assertIsNone(await DExecute.select_user_all_info(NEW_USER))
-        self.assertTrue(message.answers)
         text, markup = message.answers[-1]
-        self.assertIn("= ?", text)
+        self.assertIn("Choose the bot language", text)
         callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
-        self.assertIn("captcha_refresh", callbacks)
-        self.assertEqual(state.data["pending_payload"], "")
+        self.assertIn("onb_lang_en", callbacks)
+        self.assertIn("onb_lang_ru", callbacks)
+
+        # Choosing English issues the captcha in English.
+        lang_call = await self._fake_call("onb_lang_en")
+        await onboarding.onboarding_language(lang_call, state)
+        self.assertIn("= ?", lang_call.message.answers[-1][0])
+        self.assertIsNone(await DExecute.select_user_all_info(NEW_USER))
+        self.assertEqual(state.data["pending_lang"], "en")
 
         # Wrong answer: still not registered.
         wrong = FakeStartMessage(text="999999")
@@ -111,22 +129,63 @@ class CaptchaStartFlowTests(AsyncDbTestCase):
         self.assertIn("Wrong answer", wrong.answers[-1][0])
         self.assertIsNone(await DExecute.select_user_all_info(NEW_USER))
 
-        # Correct answer: registration completes and the welcome arrives.
+        # Correct answer: terms are shown, account still not created.
         correct = FakeStartMessage(text=str(state.data["captcha_answer"]))
         await captcha_h.captcha_answer_input(correct, state)
+        self.assertIn("Terms of use", correct.answers[-1][0])
+        self.assertIsNone(await DExecute.select_user_all_info(NEW_USER))
+
+        # Accepting the terms registers the user and delivers the welcome.
+        accept_call = await self._fake_call("onb_terms_accept")
+        await onboarding.onboarding_terms_accept(accept_call, state)
         user = await DExecute.select_user_all_info(NEW_USER)
         self.assertIsNotNone(user)
         self.assertEqual(user.lang_code, "en")
-        self.assertTrue(correct.answers)
+        self.assertTrue(accept_call.message.answers)
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.Users).where(Models.Users.id_user == NEW_USER)
+            )
+            self.assertIsNotNone(result.scalar_one().terms_accepted_at)
 
-    async def test_start_without_captcha_registers_immediately(self):
-        from src.handlers.user import start_handler
+    async def test_onboarding_without_captcha_skips_challenge(self):
+        from src.handlers.user import onboarding, start_handler
 
         await DExecute.set_bot_setting("captcha_enabled", "0")
         state = FakeState()
         message = FakeStartMessage()
         await start_handler.start_handler(message, state)
-        self.assertIsNotNone(await DExecute.select_user_all_info(NEW_USER))
+
+        lang_call = await self._fake_call("onb_lang_ru")
+        await onboarding.onboarding_language(lang_call, state)
+        shown = lang_call.message.answers[-1][0]
+        self.assertIn("Условия пользования", shown)
+        self.assertNotIn("= ?", shown)
+        self.assertIsNone(await DExecute.select_user_all_info(NEW_USER))
+
+        accept_call = await self._fake_call("onb_terms_accept")
+        await onboarding.onboarding_terms_accept(accept_call, state)
+        user = await DExecute.select_user_all_info(NEW_USER)
+        self.assertIsNotNone(user)
+        self.assertEqual(user.lang_code, "ru")
+        self.assertEqual(user.currency, "rub")
+
+    async def test_terms_decline_creates_no_account(self):
+        from src.handlers.user import onboarding, start_handler
+
+        await DExecute.set_bot_setting("captcha_enabled", "0")
+        state = FakeState()
+        message = FakeStartMessage()
+        await start_handler.start_handler(message, state)
+
+        lang_call = await self._fake_call("onb_lang_en")
+        await onboarding.onboarding_language(lang_call, state)
+
+        decline_call = await self._fake_call("onb_terms_decline")
+        await onboarding.onboarding_terms_decline(decline_call, state)
+        self.assertIn("did not accept", decline_call.message.edits[-1][0])
+        self.assertIsNone(await DExecute.select_user_all_info(NEW_USER))
 
     async def test_existing_user_is_never_challenged(self):
         from src.handlers.user import start_handler

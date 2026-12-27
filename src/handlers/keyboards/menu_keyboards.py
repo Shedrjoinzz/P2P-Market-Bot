@@ -121,3 +121,44 @@ async def select_currency_bot(lang_code, currency, _local, _call):
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
     return inline_markup.build()
+
+
+_ONBOARDING_LANGUAGES = [
+    ("en", "🇺🇸 English"),
+    ("ru", "🇷🇺 Русский"),
+    ("uk", "🇺🇦 Українська"),
+    ("kk", "🇰🇿 Қазақша"),
+    ("es", "🇪🇸 Español"),
+    ("uz", "🇺🇿 O'zbekcha"),
+    ("az", "🇦🇿 Azərbaycanca"),
+    ("tr", "🇹🇷 Türkçe"),
+    ("pt", "🇧🇷 Português"),
+    ("id", "🇮🇩 Bahasa Indonesia"),
+]
+
+
+def onboarding_language_keyboard(detected_lang_code):
+    inline_markup = _MarkupBuilder(row_width=2)
+    for code, name in _ONBOARDING_LANGUAGES:
+        text = f"• {name} •" if code == detected_lang_code else name
+        inline_markup.add(
+            InlineKeyboardButton(text=text, callback_data=f"onb_lang_{code}")
+        )
+    return inline_markup.build()
+
+
+def onboarding_terms_keyboard(lang_code):
+    inline_markup = _MarkupBuilder()
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["onboarding_accept_btn"],
+            callback_data="onb_terms_accept",
+        )
+    )
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["onboarding_decline_btn"],
+            callback_data="onb_terms_decline",
+        )
+    )
+    return inline_markup.build()

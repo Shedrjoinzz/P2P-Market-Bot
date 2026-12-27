@@ -105,19 +105,20 @@ class UsersRepo:
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
-                await session.execute(
-                    insert(Models.Users).values(
-                        id_user=args[0],
-                        name=args[1],
-                        lastname=args[2],
-                        username=args[3],
-                        positive_reviews=args[4],
-                        negative_reviews=args[5],
-                        date=args[6],
-                        lang_code=normalize_lang_code(args[7]),
-                        currency=args[8],
-                    )
+                values = dict(
+                    id_user=args[0],
+                    name=args[1],
+                    lastname=args[2],
+                    username=args[3],
+                    positive_reviews=args[4],
+                    negative_reviews=args[5],
+                    date=args[6],
+                    lang_code=normalize_lang_code(args[7]),
+                    currency=args[8],
                 )
+                if len(args) > 9:
+                    values["terms_accepted_at"] = args[9]
+                await session.execute(insert(Models.Users).values(**values))
                 await session.commit()
                 return True
             except IntegrityError:

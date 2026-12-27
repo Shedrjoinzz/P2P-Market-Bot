@@ -1,11 +1,10 @@
 """Bot captcha for new users at /start (admin-panel toggle).
 
-When the ``captcha_enabled`` bot setting is on, a first-time /start
-does not register the user immediately: they must solve a small
-arithmetic example sent as a message (answer typed back). The
-pending registration (payload/referrer, language, currency) is kept
-in FSM data and completed by the regular start-handler helpers once
-the answer is right. Existing users are never challenged.
+Step 3 of onboarding (after the language choice): when the
+``captcha_enabled`` bot setting is on, the new user must solve a
+small arithmetic example in their chosen language (answer typed
+back) before moving on to the terms step. Existing users are never
+challenged.
 """
 
 import logging
@@ -130,28 +129,14 @@ async def captcha_answer_input(message: types.Message, state: FSMContext):
             await message.answer(_messages["message"][lang_code]["captcha_wrong"])
         return
 
-    # Correct: complete the pending registration exactly like /start does.
-    telegram_user = message.from_user
+    # Correct: move on to the terms step of onboarding (the pending
+    # registration data survives; nothing is created in the DB yet).
     await state.clear()
-    from src.handlers.user.start_handler import (
-        _deliver_new_user_start,
-        _register_new_user,
+    await state.update_data(
+        pending_payload=data.get("pending_payload") or "",
+        pending_lang=lang_code,
+        pending_currency=data.get("pending_currency") or "usd",
     )
+    from src.handlers.user.onboarding import show_terms
 
-    await _register_new_user(
-        telegram_user.id,
-        telegram_user.first_name,
-        telegram_user.last_name,
-        telegram_user.username,
-        message.chat.id,
-        lang_code,
-        data.get("pending_currency") or "usd",
-        data.get("pending_payload") or "",
-    )
-    await _deliver_new_user_start(
-        message,
-        telegram_user.id,
-        message.chat.id,
-        lang_code,
-        data.get("pending_payload") or "",
-    )
+    await show_terms(message, state, lang_code)
