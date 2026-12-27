@@ -1,7 +1,7 @@
 from aiogram.types import InlineKeyboardButton
 
 from src.database.dbase import DExecute
-from src.handlers.keyboards._markup import _MarkupBuilder
+from src.handlers.keyboards._markup import _MarkupBuilder, nav_row, paginate
 from src.system.message_system import _messages
 
 
@@ -173,7 +173,7 @@ async def select_advertisement_payment(lang_code, id_user, payment_id, currency)
 
 
 async def select_sell_payment_method_type(
-    lang_code, type_p2p_char, call_prev_data, side="sell"
+    lang_code, type_p2p_char, call_prev_data, side="sell", page=1
 ):
     inline_markup = _MarkupBuilder()
     pay = await DExecute.select_payments()
@@ -182,13 +182,25 @@ async def select_sell_payment_method_type(
     if lang_code == "ru":
         _index = 1
 
-    for i in pay:
-        if type_p2p_char in i[0].currency:
-            in1 = InlineKeyboardButton(
-                text=i[0].name.split("_")[_index],
-                callback_data=f"p2pTypePayments_{call_prev_data}_{i[0].id}_{side}",
-            )
-            inline_markup.add(in1)
+    matched = [i for i in pay if type_p2p_char in i[0].currency]
+    page_items, page, total_pages = paginate(matched, page)
+    for i in page_items:
+        in1 = InlineKeyboardButton(
+            text=i[0].name.split("_")[_index],
+            callback_data=f"p2pTypePayments_{call_prev_data}_{i[0].id}_{side}",
+        )
+        inline_markup.add(in1)
+
+    row = nav_row(
+        f"p2pPayPage_{side}_{call_prev_data}_{page - 1}" if page > 1 else None,
+        (
+            f"p2pPayPage_{side}_{call_prev_data}_{page + 1}"
+            if page < total_pages
+            else None
+        ),
+    )
+    if row:
+        inline_markup.rows.append(row)
 
     in2 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data=side

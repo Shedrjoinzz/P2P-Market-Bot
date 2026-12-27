@@ -1,9 +1,23 @@
+from decimal import Decimal
+
 from aiogram.types import InlineKeyboardButton
 
 from src.database.dbase import DExecute
 from src.filters.filter import crypto_rate_from_map, filter_decimal
-from src.handlers.keyboards._markup import _MarkupBuilder
+from src.handlers.keyboards._markup import _MarkupBuilder, nav_row, paginate
 from src.system.message_system import _messages
+
+
+def _fmt_number(value) -> str:
+    """Compact button-friendly number: 3900027.00000000 -> '3900027',
+    0.10000000 -> '0.1'. Raw Decimal str() keeps 8 decimal places and
+    overflows inline buttons."""
+    if value is None:
+        return "—"
+    dec = Decimal(str(value))
+    if dec == 0:
+        return "0"
+    return format(dec.normalize(), "f")
 
 
 async def market_menu(lang_code, id_user):
@@ -83,8 +97,8 @@ async def market_payment_currency(lang_code, currency_market):
     return inline_markup.build()
 
 
-async def market_sell(lang_code, id_user):
-    inline_markup = _MarkupBuilder(row_width=4)
+async def market_sell(lang_code, id_user, page=1):
+    inline_markup = _MarkupBuilder()
 
     user_p2p_currency = await DExecute.select_user_p2p_market(id_user)
 
@@ -95,12 +109,13 @@ async def market_sell(lang_code, id_user):
         for symbol, price in (await DExecute.select_all_crypto_rates() or [])
     }
 
+    page_items, page, total_pages = paginate(crypto_listing, page)
     if user_p2p_currency:
-        for cryptocurrency in crypto_listing:
+        for cryptocurrency in page_items:
             crypto_rate = crypto_rate_from_map(
                 cryptocurrency, user_p2p_currency.currency_market, rates_map
             )
-            crypto_rate_and_currency_char = f"{crypto_rate}"
+            crypto_rate_and_currency_char = _fmt_number(crypto_rate)
 
             if user_p2p_currency.currency_market == "USD":
                 crypto_rate_and_currency_char = f"${crypto_rate_and_currency_char}"
@@ -113,6 +128,13 @@ async def market_sell(lang_code, id_user):
                 callback_data=f"p2pSellType_{cryptocurrency}",
             )
             inline_markup.add(in1)
+
+    row = nav_row(
+        f"sellCoinsPage_{page - 1}" if page > 1 else None,
+        f"sellCoinsPage_{page + 1}" if page < total_pages else None,
+    )
+    if row:
+        inline_markup.rows.append(row)
 
     in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="market"
@@ -136,7 +158,7 @@ async def offers(lang_code, id_user, page_id):
     select_advertisement = await DExecute.select_advertisement(id_user)
 
     page = page_id
-    per_page = 5
+    per_page = 10
     start_index = (page - 1) * per_page
     end_index = start_index + per_page
 
@@ -236,8 +258,8 @@ async def view_offer(lang_code, status_offer, id_offer, page):
     return inline_markup.build()
 
 
-async def market_buy(lang_code, id_user):
-    inline_markup = _MarkupBuilder(row_width=4)
+async def market_buy(lang_code, id_user, page=1):
+    inline_markup = _MarkupBuilder()
 
     user_p2p_currency = await DExecute.select_user_p2p_market(id_user)
 
@@ -248,12 +270,13 @@ async def market_buy(lang_code, id_user):
         for symbol, price in (await DExecute.select_all_crypto_rates() or [])
     }
 
+    page_items, page, total_pages = paginate(crypto_listing, page)
     if user_p2p_currency:
-        for cryptocurrency in crypto_listing:
+        for cryptocurrency in page_items:
             crypto_rate = crypto_rate_from_map(
                 cryptocurrency, user_p2p_currency.currency_market, rates_map
             )
-            crypto_rate_and_currency_char = f"{crypto_rate}"
+            crypto_rate_and_currency_char = _fmt_number(crypto_rate)
 
             if user_p2p_currency.currency_market == "USD":
                 crypto_rate_and_currency_char = f"${crypto_rate_and_currency_char}"
@@ -267,6 +290,13 @@ async def market_buy(lang_code, id_user):
             )
             inline_markup.add(in1)
 
+    row = nav_row(
+        f"buyCoinsPage_{page - 1}" if page > 1 else None,
+        f"buyCoinsPage_{page + 1}" if page < total_pages else None,
+    )
+    if row:
+        inline_markup.rows.append(row)
+
     in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
@@ -274,14 +304,22 @@ async def market_buy(lang_code, id_user):
     return inline_markup.build()
 
 
-async def offers_for_deal(lang_code, offers, side):
+async def offers_for_deal(lang_code, offers, side, page=1, page_base=None):
     inline_markup = _MarkupBuilder()
-    for offer in offers:
+    page_items, page, total_pages = paginate(offers, page)
+    for offer in page_items:
         in1 = InlineKeyboardButton(
-            text=f"{offer.crypto} • {offer.crypto_rates} • {offer.count}",
+            text=f"{offer.crypto} • {_fmt_number(offer.crypto_rates)} • {_fmt_number(offer.count)}",
             callback_data=f"viewOffer_{offer.id}",
         )
         inline_markup.add(in1)
+    if page_base:
+        row = nav_row(
+            f"{page_base}_{page - 1}" if page > 1 else None,
+            f"{page_base}_{page + 1}" if page < total_pages else None,
+        )
+        if row:
+            inline_markup.rows.append(row)
     in2 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data=side
     )
