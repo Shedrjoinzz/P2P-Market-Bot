@@ -72,6 +72,12 @@ from .menu_keyboards import (
     select_language_bot,
     setting_menu,
 )
+from .notification_keyboards import (
+    notification_detail_keyboard,
+    notifications_general_keyboard,
+    notifications_menu_keyboard,
+    notifications_referrals_keyboard,
+)
 from .payment_keyboards import (
     cancel_edit_payment,
     is_delete_payment,
@@ -141,6 +147,10 @@ __all__ = [
     "select_language_bot",
     "select_currency_bot",
     "market_menu",
+    "notification_detail_keyboard",
+    "notifications_general_keyboard",
+    "notifications_menu_keyboard",
+    "notifications_referrals_keyboard",
     "market_payment_currency",
     "market_sell",
     "offers",

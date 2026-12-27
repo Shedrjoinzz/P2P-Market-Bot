@@ -228,6 +228,17 @@ class InvoicePaymentInfo(NamedTuple):
     created_at: datetime | None
 
 
+class NotificationSettingsInfo(NamedTuple):
+    id_user: int
+    news_enabled: bool | None
+    news_sound: bool | None
+    marketing_enabled: bool | None
+    marketing_sound: bool | None
+    referral_rewards_enabled: bool | None
+    referral_rewards_sound: bool | None
+    updated_at: datetime | None
+
+
 class SweepInfo(NamedTuple):
     id: int
     coin: str | None
@@ -592,6 +603,39 @@ class Models:
         __tablename__ = "bot_settings"
         key = Column(Text, primary_key=True)
         value = Column(Text, nullable=True)
+
+    class UserNotificationSettings(Base):
+        """Per-user notification preferences for the Settings module.
+
+        One lazily-created row per user. Absence of a row means the
+        defaults from NotificationSettingsRepo (all categories on,
+        sounds off). Sound off maps to Telegram's disable_notification
+        (silent delivery) when a covered message is sent.
+        """
+
+        __tablename__ = "user_notification_settings"
+        id = Column(Integer, primary_key=True)
+        id_user = Column(BigInteger, nullable=False, unique=True, index=True)
+        news_enabled = Column(Boolean, nullable=False, default=True, server_default="1")
+        news_sound = Column(Boolean, nullable=False, default=False, server_default="0")
+        marketing_enabled = Column(
+            Boolean, nullable=False, default=True, server_default="1"
+        )
+        marketing_sound = Column(
+            Boolean, nullable=False, default=False, server_default="0"
+        )
+        referral_rewards_enabled = Column(
+            Boolean, nullable=False, default=True, server_default="1"
+        )
+        referral_rewards_sound = Column(
+            Boolean, nullable=False, default=False, server_default="0"
+        )
+        updated_at = Column(
+            DateTime(timezone=True),
+            server_default=func.now(),
+            onupdate=func.now(),
+            nullable=False,
+        )
 
     class Sweeps(Base):
         """Automatic consolidation of a user deposit address balance

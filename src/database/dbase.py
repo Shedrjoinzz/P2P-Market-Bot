@@ -17,6 +17,7 @@ from .listing_repo import ListingRepo
 from .model import (
     parse_payment_ids,
 )  # noqa: F401  (re-exported; tests import it from here)
+from .notification_settings_repo import NotificationSettingsRepo
 from .orders_repo import OrdersRepo
 from .payments_repo import PaymentsRepo
 from .settings_repo import SettingsRepo
@@ -37,5 +38,6 @@ class DExecute(
     ChecksRepo,
     SettingsRepo,
     InvoicesRepo,
+    NotificationSettingsRepo,
 ):
     """All DB operations, grouped by aggregate in the *_repo modules."""
