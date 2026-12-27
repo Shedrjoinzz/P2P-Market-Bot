@@ -30,6 +30,7 @@ async def _register_new_user(
     code_lang,
     currency,
     payload,
+    terms_accepted_at=None,
 ):
     ref_id = payload.split("-")[0]
 
@@ -44,6 +45,7 @@ async def _register_new_user(
             datetime.now().date(),
             code_lang,
             currency,
+            terms_accepted_at,
         )
     )
 
@@ -116,30 +118,14 @@ async def start_handler(message: types.Message, state: FSMContext):
         if code_lang not in ("ru", "en", "uk", "kk", "uz", "az"):
             currency = "usd"
 
-        from src.handlers.user.captcha import captcha_enabled, send_captcha_challenge
+        from src.handlers.user.onboarding import begin_onboarding
 
-        if await captcha_enabled():
-            return await send_captcha_challenge(
-                message,
-                state,
-                payload=payload,
-                lang_code=code_lang,
-                currency=currency,
-            )
-
-        await _register_new_user(
-            message.from_user.id,
-            message.from_user.first_name,
-            message.from_user.last_name,
-            message.from_user.username,
-            message.chat.id,
-            code_lang,
-            currency,
-            payload,
-        )
-
-        return await _deliver_new_user_start(
-            message, message.from_user.id, message.chat.id, code_lang, payload
+        return await begin_onboarding(
+            message,
+            state,
+            payload=payload,
+            detected_lang=code_lang,
+            currency=currency,
         )
 
     if check_code:

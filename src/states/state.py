@@ -99,3 +99,8 @@ class CheckActivate(StatesGroup):
 
 class Captcha(StatesGroup):
     answer = State()
+
+
+class Onboarding(StatesGroup):
+    language = State()
+    terms = State()
