@@ -15,8 +15,11 @@ async def main_menu(lang_code):
     in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["setting"], callback_data="setting"
     )
+    in4 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["invoices"], callback_data="invoices_menu"
+    )
     inline_markup.add(in1, in2)
-    inline_markup.add(in3)
+    inline_markup.add(in3, in4)
     return inline_markup.build()
 
 

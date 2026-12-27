@@ -201,6 +201,33 @@ class CheckInfo(NamedTuple):
     password_attempts: int | None = None
 
 
+class InvoiceInfo(NamedTuple):
+    id: int
+    code: str | None
+    id_user: int | None
+    invoice_type: str | None
+    amount_usd: Decimal | None
+    status: str | None
+    comments_enabled: bool | None
+    anonymous_allowed: bool | None
+    hidden_message_enabled: bool | None
+    hidden_message: str | None
+    created_at: datetime | None
+    paid_at: datetime | None
+
+
+class InvoicePaymentInfo(NamedTuple):
+    id: int
+    invoice_id: int | None
+    payer_id: int | None
+    coin: str | None
+    amount: Decimal | None
+    amount_usd: Decimal | None
+    comment: str | None
+    is_anonymous: bool | None
+    created_at: datetime | None
+
+
 class SweepInfo(NamedTuple):
     id: int
     coin: str | None
@@ -500,6 +527,63 @@ class Models:
         password_hash = Column(Text, nullable=True)
         password_attempts = Column(
             Integer, nullable=False, default=0, server_default="0"
+        )
+
+    class Invoices(Base):
+        """Payment-request invoice denominated in USD, payable in any
+        supported coin from the payer's internal balance.
+
+        invoice_type: once (single payment, then status=paid) | multi
+        (payable repeatedly until deleted). status: active -> paid
+        (once only) | cancelled (deleted by the creator).
+        """
+
+        __tablename__ = "invoices"
+        id = Column(Integer, primary_key=True)
+        code = Column(Text, nullable=False, unique=True, index=True)
+        idempotency_key = Column(Text, nullable=True, unique=True)
+        id_user = Column(BigInteger, nullable=False, index=True)
+        invoice_type = Column(Text, nullable=False)
+        amount_usd = Column(Numeric(precision=18, scale=8), nullable=False)
+        status = Column(
+            Text,
+            nullable=False,
+            default="active",
+            server_default="active",
+            index=True,
+        )
+        comments_enabled = Column(
+            Boolean, nullable=False, default=True, server_default="1"
+        )
+        anonymous_allowed = Column(
+            Boolean, nullable=False, default=True, server_default="1"
+        )
+        hidden_message_enabled = Column(
+            Boolean, nullable=False, default=False, server_default="0"
+        )
+        hidden_message = Column(Text, nullable=True)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
+        )
+        paid_at = Column(DateTime(timezone=True), nullable=True)
+
+    class InvoicePayments(Base):
+        """One payment against an invoice (multi-use invoices collect many)."""
+
+        __tablename__ = "invoice_payments"
+        id = Column(Integer, primary_key=True)
+        invoice_id = Column(Integer, nullable=False, index=True)
+        payer_id = Column(BigInteger, nullable=False, index=True)
+        coin = Column(Text, nullable=False)
+        amount = Column(Numeric(precision=18, scale=8), nullable=False)
+        amount_usd = Column(Numeric(precision=18, scale=8), nullable=False)
+        comment = Column(Text, nullable=True)
+        is_anonymous = Column(
+            Boolean, nullable=False, default=False, server_default="0"
+        )
+        idempotency_key = Column(Text, nullable=True, unique=True)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
         )
 
     class BotSettings(Base):

@@ -101,6 +101,24 @@ class Captcha(StatesGroup):
     answer = State()
 
 
+class InvoiceCreate(StatesGroup):
+    amount = State()
+    confirm = State()
+
+
+class InvoiceActivate(StatesGroup):
+    code = State()
+
+
+class InvoicePay(StatesGroup):
+    comment = State()
+    confirm = State()
+
+
+class InvoiceEdit(StatesGroup):
+    hidden_message = State()
+
+
 class Onboarding(StatesGroup):
     language = State()
     terms = State()

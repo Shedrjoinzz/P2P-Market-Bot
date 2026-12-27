@@ -21,6 +21,12 @@ async def _show_check_preview(message, code, lang_code, user_id):
     return await show_check_preview(message, code, lang_code, user_id)
 
 
+async def _show_invoice_preview(message, code, lang_code, user_id, state=None):
+    from src.handlers.user.invoices import show_invoice_preview
+
+    return await show_invoice_preview(message, code, lang_code, user_id, state=state)
+
+
 async def _register_new_user(
     user_id,
     first_name,
@@ -76,9 +82,20 @@ async def _register_new_user(
         await DExecute.add_new_ref(args=(user_id, None, datetime.now().date()))
 
 
-async def _deliver_new_user_start(message, user_id, chat_id, code_lang, payload):
+async def _deliver_new_user_start(
+    message, user_id, chat_id, code_lang, payload, state=None
+):
+    invoice_code = (
+        payload[2:].split()[0]
+        if payload.startswith("IV") and len(payload) > 2
+        else None
+    )
     check_code = payload[len("check_") :] if payload.startswith("check_") else None
-    if check_code:
+    if invoice_code:
+        sent = await _show_invoice_preview(
+            message, invoice_code, code_lang, user_id, state=state
+        )
+    elif check_code:
         sent = await _show_check_preview(
             message, check_code.split()[0], code_lang, user_id
         )
@@ -127,6 +144,20 @@ async def start_handler(message: types.Message, state: FSMContext):
             detected_lang=code_lang,
             currency=currency,
         )
+
+    invoice_code = (
+        payload[2:].split()[0]
+        if payload.startswith("IV") and len(payload) > 2
+        else None
+    )
+    if invoice_code:
+        sent = await _show_invoice_preview(
+            message, invoice_code, user.lang_code, message.from_user.id, state=state
+        )
+        await nav_tracker.activate(
+            bot, message.chat.id, message.from_user.id, sent.message_id
+        )
+        return sent
 
     if check_code:
         await state.set_state(None)

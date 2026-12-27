@@ -12,6 +12,7 @@ called via the facade class.
 from .ads_repo import AdsRepo
 from .checks_repo import ChecksRepo
 from .deposits_repo import DepositsRepo
+from .invoices_repo import InvoicesRepo
 from .listing_repo import ListingRepo
 from .model import (
     parse_payment_ids,
@@ -35,5 +36,6 @@ class DExecute(
     SweepsRepo,
     ChecksRepo,
     SettingsRepo,
+    InvoicesRepo,
 ):
     """All DB operations, grouped by aggregate in the *_repo modules."""
