@@ -88,8 +88,14 @@ class Withdraw(StatesGroup):
 
 class CheckCreate(StatesGroup):
     amount = State()
+    password = State()
     confirm = State()
 
 
 class CheckActivate(StatesGroup):
     code = State()
+    password = State()
+
+
+class Captcha(StatesGroup):
+    answer = State()

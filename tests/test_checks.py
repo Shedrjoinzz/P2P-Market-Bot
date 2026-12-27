@@ -181,6 +181,52 @@ class CheckRepoTests(AsyncDbTestCase):
         self.assertEqual(await self._balance(CREATOR), Decimal("100"))
         self.assertEqual(await self._ledger_count("check_cancel"), 1)
 
+    async def test_password_protected_claim_and_lockout(self):
+        from src.database.checks_repo import hash_check_password
+
+        info = await DExecute.create_check(
+            CREATOR,
+            "USDT",
+            Decimal("12"),
+            password_hash=hash_check_password("secret123"),
+        )
+        self.assertNotIn("secret123", info.password_hash)
+        self.assertEqual(info.password_attempts, 0)
+
+        # Plain claim button: password required, no attempt counted.
+        result, _ = await DExecute.claim_check(info.code, CLAIMER)
+        self.assertEqual(result, "password_required")
+        self.assertEqual(await self._balance(CLAIMER), Decimal("0"))
+
+        result, info2 = await DExecute.claim_check(info.code, CLAIMER, password="wrong")
+        self.assertEqual(result, "wrong_password")
+        self.assertEqual(info2.password_attempts, 1)
+
+        result, _ = await DExecute.claim_check(info.code, CLAIMER, password="secret123")
+        self.assertEqual(result, "ok")
+        self.assertEqual(await self._balance(CLAIMER), Decimal("12"))
+        self.assertEqual(await self._balance(CREATOR), Decimal("88"))
+
+        # Lockout: after 10 wrong guesses even the right password fails,
+        # and the creator can still cancel for a refund.
+        locked = await DExecute.create_check(
+            CREATOR,
+            "USDT",
+            Decimal("5"),
+            password_hash=hash_check_password("secret123"),
+        )
+        for _ in range(10):
+            result, _ = await DExecute.claim_check(locked.code, CLAIMER, password="bad")
+            self.assertEqual(result, "wrong_password")
+        result, _ = await DExecute.claim_check(
+            locked.code, CLAIMER, password="secret123"
+        )
+        self.assertEqual(result, "locked")
+        self.assertEqual(await self._balance(CLAIMER), Decimal("12"))
+        result, _ = await DExecute.cancel_check(locked.id, CREATOR)
+        self.assertEqual(result, "ok")
+        self.assertEqual(await self._balance(CREATOR), Decimal("88"))
+
     async def test_cancel_after_claim_does_not_refund(self):
         info = await DExecute.create_check(CREATOR, "USDT", Decimal("10"))
         await DExecute.claim_check(info.code, CLAIMER)
@@ -222,6 +268,8 @@ class CheckHandlerFlowTests(AsyncDbTestCase):
         self.assertIsNotNone(state.state)
         msg = FakeMessage(text=amount_text, user_id=CREATOR)
         await self.checks_h.check_amount_input(msg, state)
+        skip_call = FakeCall("check_password_skip", CREATOR)
+        await self.checks_h.check_password_skip(skip_call, state)
         confirm_call = FakeCall("check_confirm_create", CREATOR)
         await self.checks_h.check_confirm_create(confirm_call, state)
         return confirm_call
@@ -287,6 +335,61 @@ class CheckHandlerFlowTests(AsyncDbTestCase):
         missing_msg = FakeMessage(user_id=CLAIMER)
         await self.checks_h.show_check_preview(missing_msg, "f" * 36, "en", CLAIMER)
         self.assertIn("not found", missing_msg.answers[-1][0])
+
+    async def test_password_create_and_claim_flow(self):
+        state = FakeState()
+        call = FakeCall("check_coin_USDT", CREATOR)
+        await self.checks_h.check_coin(call, state)
+        msg = FakeMessage(text="15", user_id=CREATOR)
+        await self.checks_h.check_amount_input(msg, state)
+
+        pw_msg = FakeMessage(text="mypassword", user_id=CREATOR)
+        await self.checks_h.check_password_create_input(pw_msg, state)
+        self.assertIn("Password-protected", pw_msg.answers[-1][0])
+
+        confirm_call = FakeCall("check_confirm_create", CREATOR)
+        await self.checks_h.check_confirm_create(confirm_call, state)
+        check = (await DExecute.select_user_checks(CREATOR))[0]
+        self.assertTrue(check.password_hash)
+        self.assertNotIn("mypassword", check.password_hash)
+
+        # Preview for the recipient offers password entry, not a plain claim.
+        preview_msg = FakeMessage(user_id=CLAIMER)
+        await self.checks_h.show_check_preview(preview_msg, check.code, "en", CLAIMER)
+        callbacks = [
+            b.callback_data
+            for row in preview_msg.answers[-1][1].inline_keyboard
+            for b in row
+        ]
+        self.assertIn(f"check_password_{check.code}", callbacks)
+        self.assertNotIn(f"check_claim_{check.code}", callbacks)
+
+        pstate = FakeState()
+        pcall = FakeCall(f"check_password_{check.code}", CLAIMER)
+        await self.checks_h.check_password_prompt(pcall, pstate)
+
+        wrong_msg = FakeMessage(text="badpass", user_id=CLAIMER)
+        await self.checks_h.check_password_claim_input(wrong_msg, pstate)
+        self.assertIn("Wrong password", wrong_msg.answers[-1][0])
+        self.assertEqual(await self._balance(CLAIMER), Decimal("0"))
+
+        right_msg = FakeMessage(text="mypassword", user_id=CLAIMER)
+        await self.checks_h.check_password_claim_input(right_msg, pstate)
+        self.assertIn("15 USDT", right_msg.answers[-1][0])
+        self.assertEqual(await self._balance(CLAIMER), Decimal("15"))
+        self.assertEqual(len(self.fake_bot.sent), 1)
+        self.assertEqual(self.fake_bot.sent[0][0], CREATOR)
+
+    async def test_short_password_rejected_at_creation(self):
+        state = FakeState()
+        call = FakeCall("check_coin_USDT", CREATOR)
+        await self.checks_h.check_coin(call, state)
+        msg = FakeMessage(text="5", user_id=CREATOR)
+        await self.checks_h.check_amount_input(msg, state)
+        pw_msg = FakeMessage(text="ab", user_id=CREATOR)
+        await self.checks_h.check_password_create_input(pw_msg, state)
+        self.assertIn("4 to 64", pw_msg.answers[-1][0])
+        self.assertEqual(await DExecute.select_user_checks(CREATOR), [])
 
 
 class CheckKeyboardTests(unittest.TestCase):

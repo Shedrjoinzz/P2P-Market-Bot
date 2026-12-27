@@ -21,6 +21,79 @@ async def _show_check_preview(message, code, lang_code, user_id):
     return await show_check_preview(message, code, lang_code, user_id)
 
 
+async def _register_new_user(
+    user_id,
+    first_name,
+    last_name,
+    username,
+    chat_id,
+    code_lang,
+    currency,
+    payload,
+):
+    ref_id = payload.split("-")[0]
+
+    await DExecute.add_new_user(
+        args=(
+            user_id,
+            first_name,
+            last_name,
+            f"@{username}",
+            0,
+            0,
+            datetime.now().date(),
+            code_lang,
+            currency,
+        )
+    )
+
+    if ref_id != "":
+        if ref_id != str(chat_id):
+            try:
+                is_ref_user = await DExecute.select_user_all_info(int(ref_id))
+                if is_ref_user is not None:
+                    await DExecute.add_new_ref(
+                        args=(user_id, int(ref_id), datetime.now().date())
+                    )
+                    try:
+                        await bot.send_message(
+                            int(ref_id), _messages["message"][code_lang]["new_ref"]
+                        )
+                    except Exception:
+                        logger.debug(
+                            "Referrer unreachable (bot blocked?)", exc_info=True
+                        )
+                else:
+                    await DExecute.add_new_ref(
+                        args=(user_id, None, datetime.now().date())
+                    )
+            except ValueError:
+                await DExecute.add_new_ref(args=(user_id, None, datetime.now().date()))
+
+    if ref_id == "":
+        await DExecute.add_new_ref(args=(user_id, None, datetime.now().date()))
+
+
+async def _deliver_new_user_start(message, user_id, chat_id, code_lang, payload):
+    check_code = payload[len("check_") :] if payload.startswith("check_") else None
+    if check_code:
+        sent = await _show_check_preview(
+            message, check_code.split()[0], code_lang, user_id
+        )
+    elif "market" in payload.split("-"):
+        sent = await message.answer(
+            _messages["message"][code_lang]["p2p"],
+            reply_markup=await ikb.market_menu(lang_code=code_lang, id_user=user_id),
+        )
+    else:
+        sent = await message.answer(
+            _messages["message"][code_lang]["new_user"],
+            reply_markup=await ikb.main_menu(lang_code=code_lang),
+        )
+    await nav_tracker.activate(bot, chat_id, user_id, sent.message_id)
+    return sent
+
+
 @router.message(Command("start"))
 async def start_handler(message: types.Message, state: FSMContext):
     # Bans are enforced by ThrottlingMiddleware before handlers run; the
@@ -43,91 +116,31 @@ async def start_handler(message: types.Message, state: FSMContext):
         if code_lang not in ("ru", "en", "uk", "kk", "uz", "az"):
             currency = "usd"
 
-        await DExecute.add_new_user(
-            args=(
-                message.from_user.id,
-                message.from_user.first_name,
-                message.from_user.last_name,
-                f"@{message.from_user.username}",
-                0,
-                0,
-                datetime.now().date(),
-                code_lang,
-                currency,
+        from src.handlers.user.captcha import captcha_enabled, send_captcha_challenge
+
+        if await captcha_enabled():
+            return await send_captcha_challenge(
+                message,
+                state,
+                payload=payload,
+                lang_code=code_lang,
+                currency=currency,
             )
+
+        await _register_new_user(
+            message.from_user.id,
+            message.from_user.first_name,
+            message.from_user.last_name,
+            message.from_user.username,
+            message.chat.id,
+            code_lang,
+            currency,
+            payload,
         )
 
-        if ref_id != "":
-            if ref_id != str(message.chat.id):
-                try:  # блок исключений для проверки идентификатора пользователя на тип int
-                    is_ref_user = await DExecute.select_user_all_info(
-                        int(ref_id)
-                    )  # проверка есть ли такой пользователь в базе
-
-                    if (
-                        is_ref_user != None
-                    ):  # если пользователь есть то вернёт данные (data != None)
-                        await DExecute.add_new_ref(
-                            args=(
-                                message.from_user.id,
-                                int(ref_id),
-                                datetime.now().date(),
-                            )
-                        )  # если рефовод есть, записываем данные в таблицу реф-системы и добавляем в качестве рефовода ref_id с типом int
-                        try:  # вдруг рефовод заблокировал бота
-                            await bot.send_message(
-                                int(ref_id), _messages["message"][code_lang]["new_ref"]
-                            )  # так-же сообщение рефоводу что по его ссылке перешёл новый пользователь
-                        except Exception:
-                            logger.debug(
-                                "Referrer unreachable (bot blocked?)", exc_info=True
-                            )
-                    else:
-                        await DExecute.add_new_ref(
-                            args=(message.from_user.id, None, datetime.now().date())
-                        )  # иначе если такого рефовода нет в базе то записываем ref_id как None
-
-                except ValueError:  # иначе будет такая запись в бд реф-системы
-                    await DExecute.add_new_ref(
-                        args=(message.from_user.id, None, datetime.now().date())
-                    )
-
-        if ref_id == "":
-            await DExecute.add_new_ref(
-                args=(message.from_user.id, None, datetime.now().date())
-            )
-
-        if check_code:
-            sent = await _show_check_preview(
-                message, check_code, code_lang, message.from_user.id
-            )
-            await nav_tracker.activate(
-                bot, message.chat.id, message.from_user.id, sent.message_id
-            )
-            return sent
-
-        if (
-            "market" in list_start_message
-        ):  # если в ссылке содержалось слово market то откроется раздел P2P (заметим что этот блок для тех кто ещё не зарегестрирован в боте, по этому берём code_lang, а не user.lang_code -> 'ru' or 'en')
-            sent = await message.answer(
-                _messages["message"][code_lang]["p2p"],
-                reply_markup=await ikb.market_menu(
-                    lang_code=code_lang, id_user=message.from_user.id
-                ),
-            )
-            await nav_tracker.activate(
-                bot, message.chat.id, message.from_user.id, sent.message_id
-            )
-            return sent
-
-        sent = await message.answer(
-            _messages["message"][code_lang]["new_user"],
-            reply_markup=await ikb.main_menu(lang_code=code_lang),
+        return await _deliver_new_user_start(
+            message, message.from_user.id, message.chat.id, code_lang, payload
         )
-        await nav_tracker.activate(
-            bot, message.chat.id, message.from_user.id, sent.message_id
-        )
-        return sent
 
     if check_code:
         await state.set_state(None)
