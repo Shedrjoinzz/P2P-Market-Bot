@@ -31,6 +31,7 @@ from src.handlers.keyboards import inline_keyboards as ikb
 from src.handlers.keyboards._markup import paginate
 from src.states.state import CheckActivate, CheckCreate
 from src.system.message_system import _messages
+from src.system.timezones import format_user_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -416,11 +417,8 @@ async def _render_check_view(call: types.CallbackQuery, check_id: int | None):
     if check is None or check.id_user != call.from_user.id:
         await call.answer(_text("check_not_found", lang_code), show_alert=True)
         return
-    created_at = (
-        check.created_at.strftime("%Y-%m-%d %H:%M")
-        if hasattr(check.created_at, "strftime")
-        else "—"
-    )
+    viewer_timezone = await DExecute.get_user_timezone(call.from_user.id)
+    created_at = format_user_datetime(check.created_at, viewer_timezone)
     link_url = None
     if check.status == CHECK_ACTIVE:
         candidate = await check_link(check.code)

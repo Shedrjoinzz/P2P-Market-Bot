@@ -10,6 +10,11 @@ from sqlalchemy import bindparam, delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.system import check_crypto
+from src.system.timezones import (
+    default_timezone_for_lang,
+    is_valid_timezone,
+    normalize_timezone,
+)
 
 from ._common import (
     ORDER_ACTIVE_STATUSES,
@@ -83,6 +88,10 @@ class UsersRepo:
                         user.date,
                         user.currency,
                         normalize_lang_code(user.lang_code),
+                        normalize_timezone(
+                            getattr(user, "timezone", None),
+                            fallback=default_timezone_for_lang(user.lang_code),
+                        ),
                     )
             finally:
                 await session.aclose()
@@ -105,6 +114,7 @@ class UsersRepo:
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
+                lang_code = normalize_lang_code(args[7])
                 values = dict(
                     id_user=args[0],
                     name=args[1],
@@ -113,8 +123,12 @@ class UsersRepo:
                     positive_reviews=args[4],
                     negative_reviews=args[5],
                     date=args[6],
-                    lang_code=normalize_lang_code(args[7]),
+                    lang_code=lang_code,
                     currency=args[8],
+                    timezone=normalize_timezone(
+                        args[10] if len(args) > 10 else None,
+                        fallback=default_timezone_for_lang(lang_code),
+                    ),
                 )
                 if len(args) > 9:
                     values["terms_accepted_at"] = args[9]
@@ -405,5 +419,52 @@ class UsersRepo:
                     .values(currency=currency)
                 )
                 await session.commit()
+            finally:
+                await session.aclose()
+
+    async def get_user_timezone(id_user: int) -> str:
+        """Stored IANA zone for the user, or the language default.
+
+        Unknown users and rows without a valid stored zone fall back
+        to the representative zone for their UI language (UTC for
+        English/unknown), matching what new registrations receive.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users.timezone, Models.Users.lang_code).where(
+                        Models.Users.id_user == id_user
+                    )
+                )
+                row = result.first()
+                if row is None:
+                    return default_timezone_for_lang(None)
+                stored, lang_code = row
+                if stored and is_valid_timezone(stored):
+                    return stored.strip()
+                return default_timezone_for_lang(lang_code)
+            finally:
+                await session.aclose()
+
+    async def update_timezone_user_bot(id_user: int, timezone_name: str) -> bool:
+        """Persist the user's IANA zone; False for invalid names or
+        users that do not exist."""
+        if not is_valid_timezone(timezone_name):
+            logger.warning(
+                "Refused invalid timezone %r for user %s", timezone_name, id_user
+            )
+            return False
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(timezone=timezone_name.strip())
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
             finally:
                 await session.aclose()

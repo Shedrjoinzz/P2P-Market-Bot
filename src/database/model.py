@@ -35,6 +35,7 @@ class UserInfo(NamedTuple):
     date: date | None
     currency: str | None
     lang_code: str | None
+    timezone: str | None = None
 
 
 class BanInfo(NamedTuple):
@@ -283,6 +284,9 @@ class Models:
         date = Column(Date)
         lang_code = Column(Text)
         currency = Column(Text)
+        # IANA zone name used to render times for this user ("UTC" for
+        # accounts that predate the setting / never picked one).
+        timezone = Column(Text, nullable=False, default="UTC", server_default="UTC")
         # Moment the user accepted the terms during onboarding
         # (NULL for accounts registered before onboarding existed).
         terms_accepted_at = Column(DateTime(timezone=True), nullable=True)

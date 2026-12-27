@@ -89,6 +89,9 @@ from .payment_keyboards import (
     skip_add_title_payments,
     state_add_payments_back,
 )
+from .timezone_keyboards import (
+    timezone_keyboard,
+)
 from .wallet_keyboards import (
     check_cancel_confirm_keyboard,
     check_claim_keyboard,
@@ -146,6 +149,7 @@ __all__ = [
     "back_to_setting",
     "select_language_bot",
     "select_currency_bot",
+    "timezone_keyboard",
     "market_menu",
     "notification_detail_keyboard",
     "notifications_general_keyboard",

@@ -37,6 +37,7 @@ from .user import (
     sell,
     setting,
     start_handler,
+    timezone,
     wallet,
 )
 
@@ -72,6 +73,7 @@ __all__ = (
     "sell",
     "setting",
     "start_handler",
+    "timezone",
     "wallet",
     "invoices",
     "edit_offer_volume",

@@ -18,6 +18,7 @@ from src.database.model import SUPPORTED_LANG_CODES, normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.states.state import Onboarding
 from src.system.message_system import _messages
+from src.system.timezones import default_timezone_for_lang
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,7 @@ async def onboarding_terms_accept(call: types.CallbackQuery, state: FSMContext):
         currency,
         payload,
         terms_accepted_at=datetime.now(timezone.utc),
+        timezone_name=default_timezone_for_lang(lang_code),
     )
     await _deliver_new_user_start(
         call.message,
