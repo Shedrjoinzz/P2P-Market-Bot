@@ -186,6 +186,19 @@ class WithdrawalInfo(NamedTuple):
     date: date | None
 
 
+class CheckInfo(NamedTuple):
+    id: int
+    code: str | None
+    id_user: int | None
+    coin: str | None
+    amount: Decimal | None
+    status: str | None
+    claimed_by_id: int | None
+    created_at: datetime | None
+    claimed_at: datetime | None
+    cancelled_at: datetime | None
+
+
 class SweepInfo(NamedTuple):
     id: int
     coin: str | None
@@ -444,6 +457,37 @@ class Models:
         txid = Column(Text)
         status = Column(Text, nullable=False)
         date = Column(Date, nullable=False)
+
+    class Checks(Base):
+        """Bearer payment check: prepaid crypto claimable via its link.
+
+        The creator's balance is debited at creation; the code is a
+        high-entropy bearer token — whoever presents it (deep link or
+        manual activation) is credited instantly, exactly once.
+        status: active -> claimed (credited to claimed_by_id)
+                             -> cancelled (refunded to the creator).
+        """
+
+        __tablename__ = "checks"
+        id = Column(Integer, primary_key=True)
+        code = Column(Text, nullable=False, unique=True, index=True)
+        idempotency_key = Column(Text, nullable=True, unique=True)
+        id_user = Column(BigInteger, nullable=False, index=True)
+        coin = Column(Text, nullable=False)
+        amount = Column(Numeric(precision=18, scale=8), nullable=False)
+        status = Column(
+            Text,
+            nullable=False,
+            default="active",
+            server_default="active",
+            index=True,
+        )
+        claimed_by_id = Column(BigInteger, nullable=True)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
+        )
+        claimed_at = Column(DateTime(timezone=True), nullable=True)
+        cancelled_at = Column(DateTime(timezone=True), nullable=True)
 
     class Sweeps(Base):
         """Automatic consolidation of a user deposit address balance

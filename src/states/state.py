@@ -84,3 +84,12 @@ class DealAccept(StatesGroup):
 class Withdraw(StatesGroup):
     amount = State()
     address = State()
+
+
+class CheckCreate(StatesGroup):
+    amount = State()
+    confirm = State()
+
+
+class CheckActivate(StatesGroup):
+    code = State()
