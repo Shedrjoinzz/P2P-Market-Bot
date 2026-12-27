@@ -9,7 +9,6 @@ text/FSM message handler bypassed both throttling and ban checks, and a
 ban was only lifted when checked on its exact expiry day.
 """
 
-import asyncio
 import logging
 import time
 
@@ -33,7 +32,7 @@ class ThrottlingMiddleware(BaseMiddleware):
     ``Dispatcher.throttle``, hence the local bucket dict.
     """
 
-    def __init__(self, kind="message", limit=2, key_prefix="antiflood"):
+    def __init__(self, kind="message", limit=1, key_prefix="antiflood"):
         super().__init__()
         self.kind = kind
         self.rate_limit = limit
@@ -70,12 +69,6 @@ class ThrottlingMiddleware(BaseMiddleware):
             text += f"\n\n<b>Description ban:</b>\n<i>-{info_ban.description}</i>"
         return text
 
-    async def _notify(self, event, text):
-        if self.kind == "callback":
-            await event.answer(text, show_alert=True)
-        else:
-            await event.answer(text)
-
     async def _notify_ban(self, event, ban_text):
         if self.kind != "callback":
             try:
@@ -102,22 +95,28 @@ class ThrottlingMiddleware(BaseMiddleware):
                 logger.debug("Could not show ban message in callback answer: %s", exc)
 
     async def _throttle(self, lang_code, event, user_id):
-        """Return True if allowed; on throttle, notify + sleep and return False."""
-        key = (user_id, self.kind)
+        """Return True if allowed; silently drop repeats inside the window.
+
+        Callbacks are bucketed by their data: pressing different buttons
+        (normal fast navigation) never blocks — only hammering the same
+        button does. Messages keep one bucket per user. A dropped
+        callback is acked empty so the client spinner stops; no alert
+        text and no sleep, so a drop feels instant rather than punitive.
+        """
+        if self.kind == "callback":
+            key = (user_id, self.kind, getattr(event, "data", "") or "")
+        else:
+            key = (user_id, self.kind, "")
         now = time.monotonic()
-        last, exceeded = self._buckets.get(key, (0.0, 0))
-        delta = now - last
-        if delta >= self.rate_limit:
-            self._buckets[key] = (now, 0)
+        last = self._buckets.get(key, 0.0)
+        if now - last >= self.rate_limit:
+            self._buckets[key] = now
             return True
-        exceeded += 1
-        self._buckets[key] = (last, exceeded)
-        if exceeded <= 5:
+        if self.kind == "callback":
             try:
-                await self._notify(event, self._text(lang_code, "time_take_user"))
+                await event.answer()
             except TelegramAPIError as exc:
-                logger.debug("Could not show throttle notice: %s", exc)
-        await asyncio.sleep(max(self.rate_limit - delta, 0))
+                logger.debug("Could not ack throttled callback: %s", exc)
         return False
 
     # -- entry point -----------------------------------------------------

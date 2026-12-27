@@ -15,6 +15,7 @@ from src.system.deal_expiry import while_expire_orders
 from src.system.deposit_monitor import while_deposits
 from src.system.message_system import _messages
 from src.system.middlewares.anti_spam import ThrottlingMiddleware
+from src.system.middlewares.nav_tracker import nav_tracker
 from src.system.middlewares.update_currency import while_method_update
 from src.system.sweep_worker import while_sweeps
 from src.system.withdrawal_worker import while_withdrawals
@@ -117,8 +118,11 @@ dp.error.register(global_error_handler)
 
 # Registered at import time so every entry point polling dp gets ban +
 # anti-flood enforcement, not only the __main__ path.
-dp.message.middleware(ThrottlingMiddleware("message"))
-dp.callback_query.middleware(ThrottlingMiddleware("callback"))
+dp.message.middleware(ThrottlingMiddleware("message", limit=1))
+dp.callback_query.middleware(ThrottlingMiddleware("callback", limit=1))
+# Registered after throttling => innermost: only updates that passed the
+# throttle reach it. Keeps just the freshest navigation message active.
+dp.callback_query.middleware(nav_tracker)
 
 
 async def main():

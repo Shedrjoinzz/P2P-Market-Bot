@@ -10,6 +10,7 @@ from src.database.dbase import DExecute
 from src.database.model import normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.system.message_system import _messages
+from src.system.middlewares.nav_tracker import nav_tracker
 
 logger = logging.getLogger(__name__)
 
@@ -89,17 +90,25 @@ async def start_handler(message: types.Message, state: FSMContext):
         if (
             "market" in list_start_message
         ):  # если в ссылке содержалось слово market то откроется раздел P2P (заметим что этот блок для тех кто ещё не зарегестрирован в боте, по этому берём code_lang, а не user.lang_code -> 'ru' or 'en')
-            return await message.answer(
+            sent = await message.answer(
                 _messages["message"][code_lang]["p2p"],
                 reply_markup=await ikb.market_menu(
                     lang_code=code_lang, id_user=message.from_user.id
                 ),
             )
+            await nav_tracker.activate(
+                bot, message.chat.id, message.from_user.id, sent.message_id
+            )
+            return sent
 
-        return await message.answer(
+        sent = await message.answer(
             _messages["message"][code_lang]["new_user"],
             reply_markup=await ikb.main_menu(lang_code=code_lang),
         )
+        await nav_tracker.activate(
+            bot, message.chat.id, message.from_user.id, sent.message_id
+        )
+        return sent
 
     if "market" in list_start_message:
         return await message.answer(
@@ -110,9 +119,14 @@ async def start_handler(message: types.Message, state: FSMContext):
         )
 
     await state.set_state(None)
-    await message.answer(
+    sent = await message.answer(
         _messages["message"][user.lang_code][
             "old_user"
         ],  # если пользователь есть то отправить стартовое сообщение old-пользователю
         reply_markup=await ikb.main_menu(lang_code=user.lang_code),
+    )
+    # The fresh menu supersedes every older navigation message: strip
+    # their keyboards so only this one stays tappable (CryptoBot-style).
+    await nav_tracker.activate(
+        bot, message.chat.id, message.from_user.id, sent.message_id
     )
