@@ -9,6 +9,8 @@ double-credit. Cancelling an active check refunds the creator exactly
 once, mirroring the withdrawal/refund discipline.
 """
 
+import hashlib
+import hmac
 import logging
 import secrets
 from datetime import datetime, timezone
@@ -31,6 +33,11 @@ CHECK_ACTIVE = "active"
 CHECK_CLAIMED = "claimed"
 CHECK_CANCELLED = "cancelled"
 
+# Wrong password guesses tolerated before a password-protected check
+# locks (the creator can still cancel it for a refund).
+CHECK_MAX_PASSWORD_ATTEMPTS = 10
+_PBKDF2_ITERATIONS = 200_000
+
 
 def _check_info(row) -> CheckInfo:
     # Snapshot fields: ORM attributes expire on later flushes.
@@ -45,7 +52,33 @@ def _check_info(row) -> CheckInfo:
         row.created_at,
         row.claimed_at,
         row.cancelled_at,
+        row.password_hash,
+        row.password_attempts,
     )
+
+
+def hash_check_password(password: str) -> str:
+    """Salted PBKDF2 hash ("salt_hex$digest_hex") for a check password."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS
+    )
+    return f"{salt.hex()}${digest.hex()}"
+
+
+def verify_check_password(password: str | None, stored: str | None) -> bool:
+    if not password or not stored:
+        return False
+    try:
+        salt_hex, digest_hex = stored.split("$", 1)
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(digest_hex)
+    except (ValueError, TypeError):
+        return False
+    candidate = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS
+    )
+    return hmac.compare_digest(candidate, expected)
 
 
 class ChecksRepo:
@@ -66,7 +99,11 @@ class ChecksRepo:
 
     @staticmethod
     async def create_check(
-        id_user: int, coin: str, amount, idempotency_key: str | None = None
+        id_user: int,
+        coin: str,
+        amount,
+        idempotency_key: str | None = None,
+        password_hash: str | None = None,
     ) -> CheckInfo | None:
         """Debit the creator and open an active check. None if broke/invalid.
 
@@ -108,6 +145,8 @@ class ChecksRepo:
                                 coin=coin,
                                 amount=amount_dec,
                                 status=CHECK_ACTIVE,
+                                password_hash=password_hash,
+                                password_attempts=0,
                             )
                             .returning(Models.Checks)
                         )
@@ -184,12 +223,18 @@ class ChecksRepo:
                 await session.aclose()
 
     @staticmethod
-    async def claim_check(code: str, claimer_id: int) -> tuple[str, CheckInfo | None]:
+    async def claim_check(
+        code: str, claimer_id: int, password: str | None = None
+    ) -> tuple[str, CheckInfo | None]:
         """Credit ``claimer_id`` from an active check, exactly once.
 
         Returns (result, info): ``ok`` (credited now), ``own`` (the
         creator cannot claim their own check), ``already_claimed``,
-        ``cancelled``, or ``not_found``.
+        ``cancelled``, ``password_required`` / ``wrong_password`` /
+        ``locked`` for password-protected checks, or ``not_found``.
+        A missing password (plain claim button) never counts as a
+        wrong guess; a presented wrong password is counted and locks
+        the check after CHECK_MAX_PASSWORD_ATTEMPTS.
         """
         code = str(code or "").strip()
         if not code:
@@ -214,6 +259,26 @@ class ChecksRepo:
                     return "cancelled", info
                 if info.status != CHECK_ACTIVE:
                     return "not_found", info
+
+                if info.password_hash:
+                    attempts = info.password_attempts or 0
+                    if attempts >= CHECK_MAX_PASSWORD_ATTEMPTS:
+                        return "locked", info
+                    if password is None:
+                        return "password_required", info
+                    if not verify_check_password(password, info.password_hash):
+                        await session.execute(
+                            update(Models.Checks)
+                            .where(Models.Checks.id == info.id)
+                            .values(
+                                password_attempts=Models.Checks.password_attempts + 1
+                            )
+                        )
+                        await session.commit()
+                        return (
+                            "wrong_password",
+                            info._replace(password_attempts=attempts + 1),
+                        )
 
                 await _credit_balance(session, claimer_id, info.coin, info.amount)
                 await _record_ledger(

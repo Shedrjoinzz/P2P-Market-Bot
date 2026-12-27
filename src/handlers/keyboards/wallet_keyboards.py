@@ -157,6 +157,17 @@ def check_confirm_keyboard(lang_code):
     return inline_markup.build()
 
 
+def check_password_keyboard(lang_code, code):
+    inline_markup = _MarkupBuilder()
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["check_password_btn"],
+            callback_data=f"check_password_{code}",
+        )
+    )
+    return inline_markup.build()
+
+
 def check_claim_keyboard(lang_code, code, amount, coin):
     inline_markup = _MarkupBuilder()
     inline_markup.add(
@@ -177,9 +188,10 @@ def checks_list_keyboard(lang_code, page_items, page, total_pages):
     inline_markup = _MarkupBuilder()
     for check in page_items:
         emoji = _CHECK_STATUS_EMOJI.get(check.status, "🔘")
+        lock = "🔒" if getattr(check, "password_hash", None) else ""
         inline_markup.add(
             InlineKeyboardButton(
-                text=f"{emoji} #{check.id} • {_fmt_amount(check.amount)} {check.coin}",
+                text=f"{emoji}{lock} #{check.id} • {_fmt_amount(check.amount)} {check.coin}",
                 callback_data=f"check_view_{check.id}",
             )
         )

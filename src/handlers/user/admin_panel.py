@@ -114,6 +114,7 @@ async def _home_view(lang_code: str):
             _btn(buttons["admin_btn_wallets"], "ap_wallets"),
         ],
         [_btn(buttons["admin_btn_broadcast"], "ap_broadcast")],
+        [_btn(buttons["admin_btn_settings"], "ap_settings")],
     ]
     return _msgs(lang_code)["admin_panel_title"], _markup(rows)
 
@@ -273,6 +274,44 @@ async def panel_wallets(call: types.CallbackQuery):
     if lang_code is None:
         return
     text, markup = await _wallets_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+# ---------------------------------------------------------------- settings
+
+
+async def _settings_view(lang_code: str):
+    enabled = (await DExecute.get_bot_setting("captcha_enabled")) == "1"
+    messages = _msgs(lang_code)
+    state_key = "admin_captcha_state_on" if enabled else "admin_captcha_state_off"
+    text = messages["admin_captcha_view"].format(state=messages[state_key])
+    sign = "🟢" if enabled else "🔘"
+    rows = [
+        [_btn(f"{sign} { _btns(lang_code)['admin_btn_captcha']}", "ap_captcha_toggle")],
+        _back_row(lang_code),
+    ]
+    return text, _markup(rows)
+
+
+@router.callback_query(F.data == "ap_settings")
+async def panel_settings(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _settings_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data == "ap_captcha_toggle")
+async def panel_captcha_toggle(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    enabled = (await DExecute.get_bot_setting("captcha_enabled")) == "1"
+    await DExecute.set_bot_setting("captcha_enabled", "0" if enabled else "1")
+    text, markup = await _settings_view(lang_code)
     await _render(call, text, markup)
     await call.answer()
 

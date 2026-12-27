@@ -19,7 +19,12 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from loader import bot, router
 from src.database._common import _to_decimal
-from src.database.checks_repo import CHECK_ACTIVE, CHECK_CANCELLED, CHECK_CLAIMED
+from src.database.checks_repo import (
+    CHECK_ACTIVE,
+    CHECK_CANCELLED,
+    CHECK_CLAIMED,
+    hash_check_password,
+)
 from src.database.dbase import DExecute
 from src.database.model import normalize_lang_code
 from src.handlers.keyboards import inline_keyboards as ikb
@@ -129,6 +134,51 @@ def _int_suffix(data: str, prefix: str) -> int | None:
         return None
 
 
+async def _notify_creator_claimed(info) -> None:
+    creator_lang = await _lang_code(info.id_user)
+    try:
+        await bot.send_message(
+            info.id_user,
+            _text(
+                "check_you_received",
+                creator_lang,
+                amount=_fmt(info.amount),
+                coin=info.coin,
+            ),
+        )
+    except Exception:
+        logger.debug(
+            "Creator notification for claimed check %s failed",
+            info.id,
+            exc_info=True,
+        )
+
+
+def _password_skip_markup(lang_code):
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=_messages["button"][lang_code]["check_password_skip_btn"],
+        callback_data="check_password_skip",
+    )
+    builder.button(
+        text=_messages["button"][lang_code]["back"], callback_data="checks_menu"
+    )
+    return builder.as_markup()
+
+
+def _confirm_text(data, lang_code) -> str:
+    amount = _to_decimal(data.get("amount")) or 0
+    text = _text(
+        "check_confirm_text",
+        lang_code,
+        amount=_fmt(amount),
+        coin=data.get("coin"),
+    )
+    if data.get("password_hash"):
+        text += f"\n\n{_text('check_password_set_note', lang_code)}"
+    return text
+
+
 async def show_check_preview(message, code, lang_code, user_id):
     """Answer a `/start check_<code>` deep-link hit with the claim screen."""
     check = await DExecute.select_check_by_code(code)
@@ -158,8 +208,12 @@ async def show_check_preview(message, code, lang_code, user_id):
             amount=_fmt(check.amount),
             coin=check.coin,
         ),
-        reply_markup=ikb.check_claim_keyboard(
-            lang_code, check.code, check.amount, check.coin
+        reply_markup=(
+            ikb.check_password_keyboard(lang_code, check.code)
+            if check.password_hash
+            else ikb.check_claim_keyboard(
+                lang_code, check.code, check.amount, check.coin
+            )
         ),
     )
 
@@ -235,16 +289,44 @@ async def check_amount_input(message: types.Message, state: FSMContext):
         await message.answer(_text("check_invalid_amount", lang_code))
         return
     await state.update_data(amount=str(amount))
-    await state.set_state(CheckCreate.confirm)
+    await state.set_state(CheckCreate.password)
     await message.answer(
-        _text(
-            "check_confirm_text",
-            lang_code,
-            amount=_fmt(amount),
-            coin=coin,
-        ),
+        _text("check_password_prompt_create", lang_code),
+        reply_markup=_password_skip_markup(lang_code),
+    )
+
+
+@router.message(StateFilter(CheckCreate.password))
+async def check_password_create_input(message: types.Message, state: FSMContext):
+    lang_code = await _lang_code(message.from_user.id, message.from_user.language_code)
+    password = (message.text or "").strip()
+    if not (4 <= len(password) <= 64):
+        await message.answer(_text("check_password_invalid", lang_code))
+        return
+    await state.update_data(password_hash=hash_check_password(password))
+    await state.set_state(CheckCreate.confirm)
+    data = await state.get_data()
+    await message.answer(
+        _confirm_text(data, lang_code),
         reply_markup=ikb.check_confirm_keyboard(lang_code),
     )
+
+
+@router.callback_query(F.data == "check_password_skip")
+async def check_password_skip(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _lang_code(call.from_user.id, call.from_user.language_code)
+    data = await state.get_data()
+    if not data.get("coin") or data.get("amount") is None:
+        await call.answer(_text("check_expired_session", lang_code), show_alert=True)
+        return
+    await state.update_data(password_hash=None)
+    await state.set_state(CheckCreate.confirm)
+    data = await state.get_data()
+    await call.message.edit_text(
+        _confirm_text(data, lang_code),
+        reply_markup=ikb.check_confirm_keyboard(lang_code),
+    )
+    await call.answer()
 
 
 @router.message(StateFilter(CheckCreate.confirm))
@@ -267,6 +349,7 @@ async def check_confirm_create(call: types.CallbackQuery, state: FSMContext):
         coin,
         amount,
         idempotency_key=data.get("idempotency_key"),
+        password_hash=data.get("password_hash"),
     )
     await state.clear()
     if info is None:
@@ -343,16 +426,19 @@ async def _render_check_view(call: types.CallbackQuery, check_id: int | None):
         candidate = await check_link(check.code)
         if candidate.startswith("http"):
             link_url = candidate
+    text = _text(
+        "check_view_text",
+        lang_code,
+        id=check.id,
+        coin=check.coin,
+        amount=_fmt(check.amount),
+        status=_status_text(check.status, lang_code),
+        created_at=created_at,
+    )
+    if check.password_hash:
+        text += f"\n\n{_text('check_password_set_note', lang_code)}"
     await call.message.edit_text(
-        _text(
-            "check_view_text",
-            lang_code,
-            id=check.id,
-            coin=check.coin,
-            amount=_fmt(check.amount),
-            status=_status_text(check.status, lang_code),
-            created_at=created_at,
-        ),
+        text,
         reply_markup=ikb.check_view_keyboard(lang_code, check, link_url=link_url),
     )
 
@@ -449,6 +535,74 @@ async def check_code_input(message: types.Message, state: FSMContext):
     await show_check_preview(message, code, lang_code, message.from_user.id)
 
 
+@router.callback_query(F.data.startswith("check_password_"))
+async def check_password_prompt(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _lang_code(call.from_user.id, call.from_user.language_code)
+    code = call.data[len("check_password_") :]
+    await state.update_data(code=code)
+    await state.set_state(CheckActivate.password)
+    await call.message.edit_text(
+        _text("check_password_enter_prompt", lang_code),
+        reply_markup=_back_markup(lang_code),
+    )
+    await call.answer()
+
+
+@router.message(StateFilter(CheckActivate.password))
+async def check_password_claim_input(message: types.Message, state: FSMContext):
+    lang_code = await _lang_code(message.from_user.id, message.from_user.language_code)
+    data = await state.get_data()
+    code = data.get("code") or ""
+    password = (message.text or "").strip()
+    if not code:
+        await state.clear()
+        await message.answer(_text("check_invalid_code", lang_code))
+        return
+    if not password:
+        await message.answer(_text("check_password_enter_prompt", lang_code))
+        return
+    result, info = await DExecute.claim_check(
+        code, message.from_user.id, password=password
+    )
+    if result == "ok" and info is not None:
+        await state.clear()
+        await message.answer(
+            _text(
+                "check_claimed_success",
+                lang_code,
+                amount=_fmt(info.amount),
+                coin=info.coin,
+            ),
+            reply_markup=_wallet_markup(lang_code),
+        )
+        await _notify_creator_claimed(info)
+        return
+    if result == "wrong_password":
+        await message.answer(_text("check_password_wrong", lang_code))
+        return
+    await state.clear()
+    if result == "locked":
+        await message.answer(_text("check_locked", lang_code))
+    elif result == "own":
+        await message.answer(_text("check_own", lang_code))
+    elif result == "cancelled":
+        await message.answer(_text("check_cancelled_gone", lang_code))
+    elif result == "already_claimed" and info is not None:
+        if info.claimed_by_id == message.from_user.id:
+            await message.answer(
+                _text(
+                    "check_already_claimed_you",
+                    lang_code,
+                    amount=_fmt(info.amount),
+                    coin=info.coin,
+                )
+            )
+        else:
+            await message.answer(_text("check_already_claimed", lang_code))
+    else:
+        await message.answer(_text("check_not_found", lang_code))
+
+
 @router.callback_query(F.data.startswith("check_claim_"))
 async def check_claim(call: types.CallbackQuery):
     lang_code = await _lang_code(call.from_user.id, call.from_user.language_code)
@@ -466,23 +620,7 @@ async def check_claim(call: types.CallbackQuery):
             reply_markup=_wallet_markup(lang_code),
         )
         await call.answer()
-        creator_lang = await _lang_code(info.id_user)
-        try:
-            await bot.send_message(
-                info.id_user,
-                _text(
-                    "check_you_received",
-                    creator_lang,
-                    amount=_fmt(info.amount),
-                    coin=info.coin,
-                ),
-            )
-        except Exception:
-            logger.debug(
-                "Creator notification for claimed check %s failed",
-                info.id,
-                exc_info=True,
-            )
+        await _notify_creator_claimed(info)
         return
 
     if result == "already_claimed" and info is not None:
@@ -506,5 +644,8 @@ async def check_claim(call: types.CallbackQuery):
     alert_key = {
         "own": "check_own",
         "cancelled": "check_cancelled_gone",
+        "password_required": "check_password_required",
+        "wrong_password": "check_password_wrong",
+        "locked": "check_locked",
     }.get(result, "check_not_found")
     await call.answer(_text(alert_key, lang_code), show_alert=True)

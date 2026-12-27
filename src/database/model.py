@@ -197,6 +197,8 @@ class CheckInfo(NamedTuple):
     created_at: datetime | None
     claimed_at: datetime | None
     cancelled_at: datetime | None
+    password_hash: str | None = None
+    password_attempts: int | None = None
 
 
 class SweepInfo(NamedTuple):
@@ -488,6 +490,21 @@ class Models:
         )
         claimed_at = Column(DateTime(timezone=True), nullable=True)
         cancelled_at = Column(DateTime(timezone=True), nullable=True)
+        # Optional creator-set activation password: salted PBKDF2 hash
+        # ("salt_hex$digest_hex"), never the plaintext. The recipient
+        # must present it to claim; wrong guesses are counted and the
+        # check locks after too many of them.
+        password_hash = Column(Text, nullable=True)
+        password_attempts = Column(
+            Integer, nullable=False, default=0, server_default="0"
+        )
+
+    class BotSettings(Base):
+        """Key-value bot settings edited from the admin panel."""
+
+        __tablename__ = "bot_settings"
+        key = Column(Text, primary_key=True)
+        value = Column(Text, nullable=True)
 
     class Sweeps(Base):
         """Automatic consolidation of a user deposit address balance
