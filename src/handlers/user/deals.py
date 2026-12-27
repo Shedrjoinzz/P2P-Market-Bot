@@ -24,6 +24,7 @@ from src.handlers.keyboards import inline_keyboards as ikb
 from src.states.state import DealAccept, fsm_data
 from src.system.message_system import _messages
 from src.system.order_notifications import notify_order_event
+from src.system.timezones import format_user_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -98,8 +99,9 @@ async def _order_text(order, user_id, lang_code):
 
     expires_line = ""
     if order.status == "created" and order.expires_at is not None:
+        viewer_timezone = await DExecute.get_user_timezone(user_id)
         expires_line = messages["order_expires_line"].format(
-            expires=order.expires_at.strftime("%Y-%m-%d %H:%M")
+            expires=format_user_datetime(order.expires_at, viewer_timezone)
         )
 
     return messages["order_info"].format(

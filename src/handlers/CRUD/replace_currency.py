@@ -30,5 +30,7 @@ async def set_currency_bot(call: types.CallbackQuery):
         _messages["message"][user.lang_code]["setting"].format(
             user[1], user[2], currency.upper()
         ),
-        reply_markup=await ikb.setting_menu(user.lang_code, currency.upper()),
+        reply_markup=await ikb.setting_menu(
+            user.lang_code, currency.upper(), getattr(user, "timezone", None)
+        ),
     )

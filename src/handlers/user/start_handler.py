@@ -37,6 +37,7 @@ async def _register_new_user(
     currency,
     payload,
     terms_accepted_at=None,
+    timezone_name=None,
 ):
     ref_id = payload.split("-")[0]
 
@@ -52,6 +53,7 @@ async def _register_new_user(
             code_lang,
             currency,
             terms_accepted_at,
+            timezone_name,
         )
     )
 

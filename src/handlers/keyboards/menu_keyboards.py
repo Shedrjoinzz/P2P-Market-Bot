@@ -2,6 +2,7 @@ from aiogram.types import InlineKeyboardButton
 
 from src.handlers.keyboards._markup import _MarkupBuilder
 from src.system.message_system import _messages
+from src.system.timezones import short_timezone_label
 
 
 async def main_menu(lang_code):
@@ -36,7 +37,7 @@ async def back_to_menu(lang_code):
     return inline_markup.build()
 
 
-async def setting_menu(lang_code, currencu):
+async def setting_menu(lang_code, currencu, timezone_name=None):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["referral_program"],
@@ -60,7 +61,13 @@ async def setting_menu(lang_code, currencu):
         text=_messages["button"][lang_code]["notifications_btn"],
         callback_data="notifications_menu",
     )
-    inline_markup.add(in1, in_notifications, in2)
+    in_timezone = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["timezone_btn"].format(
+            timezone=short_timezone_label(timezone_name)
+        ),
+        callback_data="bot_timezone",
+    )
+    inline_markup.add(in1, in_notifications, in2, in_timezone)
     inline_markup.add(in3)
     inline_markup.add(in4)
     inline_markup.add(in5)
