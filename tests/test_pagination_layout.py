@@ -70,6 +70,24 @@ class MarketLayoutTests(AsyncDbTestCase):
                 status=True,
             )
 
+    async def _insert_btc_ad(self, user, currency, type_add, published=True):
+        await self._insert(
+            Models.Advertisement,
+            crypto="BTC",
+            currency=currency,
+            crypto_rates=Decimal("9000000"),
+            count=Decimal("0.1"),
+            payment_method="[1]",
+            amount_time=15,
+            date=date(2024, 1, 1),
+            advertisement=published,
+            status=True,
+            id_user=user,
+            type_add=type_add,
+            limit_deals_min=Decimal("100"),
+            limit_deals_max=Decimal("100000"),
+        )
+
     async def test_coin_buttons_one_column_paginated_and_formatted(self):
         from src.handlers.keyboards import inline_keyboards as ikb
 
@@ -97,6 +115,45 @@ class MarketLayoutTests(AsyncDbTestCase):
         self.assertEqual(len(coin_rows2), 2)  # 12 coins total
         callbacks2 = [b.callback_data for r in markup2.inline_keyboard for b in r]
         self.assertIn("buyCoinsPage_1", callbacks2)
+
+    async def test_coin_badges_match_market_currency_side_and_owner(self):
+        from src.database.dbase import DExecute
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        other = 1001
+        await self._insert_btc_ad(other, "RUB", "sell")  # shown in Buy/RUB
+        await self._insert_btc_ad(other, "USD", "sell")  # shown in Buy/USD
+        await self._insert_btc_ad(other, "RUB", "buy")  # shown in Sell/RUB
+        await self._insert_btc_ad(USER_ID, "RUB", "sell")  # own: hidden
+        await self._insert_btc_ad(other, "RUB", "sell", published=False)
+
+        def btc_badge(markup, prefix):
+            button = next(
+                b
+                for row in markup.inline_keyboard
+                for b in row
+                if b.callback_data == f"{prefix}_BTC"
+            )
+            return button.text.rsplit(" • ", 1)[-1]
+
+        # Market currency is RUB (fixture): Buy counts sellers' RUB ads
+        # from other users; Sell counts buyers' RUB ads.
+        self.assertEqual(
+            btc_badge(await ikb.market_buy("en", USER_ID), "p2pBuyType"), "1"
+        )
+        self.assertEqual(
+            btc_badge(await ikb.market_sell("en", USER_ID), "p2pSellType"), "1"
+        )
+
+        # Switching the market to USD recounts against USD ads only: the
+        # RUB sell ad no longer inflates the Buy badge.
+        await DExecute.update_p2p_currency(USER_ID, "USD")
+        self.assertEqual(
+            btc_badge(await ikb.market_buy("en", USER_ID), "p2pBuyType"), "1"
+        )
+        self.assertEqual(
+            btc_badge(await ikb.market_sell("en", USER_ID), "p2pSellType"), "0"
+        )
 
     async def test_payment_methods_paginated(self):
         from src.handlers.keyboards import inline_keyboards as ikb

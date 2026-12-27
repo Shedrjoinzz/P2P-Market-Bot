@@ -345,15 +345,33 @@ class AdsRepo:
             finally:
                 await session.aclose()
 
-    async def select_crypto_ad_counts() -> dict:
-        """{crypto: published advertisement count} for the market badges, one GROUP BY query."""
+    async def select_crypto_ad_counts(
+        currency: str | None = None,
+        type_add: str | None = None,
+        exclude_user_id: int | None = None,
+    ) -> dict:
+        """{crypto: published advertisement count} for the market badges, one GROUP BY query.
+
+        The optional filters let a badge count only the ads the current
+        user can actually open from that market screen: a specific fiat
+        ``currency`` (the user's chosen market currency), a specific ad
+        ``type_add``, and optionally excluding the user's own ads (the
+        offers list hides them). With no filters all published ads count.
+        """
         pool = await create_session_pool()
         async with pool.begin() as session:
-            result = await session.execute(
+            stmt = (
                 select(Models.Advertisement.crypto, func.count())
                 .where(Models.Advertisement.advertisement.is_(True))
                 .group_by(Models.Advertisement.crypto)
             )
+            if currency is not None:
+                stmt = stmt.where(Models.Advertisement.currency == currency)
+            if type_add is not None:
+                stmt = stmt.where(Models.Advertisement.type_add == type_add)
+            if exclude_user_id is not None:
+                stmt = stmt.where(Models.Advertisement.id_user != exclude_user_id)
+            result = await session.execute(stmt)
             return {crypto: count for crypto, count in result.all()}
 
     async def select_offer(id_offer: int, id_user: int | None = None) -> tuple | None:

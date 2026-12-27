@@ -103,7 +103,13 @@ async def market_sell(lang_code, id_user, page=1):
     user_p2p_currency = await DExecute.select_user_p2p_market(id_user)
 
     crypto_listing = await DExecute.select_listing_crypto()
-    ad_counts = await DExecute.select_crypto_ad_counts()
+    # Sell screen lists buyers' ads: count only published buy ads in the
+    # user's market currency, excluding their own (hidden in the list).
+    ad_counts = await DExecute.select_crypto_ad_counts(
+        currency=(user_p2p_currency.currency_market if user_p2p_currency else None),
+        type_add="buy",
+        exclude_user_id=id_user,
+    )
     rates_map = {
         symbol: price
         for symbol, price in (await DExecute.select_all_crypto_rates() or [])
@@ -264,7 +270,13 @@ async def market_buy(lang_code, id_user, page=1):
     user_p2p_currency = await DExecute.select_user_p2p_market(id_user)
 
     crypto_listing = await DExecute.select_listing_crypto()
-    ad_counts = await DExecute.select_crypto_ad_counts()
+    # Buy screen lists sellers' ads: count only published sell ads in the
+    # user's market currency, excluding their own (hidden in the list).
+    ad_counts = await DExecute.select_crypto_ad_counts(
+        currency=(user_p2p_currency.currency_market if user_p2p_currency else None),
+        type_add="sell",
+        exclude_user_id=id_user,
+    )
     rates_map = {
         symbol: price
         for symbol, price in (await DExecute.select_all_crypto_rates() or [])
