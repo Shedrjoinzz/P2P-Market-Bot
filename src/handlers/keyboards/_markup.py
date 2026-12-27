@@ -31,3 +31,25 @@ class _MarkupBuilder:
 
     def build(self):
         return InlineKeyboardMarkup(inline_keyboard=self.rows)
+
+
+def paginate(items, page=1, per_page=10):
+    """Slice ``items`` for a 1-based page; returns (page_items, page,
+    total_pages) with the page clamped into range."""
+    items = list(items)
+    total_pages = max(1, -(-len(items) // per_page))
+    page = min(max(1, page), total_pages)
+    start = (page - 1) * per_page
+    return items[start : start + per_page], page, total_pages
+
+
+def nav_row(prev_data=None, next_data=None):
+    """One pagination row with ⬅️/➡️ buttons for the given callback data."""
+    from aiogram.types import InlineKeyboardButton
+
+    row = []
+    if prev_data:
+        row.append(InlineKeyboardButton(text="⬅️", callback_data=prev_data))
+    if next_data:
+        row.append(InlineKeyboardButton(text="➡️", callback_data=next_data))
+    return row

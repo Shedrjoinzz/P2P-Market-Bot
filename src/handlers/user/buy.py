@@ -42,3 +42,21 @@ async def buy_pay(call: types.CallbackQuery):
             side="buy",
         ),
     )
+
+
+def _page(call) -> int:
+    try:
+        return int(call.data.rsplit("_", 1)[-1])
+    except ValueError:
+        return 1
+
+
+@router.callback_query(F.data.startswith("buyCoinsPage_"))
+async def buy_coins_page(call: types.CallbackQuery):
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    await call.message.edit_text(
+        _messages["message"][user.lang_code]["select_cryptocurrency_buy"],
+        reply_markup=await ikb.market_buy(
+            user.lang_code, call.from_user.id, _page(call)
+        ),
+    )
