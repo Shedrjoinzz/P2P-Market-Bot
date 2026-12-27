@@ -56,7 +56,11 @@ async def setting_menu(lang_code, currencu):
     in5 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="back_menu"
     )
-    inline_markup.add(in1, in2)
+    in_notifications = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["notifications_btn"],
+        callback_data="notifications_menu",
+    )
+    inline_markup.add(in1, in_notifications, in2)
     inline_markup.add(in3)
     inline_markup.add(in4)
     inline_markup.add(in5)

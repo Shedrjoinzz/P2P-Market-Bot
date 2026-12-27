@@ -63,14 +63,18 @@ async def _register_new_user(
                     await DExecute.add_new_ref(
                         args=(user_id, int(ref_id), datetime.now().date())
                     )
-                    try:
-                        await bot.send_message(
-                            int(ref_id), _messages["message"][code_lang]["new_ref"]
-                        )
-                    except Exception:
-                        logger.debug(
-                            "Referrer unreachable (bot blocked?)", exc_info=True
-                        )
+                    settings = await DExecute.get_notification_settings(int(ref_id))
+                    if settings.referral_rewards_enabled:
+                        try:
+                            await bot.send_message(
+                                int(ref_id),
+                                _messages["message"][code_lang]["new_ref"],
+                                disable_notification=not settings.referral_rewards_sound,
+                            )
+                        except Exception:
+                            logger.debug(
+                                "Referrer unreachable (bot blocked?)", exc_info=True
+                            )
                 else:
                     await DExecute.add_new_ref(
                         args=(user_id, None, datetime.now().date())

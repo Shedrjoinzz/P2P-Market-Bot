@@ -17,6 +17,10 @@ from aiogram.fsm.state import State, StatesGroup
 
 from loader import router
 from src.database.dbase import DExecute
+from src.database.notification_settings_repo import (
+    NOTIFICATION_MARKETING,
+    NOTIFICATION_NEWS,
+)
 from src.handlers.user.admin import (
     _disputes_view,
     _is_admin,
@@ -674,11 +678,58 @@ async def panel_limit_sell(message: types.Message, state: FSMContext):
 # ---------------------------------------------------------------- broadcast
 
 
+def _broadcast_category(data) -> str:
+    category = (data or {}).get("broadcast_type")
+    return (
+        category
+        if category in (NOTIFICATION_NEWS, NOTIFICATION_MARKETING)
+        else NOTIFICATION_NEWS
+    )
+
+
+def _broadcast_type_label(lang_code: str, category: str) -> str:
+    buttons = _btns(lang_code)
+    if category == NOTIFICATION_MARKETING:
+        return buttons["notification_marketing_btn"]
+    return buttons["notification_news_btn"]
+
+
 @router.callback_query(F.data == "ap_broadcast")
-async def panel_broadcast(call: types.CallbackQuery, state: FSMContext):
+async def panel_broadcast(call: types.CallbackQuery):
     lang_code = await _guard(call)
     if lang_code is None:
         return
+    buttons = _btns(lang_code)
+    rows = [
+        [_btn(buttons["notification_news_btn"], "ap_broadcast_type_news")],
+        [
+            _btn(
+                buttons["notification_marketing_btn"],
+                "ap_broadcast_type_marketing",
+            )
+        ],
+        [_btn(buttons["admin_btn_cancel"], "ap_cancel")],
+    ]
+    await _render(
+        call,
+        _msgs(lang_code)["admin_broadcast_type_title"],
+        _markup(rows),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_broadcast_type_"))
+async def panel_broadcast_type(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    category = call.data[len("ap_broadcast_type_") :]
+    if category not in (NOTIFICATION_NEWS, NOTIFICATION_MARKETING):
+        await call.answer()
+        return
+    async with fsm_data(state) as data:
+        data["broadcast_type"] = category
+        data.pop("broadcast_text", None)
     await state.set_state(AdminPanel.broadcast_text.state)
     await _render(
         call,
@@ -702,7 +753,9 @@ async def panel_broadcast_text(message: types.Message, state: FSMContext):
     async with fsm_data(state) as data:
         data["broadcast_text"] = text
     await state.set_state(AdminPanel.broadcast_confirm.state)
-    count = len(await DExecute.select_all_user_ids())
+    saved = await state.get_data()
+    category = _broadcast_category(saved)
+    count = len(await DExecute.notification_recipients(category))
     buttons = _btns(lang_code)
     rows = [
         [
@@ -710,8 +763,11 @@ async def panel_broadcast_text(message: types.Message, state: FSMContext):
             _btn(buttons["admin_btn_cancel"], "ap_cancel"),
         ]
     ]
+    confirm_text = _msgs(lang_code)["admin_broadcast_confirm"].format(
+        count=count, text=text
+    )
     await message.answer(
-        _msgs(lang_code)["admin_broadcast_confirm"].format(count=count, text=text),
+        f"{_broadcast_type_label(lang_code, category)}\n\n{confirm_text}",
         reply_markup=_markup(rows),
     )
 
@@ -723,23 +779,29 @@ async def panel_broadcast_ok(call: types.CallbackQuery, state: FSMContext):
         return
     data = await state.get_data()
     text = data.get("broadcast_text", "")
+    category = _broadcast_category(data)
     await state.clear()
     if not text:
         return await call.answer(_msgs(lang_code)["admin_cancelled"], show_alert=True)
     await call.answer()
-    user_ids = await DExecute.select_all_user_ids()
+    recipients = await DExecute.notification_recipients(category)
     sent = 0
     failed = 0
-    for user_id in user_ids:
+    for user_id, sound_enabled in recipients:
         try:
-            await call.bot.send_message(user_id, text)
+            await call.bot.send_message(
+                user_id,
+                text,
+                disable_notification=not sound_enabled,
+            )
             sent += 1
         except Exception:
             failed += 1
         await asyncio.sleep(0.05)
     logger.info(
-        "Admin %s broadcast finished: sent=%s failed=%s",
+        "Admin %s broadcast finished: type=%s sent=%s failed=%s",
         call.from_user.id,
+        category,
         sent,
         failed,
     )
