@@ -37,9 +37,10 @@ def api_error(message="bad request"):
     return TelegramAPIError(method=SendMessage(chat_id=1, text="t"), message=message)
 
 
-def fake_call(user_id=42):
+def fake_call(user_id=42, data="btn"):
     return SimpleNamespace(
         from_user=SimpleNamespace(id=user_id, language_code="en"),
+        data=data,
         message=SimpleNamespace(edit_text=mock.AsyncMock()),
         answer=mock.AsyncMock(),
     )
@@ -71,10 +72,6 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
                 "is_user_ban",
                 mock.AsyncMock(return_value=BanInfo(42, "spam", None)),
             ),
-            mock.patch(
-                "src.system.middlewares.anti_spam.asyncio.sleep",
-                new=mock.AsyncMock(),
-            ),
         ]
         for patcher in patches:
             patcher.start()
@@ -105,16 +102,24 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.handler.assert_awaited_once()
         call.message.edit_text.assert_not_awaited()
 
-    async def test_callback_throttled_is_swallowed_and_notified(self):
+    async def test_callback_throttled_is_silently_acked(self):
+        # Same button hammered inside the window: dropped, but acked with
+        # an empty answer (stops the client spinner) — no alert text.
         call = fake_call()
         await self.mw_cb(self.handler, call, {})  # consumes the bucket
         self.handler.reset_mock()
         result = await self.mw_cb(self.handler, call, {})  # inside the window
         self.assertIsNone(result)
         self.handler.assert_not_awaited()
-        call.answer.assert_awaited_once()
-        self.assertEqual(call.answer.await_args.args[0], "Take your time")
-        self.assertTrue(call.answer.await_args.kwargs.get("show_alert"))
+        call.answer.assert_awaited_once_with()
+
+    async def test_callback_different_button_passes_immediately(self):
+        # Fast navigation between different buttons is never blocked.
+        await self.mw_cb(self.handler, fake_call(data="menu"), {})
+        self.handler.reset_mock()
+        result = await self.mw_cb(self.handler, fake_call(data="wallet"), {})
+        self.assertEqual(result, "handled")
+        self.handler.assert_awaited_once()
 
     # -- text messages (FSM commands previously bypassed the middleware) --
     async def test_message_banned_user_is_swallowed(self):
@@ -133,14 +138,14 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.handler.assert_awaited_once()
         message.answer.assert_not_awaited()
 
-    async def test_message_throttled_is_swallowed_and_notified(self):
+    async def test_message_throttled_is_silently_swallowed(self):
         message = fake_message()
         await self.mw_msg(self.handler, message, {})
         self.handler.reset_mock()
-        result = await self.mw_msg(self.handler, message, {})
+        result = await self.mw_msg(self.handler, message, {})  # inside the window
         self.assertIsNone(result)
         self.handler.assert_not_awaited()
-        message.answer.assert_awaited_once_with("Take your time")
+        message.answer.assert_not_awaited()  # no chat spam on throttle
 
     async def test_unregistered_user_does_not_crash_on_lang(self):
         anti_spam.DExecute.select_user_all_info.return_value = None
