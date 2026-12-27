@@ -77,6 +77,40 @@ class AdCountsTests(AsyncDbTestCase):
         await self._insert_ad(crypto="BTC")  # unpublished draft: not counted
         self.assertEqual(await DExecute.select_crypto_ad_counts(), {"BTC": 2, "ETH": 1})
 
+    async def test_counts_filtered_by_currency_type_and_owner(self):
+        # Published: RUB sell (user 2), USD sell (user 2), RUB buy (user 2),
+        # RUB sell (user 1), ETH RUB sell (user 2). Plus one RUB draft.
+        await self._insert_ad(user=2, type_add="sell", currency="RUB", published=True)
+        await self._insert_ad(user=2, type_add="sell", currency="USD", published=True)
+        await self._insert_ad(user=2, type_add="buy", currency="RUB", published=True)
+        await self._insert_ad(user=1, type_add="sell", currency="RUB", published=True)
+        await self._insert_ad(
+            user=2, type_add="sell", currency="RUB", published=True, crypto="ETH"
+        )
+        await self._insert_ad(user=2, type_add="sell", currency="RUB", published=False)
+
+        self.assertEqual(await DExecute.select_crypto_ad_counts(), {"BTC": 4, "ETH": 1})
+        self.assertEqual(
+            await DExecute.select_crypto_ad_counts(currency="RUB"),
+            {"BTC": 3, "ETH": 1},
+        )
+        self.assertEqual(
+            await DExecute.select_crypto_ad_counts(currency="RUB", type_add="sell"),
+            {"BTC": 2, "ETH": 1},
+        )
+        self.assertEqual(
+            await DExecute.select_crypto_ad_counts(
+                currency="RUB", type_add="sell", exclude_user_id=1
+            ),
+            {"BTC": 1, "ETH": 1},
+        )
+        self.assertEqual(
+            await DExecute.select_crypto_ad_counts(
+                currency="USD", type_add="sell", exclude_user_id=1
+            ),
+            {"BTC": 1},
+        )
+
     async def test_single_count_keeps_none_semantics(self):
         self.assertIsNone(
             await DExecute.select_count_create_type_crypto_advertisement("BTC")

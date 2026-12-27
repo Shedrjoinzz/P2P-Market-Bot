@@ -56,18 +56,25 @@ class AsyncDbTestCase(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _insert_ad(
-        self, user=1, type_add="buy", count="1.0", crypto="BTC", rate=60000
+        self,
+        user=1,
+        type_add="buy",
+        count="1.0",
+        crypto="BTC",
+        rate=60000,
+        currency="RUB",
+        published=False,
     ):
         await self._insert(
             Models.Advertisement,
             crypto=crypto,
-            currency="RUB",
+            currency=currency,
             crypto_rates=rate,
             count=Decimal(str(count)),
             payment_method="1",
             amount_time=15,
             date=date(2024, 1, 1),
-            advertisement=False,
+            advertisement=published,
             status=False,
             id_user=user,
             type_add=type_add,
