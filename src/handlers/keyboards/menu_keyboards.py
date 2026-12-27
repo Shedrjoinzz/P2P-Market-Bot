@@ -67,7 +67,11 @@ async def setting_menu(lang_code, currencu, timezone_name=None):
         ),
         callback_data="bot_timezone",
     )
-    inline_markup.add(in1, in_notifications, in2, in_timezone)
+    in_fees = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["fees_btn"],
+        callback_data="fees_menu",
+    )
+    inline_markup.add(in1, in_notifications, in2, in_timezone, in_fees)
     inline_markup.add(in3)
     inline_markup.add(in4)
     inline_markup.add(in5)
