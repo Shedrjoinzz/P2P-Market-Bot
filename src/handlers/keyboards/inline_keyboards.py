@@ -39,6 +39,13 @@ from .deal_keyboards import (
     order_view,
     orders_history,
 )
+from .fees_keyboards import (
+    fees_back_keyboard,
+    fees_menu_keyboard,
+    fees_networks_keyboard,
+    fees_p2p_coins_keyboard,
+    fees_wallet_coins_keyboard,
+)
 from .invoice_keyboards import (
     invoice_back_keyboard,
     invoice_comment_keyboard,
@@ -147,6 +154,11 @@ __all__ = [
     "back_to_menu",
     "setting_menu",
     "back_to_setting",
+    "fees_back_keyboard",
+    "fees_menu_keyboard",
+    "fees_networks_keyboard",
+    "fees_p2p_coins_keyboard",
+    "fees_wallet_coins_keyboard",
     "select_language_bot",
     "select_currency_bot",
     "timezone_keyboard",

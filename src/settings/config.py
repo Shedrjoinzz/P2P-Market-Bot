@@ -104,6 +104,13 @@ WITHDRAW_MIN: dict = {
     "ETH": Decimal("0.002"),
 }
 
+# P2P Market commission percents shown in Settings -> Fees and limits.
+# The order flow currently charges no P2P commission, so both stay 0
+# until commission charging is implemented in the orders repo; keep
+# the display and the charging logic in sync when that changes.
+P2P_BUY_FEE_PERCENT: Decimal = Decimal("0")
+P2P_SELL_FEE_PERCENT: Decimal = Decimal("0")
+
 # Sweeps: automatic consolidation of user deposit-address balances
 # into the main wallet (BIP44 account 2). A candidate address must
 # hold at least the per-coin minimum AND be able to pay its own
