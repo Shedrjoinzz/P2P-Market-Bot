@@ -77,7 +77,7 @@ class MainMenuLayoutTests(unittest.IsolatedAsyncioTestCase):
         markup = await ikb.main_menu("en")
         self.assertEqual(
             [[b.callback_data for b in row] for row in markup.inline_keyboard],
-            [["wallet", "market"], ["setting"]],
+            [["wallet", "market"], ["setting", "invoices_menu"]],
         )
 
 

@@ -121,7 +121,12 @@ async def onboarding_terms_accept(call: types.CallbackQuery, state: FSMContext):
         terms_accepted_at=datetime.now(timezone.utc),
     )
     await _deliver_new_user_start(
-        call.message, telegram_user.id, call.message.chat.id, lang_code, payload
+        call.message,
+        telegram_user.id,
+        call.message.chat.id,
+        lang_code,
+        payload,
+        state=state,
     )
     await call.answer()
 
