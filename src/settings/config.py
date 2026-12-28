@@ -96,10 +96,12 @@ ADMIN_IDS: set[int] = _parse_admin_ids()
 # several bot processes can share state). Unset — in-memory (dev/tests).
 REDIS_URL: str | None = os.getenv("REDIS_URL", "").strip() or None
 
-# Optional BIP39 mnemonic for HD on-chain deposit addresses (BTC
-# BIP84 segwit + USDT on Tron). Unset — on-chain deposits disabled,
-# users fall back to manual deposits via support. NEVER commit a real
-# phrase; restrict access to the server .env and keep an offline backup.
+# Optional BIP39 mnemonic (empty passphrase) for HD on-chain deposit
+# addresses (BTC BIP84, USDT on TRON/ETH, ETH). Unset — on-chain
+# deposits disabled, users fall back to manual deposits via support.
+# Use a fresh dedicated phrase for this bot only; NEVER commit a real
+# phrase, send it in a chat, or use a public example/test phrase.
+# Restrict access to the server .env and keep an offline backup.
 HD_WALLET_SEED: str | None = os.getenv("HD_WALLET_SEED", "").strip() or None
 
 # Optional TronGrid API key: raises the deposit monitor's rate limits.

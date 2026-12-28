@@ -372,6 +372,23 @@ def deposits_enabled() -> bool:
     return get_wallet() is not None
 
 
+WALLET_NOT_CONFIGURED = "not_configured"
+WALLET_INVALID = "invalid"
+WALLET_CONFIGURED = "configured"
+
+
+def wallet_status() -> str:
+    """Why the wallet is unavailable, for admin diagnostics.
+
+    ``configured`` when a wallet is loaded, ``invalid`` when a phrase
+    is set but cannot be used, ``not_configured`` when
+    ``HD_WALLET_SEED`` is empty.
+    """
+    if get_wallet() is not None:
+        return WALLET_CONFIGURED
+    return WALLET_INVALID if HD_WALLET_SEED else WALLET_NOT_CONFIGURED
+
+
 def enabled_deposit_networks(coin: str) -> tuple:
     """Networks (chains) a coin can be deposited on; () = manual only."""
     if get_wallet() is None:

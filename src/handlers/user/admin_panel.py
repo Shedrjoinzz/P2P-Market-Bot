@@ -198,7 +198,12 @@ async def _wallets_view(lang_code: str):
 
     wallet = _whd.get_wallet()
     if wallet is None:
-        text = "HD_WALLET_SEED is not configured"
+        key = (
+            "admin_wallet_invalid"
+            if _whd.wallet_status() == _whd.WALLET_INVALID
+            else "admin_wallet_not_configured"
+        )
+        text = messages[key]
     else:
         hot = "\n".join(
             f"{coin}/{network}: <code>{wallet.hot_address(coin, network)}</code>"

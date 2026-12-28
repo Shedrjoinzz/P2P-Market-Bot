@@ -52,6 +52,16 @@ async def _messages_for(user_id: int) -> dict:
     return _messages["message"][await _lang_code_for(user_id)]
 
 
+def _wallet_unavailable_text(messages: dict, wallet_hd_module) -> str:
+    """Actionable reason the HD wallet addresses cannot be shown."""
+    key = (
+        "admin_wallet_invalid"
+        if wallet_hd_module.wallet_status() == wallet_hd_module.WALLET_INVALID
+        else "admin_wallet_not_configured"
+    )
+    return messages[key]
+
+
 @router.message(Command("addcoin"))
 async def call_add_coin(message: types.Message, command: CommandObject):
     if not _is_admin(message.from_user.id):
@@ -127,7 +137,7 @@ async def call_hotwallet(message: types.Message):
 
     wallet = _whd.get_wallet()
     if wallet is None:
-        return await message.answer("HD_WALLET_SEED is not configured")
+        return await message.answer(_wallet_unavailable_text(messages, _whd))
     lines = [messages["hot_wallet_title"], ""]
     for coin, network in coin_registry.ROUTES:
         lines.append(
@@ -147,7 +157,7 @@ async def call_mainwallet(message: types.Message):
 
     wallet = _whd.get_wallet()
     if wallet is None:
-        return await message.answer("HD_WALLET_SEED is not configured")
+        return await message.answer(_wallet_unavailable_text(messages, _whd))
     lines = [messages["main_wallet_title"], ""]
     for coin, network in coin_registry.ROUTES:
         lines.append(
