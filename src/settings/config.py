@@ -161,6 +161,12 @@ WITHDRAW_MIN: dict = {
 P2P_BUY_FEE_PERCENT: Decimal = Decimal("0")
 P2P_SELL_FEE_PERCENT: Decimal = Decimal("0")
 
+# Minutes the offer owner (the deal acceptor: seller for sell ads,
+# buyer for buy ads) has to accept or reject a newly created deal.
+# On expiry the deal is cancelled and its reservation is released;
+# the payment timer (the ad's amount_time) starts only on acceptance.
+DEAL_ACCEPT_TIMEOUT_MINUTES: int = int(os.getenv("DEAL_ACCEPT_TIMEOUT_MINUTES", "10"))
+
 # Sweeps: automatic consolidation of user deposit-address balances
 # into the main wallet (BIP44 account 2). A candidate address must
 # hold at least the per-coin minimum AND be able to pay its own

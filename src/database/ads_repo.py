@@ -46,6 +46,22 @@ from .model import (
 logger = logging.getLogger(__name__)
 
 
+def _offer_has_sellable_volume(offer) -> bool:
+    """True when the remaining volume can still satisfy one minimum order.
+
+    A partially sold ad can be left with dust whose fiat value is below
+    its own minimum limit (e.g. 0.44 GRAM vs a 100 RUB minimum): no buyer
+    can ever order from it, so it must disappear from the market list.
+    Missing/invalid numbers keep the offer visible (legacy tolerance).
+    """
+    count = _to_decimal(offer.count)
+    rate = _to_decimal(offer.crypto_rates)
+    min_limit = _to_decimal(offer.limit_deals_min)
+    if None in (count, rate, min_limit) or min_limit <= 0:
+        return True
+    return count * rate >= min_limit
+
+
 class AdsRepo:
     """See module docstring; methods are plain functions on the class (called via the DExecute facade)."""
 
@@ -111,6 +127,17 @@ class AdsRepo:
             or limit_min_dec <= 0
             or limit_max_dec < limit_min_dec
         ):
+            return False
+        if count_dec * rate_dec < limit_min_dec:
+            # The whole ad could never satisfy even one minimum order.
+            logger.warning(
+                "add_advertisement rejected: volume %s * rate %s below "
+                "min limit %s for user %s",
+                count_dec,
+                rate_dec,
+                limit_min_dec,
+                id_user,
+            )
             return False
 
         payment_ids = parse_payment_ids(payment_method)
@@ -305,7 +332,8 @@ class AdsRepo:
                 matched = [
                     offer
                     for offer in offers
-                    if user_payment_ids.intersection(
+                    if _offer_has_sellable_volume(offer)
+                    and user_payment_ids.intersection(
                         parse_payment_ids(offer.payment_method)
                     )
                 ]

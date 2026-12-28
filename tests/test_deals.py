@@ -8,6 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import os
+
+os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+
 from sqlalchemy import select, update
 
 from src.database import dbsession
@@ -91,7 +96,7 @@ class DealFlowTests(AsyncDbTestCase):
 
         order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk1")
         self.assertIsNotNone(order)
-        self.assertEqual(order.status, "created")
+        self.assertEqual(order.status, "awaiting_seller")
         self.assertEqual((order.buyer_id, order.seller_id), (2, 1))
         self.assertEqual(dec(order.amount_fiat), Decimal("24000"))
         self.assertEqual(await self._offer_count(ad_id), Decimal("0.6"))
@@ -107,6 +112,16 @@ class DealFlowTests(AsyncDbTestCase):
         self.assertFalse(
             await DExecute.transition_order(order.id, 99, "confirm_payment")
         )
+        # The buyer cannot pay before acceptance, and is not the acceptor.
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 2, "confirm_payment")
+        )
+        self.assertFalse(await DExecute.transition_order(order.id, 2, "accept"))
+        self.assertFalse(await DExecute.transition_order(order.id, 99, "accept"))
+
+        # Seller (offer owner) accepts: payment timer starts.
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
+        self.assertEqual((await DExecute.select_order(order.id)).status, "created")
 
         self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_payment"))
         # Replays and late cancels are rejected by the state machine.
@@ -148,6 +163,7 @@ class DealFlowTests(AsyncDbTestCase):
         await self._set_balance("1.0", user=2)
         ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
         order = await DExecute.create_order(ad_id, 2, "0.5", 2, idempotency_key="dk3")
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
         self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_payment"))
         self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_receipt"))
         self.assertEqual(await self._balance(user=1), Decimal("0.5"))
@@ -219,6 +235,7 @@ class DealFlowTests(AsyncDbTestCase):
         await self._set_balance("1.5", user=1)
         ad_id = await self._create_ad(type_add="sell", count="1.0")
         order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dk5")
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
         self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_payment"))
         self.assertTrue(await DExecute.transition_order(order.id, 2, "dispute"))
         self.assertEqual((await DExecute.select_order(order.id)).status, "disputed")
@@ -278,6 +295,7 @@ class DealFlowTests(AsyncDbTestCase):
         ad_id = await self._create_ad(type_add="sell", count="1.0")
         order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="exp1")
         self.assertIsNotNone(order)
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
         pool = await dbsession.create_session_pool()
         async with pool.begin() as session:
             await session.execute(
@@ -324,6 +342,7 @@ class DealFlowTests(AsyncDbTestCase):
 
         # Release: disputed escrow is credited to the buyer.
         order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="dr1")
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
         self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_payment"))
         # Not disputed yet: resolution is a no-op.
         self.assertIsNone(await DExecute.resolve_dispute(order.id, "release"))
@@ -338,6 +357,7 @@ class DealFlowTests(AsyncDbTestCase):
 
         # Refund (sell offer): reservation returns to the ad.
         order2 = await DExecute.create_order(ad_id, 2, "0.3", 1, idempotency_key="dr2")
+        self.assertTrue(await DExecute.transition_order(order2.id, 1, "accept"))
         self.assertTrue(
             await DExecute.transition_order(order2.id, 2, "confirm_payment")
         )
@@ -356,6 +376,7 @@ class DealFlowTests(AsyncDbTestCase):
         # (User 2 balance is 0.4 BTC from the release above.)
         buy_ad = await self._create_ad(type_add="buy", count="2.0", user=1)
         border = await DExecute.create_order(buy_ad, 2, "0.3", 2, idempotency_key="dr3")
+        self.assertTrue(await DExecute.transition_order(border.id, 1, "accept"))
         self.assertTrue(
             await DExecute.transition_order(border.id, 1, "confirm_payment")
         )
@@ -364,6 +385,91 @@ class DealFlowTests(AsyncDbTestCase):
         resolved3 = await DExecute.resolve_dispute(border.id, "refund")
         self.assertEqual(resolved3.status, "cancelled")
         self.assertEqual(await self._balance(user=2), Decimal("0.4"))
+
+    async def test_seller_reject_cancels_and_restores_volume(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="rej1")
+        self.assertEqual(order.status, "awaiting_seller")
+        self.assertEqual(await self._offer_count(ad_id), Decimal("0.6"))
+
+        # Only the offer owner (seller) may reject.
+        self.assertFalse(await DExecute.transition_order(order.id, 2, "reject"))
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "reject"))
+
+        self.assertEqual((await DExecute.select_order(order.id)).status, "cancelled")
+        self.assertEqual(await self._offer_count(ad_id), Decimal("1.0"))
+        # No further transitions out of a rejected deal.
+        self.assertFalse(await DExecute.transition_order(order.id, 1, "accept"))
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 2, "confirm_payment")
+        )
+
+    async def test_buy_offer_acceptor_is_the_buyer(self):
+        await self._set_balance("1.0", user=2)
+        ad_id = await self._create_ad(type_add="buy", count="2.0", user=1)
+        order = await DExecute.create_order(
+            ad_id, 2, "0.5", 2, idempotency_key="acc-buy"
+        )
+        self.assertEqual(order.status, "awaiting_seller")
+        # The initiating seller cannot accept his own deal, and the
+        # buyer cannot pay before acceptance.
+        self.assertFalse(await DExecute.transition_order(order.id, 2, "accept"))
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 1, "confirm_payment")
+        )
+        # Offer owner == buyer accepts; then the usual flow completes.
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
+        self.assertEqual((await DExecute.select_order(order.id)).status, "created")
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_payment"))
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_receipt"))
+        self.assertEqual(await self._balance(user=1), Decimal("0.5"))
+
+    async def test_ad_volume_below_min_limit_rejected(self):
+        await self._set_balance("1.5", user=1)
+        # 0.001 * 60000 = 60 RUB total < 100 RUB minimum limit: the ad
+        # could never satisfy even one minimum order.
+        ok = await DExecute.add_advertisement(
+            crypto="BTC",
+            currency="RUB",
+            crypto_rates=60000,
+            count="0.001",
+            payment_method=[1],
+            amount_time=15,
+            date=date(2024, 1, 1),
+            advertisement=True,
+            status=False,
+            id_user=1,
+            type_add="sell",
+            limit_deals=[100, 1000],
+        )
+        self.assertFalse(ok)
+        self.assertEqual(await self._balance(user=1), Decimal("1.5"))
+
+    async def test_offer_sellable_volume_helper_and_fmt(self):
+        from types import SimpleNamespace
+
+        from src.database.ads_repo import _offer_has_sellable_volume
+        from src.handlers.user.deals import _fmt_decimal
+
+        dead = SimpleNamespace(
+            count=Decimal("0.44298604"),
+            crypto_rates=Decimal("64.3166"),
+            limit_deals_min=Decimal("100"),
+        )
+        healthy = SimpleNamespace(
+            count=Decimal("2"),
+            crypto_rates=Decimal("64.3166"),
+            limit_deals_min=Decimal("100"),
+        )
+        legacy = SimpleNamespace(count=None, crypto_rates=None, limit_deals_min=None)
+        self.assertFalse(_offer_has_sellable_volume(dead))
+        self.assertTrue(_offer_has_sellable_volume(healthy))
+        self.assertTrue(_offer_has_sellable_volume(legacy))
+
+        self.assertEqual(_fmt_decimal("100.00000000"), "100")
+        self.assertEqual(_fmt_decimal("64.31660000"), "64.3166")
+        self.assertEqual(_fmt_decimal("0.44298604"), "0.44298604")
 
 
 if __name__ == "__main__":

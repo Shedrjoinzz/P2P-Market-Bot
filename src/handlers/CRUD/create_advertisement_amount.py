@@ -1,4 +1,5 @@
 import logging
+from decimal import Decimal
 
 from aiogram import F, exceptions, types
 from aiogram.filters import StateFilter
@@ -16,6 +17,16 @@ from src.handlers.keyboards import inline_keyboards as ikb
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
+
+
+def _fmt_decimal(value) -> str:
+    """Human amount: Decimal('100.00000000') -> '100', '64.31660000' -> '64.3166'."""
+    try:
+        return format(Decimal(str(value)).normalize(), "f")
+    except Exception:
+        return str(value)
+
+
 from src.states.state import AdvertisementState, fsm_data
 
 
@@ -348,6 +359,29 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
                 )
             )
 
+        # The whole volume must be able to satisfy one minimum order,
+        # otherwise the ad can never sell (doc-style guard).
+        async with fsm_data(state) as _data:
+            _count = _data.get("count")
+            _rate = _data.get("crypto_rates")
+        if _count is not None and _rate:
+            _total_fiat = Decimal(str(_count)) * Decimal(str(_rate))
+            _min_dec = Decimal(str(user_min_limit))
+            if _total_fiat < _min_dec:
+                _min_crypto = _min_dec / Decimal(str(_rate))
+                return await message.answer(
+                    _messages["message"][user.lang_code][
+                        "error_ad_volume_below_limit"
+                    ].format(
+                        _fmt_decimal(_total_fiat),
+                        _currency,
+                        _fmt_decimal(_min_dec),
+                        _currency,
+                        _fmt_decimal(_min_crypto),
+                        _crypto,
+                    )
+                )
+
     except Exception:
         logger.exception(
             "Failed to validate deal limits from user %s", message.from_user.id
@@ -387,6 +421,30 @@ async def advertisement_limits(call: types.CallbackQuery, state: FSMContext):
         return await call.answer(
             _messages["message"][user.lang_code]["error_min_max_limit"], show_alert=True
         )
+
+    async with fsm_data(state) as data:
+        _count = data.get("count")
+        _rate = data.get("crypto_rates")
+        _currency = data.get("currency")
+        _crypto = data.get("crypto")
+    if _count is not None and _rate:
+        _total_fiat = Decimal(str(_count)) * Decimal(str(_rate))
+        _min_dec = Decimal(str(new_min))
+        if _total_fiat < _min_dec:
+            _min_crypto = _min_dec / Decimal(str(_rate))
+            return await call.answer(
+                _messages["message"][user.lang_code][
+                    "error_ad_volume_below_limit"
+                ].format(
+                    _fmt_decimal(_total_fiat),
+                    _currency,
+                    _fmt_decimal(_min_dec),
+                    _currency,
+                    _fmt_decimal(_min_crypto),
+                    _crypto,
+                ),
+                show_alert=True,
+            )
 
     await state.set_state(AdvertisementState.payment_method.state)
 

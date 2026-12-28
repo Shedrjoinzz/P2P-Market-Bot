@@ -15,13 +15,31 @@ from .model import Models, OrderInfo
 
 logger = logging.getLogger(__name__)
 
+ORDER_AWAITING_SELLER = "awaiting_seller"
 ORDER_CREATED = "created"
 ORDER_PAID = "paid"
 ORDER_COMPLETED = "completed"
 ORDER_CANCELLED = "cancelled"
 ORDER_EXPIRED = "expired"
 ORDER_DISPUTED = "disputed"
-ORDER_ACTIVE_STATUSES = (ORDER_CREATED, ORDER_PAID, ORDER_DISPUTED)
+ORDER_ACTIVE_STATUSES = (
+    ORDER_AWAITING_SELLER,
+    ORDER_CREATED,
+    ORDER_PAID,
+    ORDER_DISPUTED,
+)
+
+
+def _acceptor_id(order) -> int | None:
+    """Party that must accept or reject a newly created deal.
+
+    The acceptor is always the offer owner: the seller for sell
+    offers, the buyer for buy offers (the initiating actor is the
+    counterparty in both cases).
+    """
+    if getattr(order, "type_order", None) == "buy":
+        return order.buyer_id
+    return order.seller_id
 
 
 def _to_decimal(value) -> Decimal | None:

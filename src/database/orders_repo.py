@@ -9,16 +9,19 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import and_, bindparam, delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from src.settings.config import DEAL_ACCEPT_TIMEOUT_MINUTES
 from src.system import check_crypto
 
 from ._common import (
     ORDER_ACTIVE_STATUSES,
+    ORDER_AWAITING_SELLER,
     ORDER_CANCELLED,
     ORDER_COMPLETED,
     ORDER_CREATED,
     ORDER_DISPUTED,
     ORDER_EXPIRED,
     ORDER_PAID,
+    _acceptor_id,
     _credit_balance,
     _debit_balance_conditional,
     _has_active_orders,
@@ -233,7 +236,7 @@ class OrdersRepo:
                         offer_id=offer_id,
                         buyer_id=buyer_id,
                         seller_id=seller_id,
-                        status=ORDER_CREATED,
+                        status=ORDER_AWAITING_SELLER,
                         idempotency_key=idempotency_key,
                         type_order=offer.type_add,
                         crypto=offer.crypto,
@@ -244,8 +247,11 @@ class OrdersRepo:
                         count=amount_dec,
                         amount_fiat=amount_dec * rate_dec,
                         time_deals=minutes,
+                        # Acceptance deadline first; the payment timer
+                        # (``minutes``) starts only when the offer owner
+                        # accepts the deal (see transition_order).
                         expires_at=datetime.now(timezone.utc)
-                        + timedelta(minutes=minutes),
+                        + timedelta(minutes=DEAL_ACCEPT_TIMEOUT_MINUTES),
                     )
                     .returning(Models.Orders.id)
                 )
@@ -296,16 +302,27 @@ class OrdersRepo:
     async def transition_order(order_id: int, actor_id: int, action: str) -> bool:
         """Move an order through its state machine with role checks.
 
+        accept: offer owner (seller for sell offers, buyer for buy
+        offers), awaiting_seller -> created; starts the payment timer.
+        reject: offer owner, awaiting_seller -> cancelled (reservation
+        undone).
         confirm_payment: buyer, created -> paid (fiat sent).
         confirm_receipt: seller, paid -> completed (escrow released to buyer).
-        cancel: buyer or seller, created -> cancelled (reservation undone).
+        cancel: buyer or seller, awaiting_seller/created -> cancelled
+        (reservation undone).
         dispute: buyer or seller, paid -> disputed (escrow frozen; manual
         resolution happens outside the bot).
         """
         transitions = {
+            "accept": (ORDER_AWAITING_SELLER, ORDER_CREATED, "acceptor"),
+            "reject": (ORDER_AWAITING_SELLER, ORDER_CANCELLED, "acceptor"),
             "confirm_payment": (ORDER_CREATED, ORDER_PAID, "buyer"),
             "confirm_receipt": (ORDER_PAID, ORDER_COMPLETED, "seller"),
-            "cancel": (ORDER_CREATED, ORDER_CANCELLED, "any"),
+            "cancel": (
+                (ORDER_AWAITING_SELLER, ORDER_CREATED),
+                ORDER_CANCELLED,
+                "any",
+            ),
             "dispute": (ORDER_PAID, ORDER_DISPUTED, "any"),
         }
         spec = transitions.get(action)
@@ -338,6 +355,14 @@ class OrdersRepo:
                     order_id,
                 )
                 return False
+            if role == "acceptor" and actor_id != _acceptor_id(order):
+                logger.warning(
+                    "transition_order denied: user %s is not the offer owner "
+                    "of order %s",
+                    actor_id,
+                    order_id,
+                )
+                return False
             if role == "any" and actor_id not in (order.buyer_id, order.seller_id):
                 logger.warning(
                     "transition_order denied: user %s is not a party of order %s",
@@ -345,7 +370,10 @@ class OrdersRepo:
                     order_id,
                 )
                 return False
-            if order.status != from_status:
+            allowed_from = (
+                from_status if isinstance(from_status, tuple) else (from_status,)
+            )
+            if order.status not in allowed_from:
                 logger.warning(
                     "transition_order denied: order %s is %s, action %s needs %s",
                     order_id,
@@ -369,14 +397,30 @@ class OrdersRepo:
                 update(Models.Orders)
                 .where(
                     Models.Orders.id == order_id,
-                    Models.Orders.status == from_status,
+                    Models.Orders.status == order.status,
                 )
                 .values(status=to_status)
             )
             if updated.rowcount != 1:
                 return False
 
-            if action == "confirm_receipt":
+            if action == "accept":
+                # Start the payment timer only now that the offer
+                # owner has accepted the deal.
+                pay_minutes = (
+                    order.time_deals
+                    if isinstance(order.time_deals, int) and order.time_deals > 0
+                    else 15
+                )
+                await session.execute(
+                    update(Models.Orders)
+                    .where(Models.Orders.id == order_id)
+                    .values(
+                        expires_at=datetime.now(timezone.utc)
+                        + timedelta(minutes=pay_minutes)
+                    )
+                )
+            elif action == "confirm_receipt":
                 amount_dec = _to_decimal(order.count) or Decimal("0")
                 if amount_dec > 0:
                     await _credit_balance(
@@ -390,7 +434,7 @@ class OrdersRepo:
                         "escrow_release",
                         offer_id=order.offer_id,
                     )
-            elif action == "cancel":
+            elif action in ("cancel", "reject"):
                 await _release_reservation(session, order)
             return True
 
@@ -477,7 +521,7 @@ class OrdersRepo:
             res = await session.execute(
                 select(Models.Orders)
                 .where(
-                    Models.Orders.status == ORDER_CREATED,
+                    Models.Orders.status.in_((ORDER_AWAITING_SELLER, ORDER_CREATED)),
                     Models.Orders.expires_at.is_not(None),
                 )
                 .order_by(Models.Orders.expires_at)
@@ -505,13 +549,16 @@ class OrdersRepo:
                     .with_for_update()
                 )
                 order = one.scalar_one_or_none()
-                if order is None or order.status != ORDER_CREATED:
+                if order is None or order.status not in (
+                    ORDER_AWAITING_SELLER,
+                    ORDER_CREATED,
+                ):
                     continue
                 updated = await session.execute(
                     update(Models.Orders)
                     .where(
                         Models.Orders.id == order_id,
-                        Models.Orders.status == ORDER_CREATED,
+                        Models.Orders.status == order.status,
                     )
                     .values(status=ORDER_EXPIRED)
                 )
