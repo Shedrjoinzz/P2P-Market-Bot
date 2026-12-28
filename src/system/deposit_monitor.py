@@ -250,8 +250,13 @@ def parse_ton_incoming(payload, address):
 
     A deposit is a transaction on the monitored account whose inbound
     message destination is that account and carries a positive native
-    value (nanograms). Aborted transactions never credit. The third
-    element is the transaction unix time (TON credits by age).
+    value (nanograms). Aborted transactions do not credit -- with one
+    exception: the first deposit to a fresh, still-uninitialized
+    wallet. Toncenter marks it aborted (compute skipped, reason
+    "no_state", account not deployed yet) yet credit_first still
+    applies the credit, so the balance really grows; those count,
+    for the amount in credit_ph. The third element is the transaction
+    unix time (TON credits by age).
     """
     target = _ton_target_hex(address)
     if target is None:
@@ -262,8 +267,6 @@ def parse_ton_incoming(payload, address):
         if account and not _ton_same_address(account, target):
             continue
         description = tx.get("description") or {}
-        if description.get("aborted"):
-            continue
         msg = tx.get("in_msg") or {}
         if not _ton_same_address(msg.get("destination"), target):
             continue
@@ -273,13 +276,34 @@ def parse_ton_incoming(payload, address):
             continue
         if value <= 0:
             continue
+        amount_nano = value
+        if description.get("aborted"):
+            # Fresh uninitialized account: Toncenter reports aborted
+            # with compute skipped ("no_state"), but the credit phase
+            # already applied (credit_first + credit_ph). That is a
+            # real balance increase -- count the credited amount.
+            # Any other aborted tx (e.g. failed compute on a deployed
+            # contract, possibly bounced) never credits.
+            credit_ph = description.get("credit_ph") or {}
+            compute_ph = description.get("compute_ph") or {}
+            try:
+                credited = int(credit_ph.get("credit") or 0)
+            except (TypeError, ValueError):
+                credited = 0
+            if not (
+                description.get("credit_first") is True
+                and compute_ph.get("skipped") is True
+                and credited > 0
+            ):
+                continue
+            amount_nano = credited
         utime = tx.get("utime") or tx.get("now")
         try:
             utime = int(utime) if utime is not None else None
         except (TypeError, ValueError):
             utime = None
         txid = _ton_tx_hash_hex(tx) or f"lt:{tx.get('lt')}"
-        out.append((txid, Decimal(value) / Decimal(10**9), utime))
+        out.append((txid, Decimal(amount_nano) / Decimal(10**9), utime))
     return out
 
 
