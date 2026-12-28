@@ -5,7 +5,7 @@ from aiogram import F, exceptions, types
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
-from loader import router
+from loader import bot, get_bot_username, router
 from src.database.dbase import DExecute
 from src.filters.filter import filter_decimal
 from src.handlers.keyboards import inline_keyboards as ikb
@@ -152,6 +152,7 @@ async def offer(call: types.CallbackQuery):
         valume = str(offer.count)
 
     type_add_message = _messages["button"][user.lang_code][offer.type_add]
+    bot_username = await get_bot_username(bot)
 
     try:
         await call.message.edit_text(
@@ -172,6 +173,7 @@ async def offer(call: types.CallbackQuery):
                 label_pay,
                 label_time,
                 label_isActive_advertisement,
+                bot_username=bot_username,
             ),
             reply_markup=await ikb.view_offer(
                 user.lang_code, status_offer, offer.id, page

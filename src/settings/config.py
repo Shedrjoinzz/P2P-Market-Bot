@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -40,6 +41,40 @@ if Path.cwd() != BASE_DIR:
     _load_dotenv(Path.cwd() / ".env")
 
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
+
+
+def normalize_bot_username(value: str | None) -> str | None:
+    """Normalize the optional BOT_USERNAME fallback to a bare username.
+
+    Accepts ``CryptoTestTorgBot``, ``@CryptoTestTorgBot`` and full
+    ``t.me/...`` links; returns None for anything that is not a valid
+    Telegram username (5-32 chars, starts with a letter), so a typo in
+    .env is ignored instead of producing broken links.
+    """
+    raw = (value or "").strip()
+    lower = raw.lower()
+    for prefix in (
+        "https://t.me/",
+        "http://t.me/",
+        "t.me/",
+        "https://telegram.me/",
+        "http://telegram.me/",
+        "telegram.me/",
+    ):
+        if lower.startswith(prefix):
+            raw = raw[len(prefix) :]
+            break
+    raw = raw.lstrip("@").split("/")[0].split("?")[0].strip()
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", raw):
+        return raw
+    return None
+
+
+# Optional fallback bot username for deep links, used only when the
+# Telegram API (Bot.me, cached by aiogram) cannot be reached. Normally
+# leave unset: the API username always matches BOT_TOKEN, even after a
+# rename in BotFather, so it cannot drift out of sync with .env.
+BOT_USERNAME: str | None = normalize_bot_username(os.getenv("BOT_USERNAME"))
 
 
 def _parse_admin_ids() -> set[int]:

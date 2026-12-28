@@ -255,7 +255,6 @@ class CheckHandlerFlowTests(AsyncDbTestCase):
         self.checks_h = checks_h
         self.fake_bot = FakeBot()
         checks_h.bot = self.fake_bot
-        checks_h._bot_username = None
 
     async def _balance(self, user_id):
         bal = await DExecute.select_one_balance_user(user_id, "USDT")
