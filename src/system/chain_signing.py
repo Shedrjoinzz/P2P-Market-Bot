@@ -11,8 +11,9 @@ Supported builders:
   transactions built by TronGrid.
 
 Address validators cover the destination formats users paste in:
-BTC bech32 (bc1q/bc1p) and Base58Check (1.../3...), Tron T...,
-Ethereum 0x...
+BTC bech32 (bc1q/bc1p) and Base58Check (1.../3...), Litecoin
+bech32 (ltc1q/ltc1p) and Base58Check (L.../M...), Tron T...,
+Ethereum 0x..., TON/GRAM user-friendly (UQ.../EQ...) and raw form.
 """
 
 import hashlib
@@ -131,6 +132,24 @@ def validate_tron_address(address: str) -> bool:
     return payload is not None and len(payload) == 21 and payload[0] == 0x41
 
 
+def validate_ltc_address(address: str) -> bool:
+    if not isinstance(address, str) or not address:
+        return False
+    decoded = _bech32_decode(address)
+    if decoded is not None:
+        hrp, _version, _program = decoded
+        return hrp in ("ltc", "ltbc")
+    payload = _base58check_decode(address)
+    # 0x30 = Litecoin P2PKH (L...), 0x32 = P2SH (M...)
+    return payload is not None and len(payload) == 21 and payload[0] in (0x30, 0x32)
+
+
+def validate_ton_address(address: str) -> bool:
+    """Mainnet workchain-0 TON address: UQ.../EQ... or raw 0:<hex>."""
+    parsed = wallet_hd.ton_address_to_raw(address)
+    return parsed is not None and parsed[0] == 0
+
+
 def validate_eth_address(address: str) -> bool:
     if not isinstance(address, str) or len(address) != 42:
         return False
@@ -146,15 +165,26 @@ def validate_eth_address(address: str) -> bool:
 def validate_address(network: str, address: str) -> bool:
     if network == "BTC":
         return validate_btc_address(address)
+    if network == "LTC":
+        return validate_ltc_address(address)
     if network == "TRON":
         return validate_tron_address(address)
     if network == "ETH":
         return validate_eth_address(address)
+    if network == "TON":
+        return validate_ton_address(address)
     return False
 
 
-def btc_address_to_scriptpubkey(address: str) -> bytes:
-    """scriptPubKey for a validated BTC destination address."""
+# Base58Check version bytes per UTXO network: (P2PKH, P2SH).
+_UTXO_VERSIONS = {
+    "BTC": (0x00, 0x05),
+    "LTC": (0x30, 0x32),
+}
+
+
+def btc_address_to_scriptpubkey(address: str, network: str = "BTC") -> bytes:
+    """scriptPubKey for a validated BTC/LTC destination address."""
     decoded = _bech32_decode(address)
     if decoded is not None:
         _hrp, version, program = decoded
@@ -162,12 +192,13 @@ def btc_address_to_scriptpubkey(address: str) -> bytes:
         return bytes([op_code, len(program)]) + program
     payload = _base58check_decode(address)
     if payload is None or len(payload) != 21:
-        raise ValueError(f"invalid BTC address: {address}")
-    if payload[0] == 0x00:  # P2PKH
+        raise ValueError(f"invalid {network} address: {address}")
+    p2pkh_version, p2sh_version = _UTXO_VERSIONS.get(network, (0x00, 0x05))
+    if payload[0] == p2pkh_version:  # P2PKH
         return b"\x76\xa9\x14" + payload[1:] + b"\x88\xac"
-    if payload[0] == 0x05:  # P2SH
+    if payload[0] == p2sh_version:  # P2SH
         return b"\xa9\x14" + payload[1:] + b"\x87"
-    raise ValueError(f"unsupported BTC address version: {address}")
+    raise ValueError(f"unsupported {network} address version: {address}")
 
 
 # -- BTC transaction building (BIP143 segwit) --------------------------------
@@ -213,6 +244,7 @@ def build_btc_tx(
     amount_sat,
     fee_rate_sat_vb: int,
     spend_all: bool = False,
+    dest_network: str = "BTC",
 ):
     """Build+sign a segwit send tx. Change returns to the hot address.
 
@@ -223,7 +255,7 @@ def build_btc_tx(
     """
     pubkey = wallet_hd.secp256k1_pubkey(priv, compressed=True)
     script_code = b"\x76\xa9\x14" + wallet_hd._hash160(pubkey) + b"\x88\xac"
-    dest_script = btc_address_to_scriptpubkey(dest_address)
+    dest_script = btc_address_to_scriptpubkey(dest_address, dest_network)
     change_script = b"\x00\x14" + wallet_hd._hash160(pubkey)
 
     ordered = sorted(utxos, key=lambda u: u["value"], reverse=True)
@@ -235,7 +267,9 @@ def build_btc_tx(
         fee_sat = _btc_vbytes(len(selected), 1) * fee_rate_sat_vb
         amount_sat = total - fee_sat
         if amount_sat <= 0:
-            raise InsufficientFunds(f"BTC sweep: fee {fee_sat} >= total {total}")
+            raise InsufficientFunds(
+                f"{dest_network} sweep: fee {fee_sat} >= total {total}"
+            )
         outputs = [(amount_sat, dest_script)]
     else:
         selected = []

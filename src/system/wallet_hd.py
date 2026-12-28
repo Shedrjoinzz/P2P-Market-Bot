@@ -10,12 +10,19 @@ BECH32 P2WPKH encoding for BTC (BIP84) and Base58Check Tron addresses
 
 Paths (per-user sequential index, one address per user/coin):
   BTC:  m/84'/0'/0'/0/index        (native segwit)
+  LTC:  m/84'/2'/0'/0/index        (native segwit)
   TRON: m/44'/195'/0'/0/index
+  GRAM: m/44'/607'/0'/0'/index'    (TON SLIP-0010, all hardened)
+
+GRAM (ex-Toncoin) lives on the TON blockchain: its "address" is a
+Wallet V4R2 smart-contract account id derived from an Ed25519 key
+(SLIP-0010), not a secp256k1 key. All TON path levels are hardened.
 
 Correctness is pinned by tests against independently generated
 vectors (bip-utils 2.14.1 outputs for the canonical test mnemonic).
 """
 
+import base64
 import hashlib
 import hmac
 import logging
@@ -152,11 +159,21 @@ def _bech32_encode(hrp: str, data) -> str:
     return hrp + "1" + "".join(_BECH32_CHARSET[d] for d in list(data) + checksum)
 
 
-def _btc_address(priv: int) -> str:
-    """BIP84 native-segwit P2WPKH address (bc1q...)."""
+def _segwit_address(priv: int, hrp: str) -> str:
+    """BIP84 native-segwit P2WPKH address for a bech32 HRP."""
     payload = _hash160(_ser_p(priv))
     witprog = _bech32_convertbits(payload, 8, 5)
-    return _bech32_encode("bc", [0] + witprog)
+    return _bech32_encode(hrp, [0] + witprog)
+
+
+def _btc_address(priv: int) -> str:
+    """BIP84 native-segwit P2WPKH address (bc1q...)."""
+    return _segwit_address(priv, "bc")
+
+
+def _ltc_address(priv: int) -> str:
+    """BIP84 native-segwit P2WPKH Litecoin address (ltc1q...)."""
+    return _segwit_address(priv, "ltc")
 
 
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -182,6 +199,211 @@ def _tron_address(priv: int) -> str:
     return _base58check(b"\x41" + addr20)
 
 
+# -- TON (GRAM): SLIP-0010 Ed25519 + Wallet V4R2 address ---------------
+
+
+_ED25519_Q = 2**255 - 19
+_ED25519_D = (-121665 * pow(121666, -1, _ED25519_Q)) % _ED25519_Q
+_ED25519_I = pow(2, (_ED25519_Q - 1) // 4, _ED25519_Q)
+
+
+def _ed25519_recover_x(y: int) -> int:
+    xx = (y * y - 1) * pow(_ED25519_D * y * y + 1, -1, _ED25519_Q) % _ED25519_Q
+    x = pow(xx, (_ED25519_Q + 3) // 8, _ED25519_Q)
+    if (x * x - xx) % _ED25519_Q != 0:
+        x = x * _ED25519_I % _ED25519_Q
+    if x & 1:
+        x = _ED25519_Q - x
+    return x
+
+
+_ED25519_BY = 4 * pow(5, -1, _ED25519_Q) % _ED25519_Q
+_ED25519_B = (_ed25519_recover_x(_ED25519_BY), _ED25519_BY)
+
+
+def _ed_point_add(p1, p2):
+    x1, y1 = p1
+    x2, y2 = p2
+    t = _ED25519_D * x1 * x2 * y1 * y2 % _ED25519_Q
+    x3 = (x1 * y2 + x2 * y1) * pow(1 + t, -1, _ED25519_Q) % _ED25519_Q
+    y3 = (y1 * y2 + x1 * x2) * pow(1 - t, -1, _ED25519_Q) % _ED25519_Q
+    return x3, y3
+
+
+def _ed_point_mul(point, scalar: int):
+    result = (0, 1)
+    addend = point
+    while scalar:
+        if scalar & 1:
+            result = _ed_point_add(result, addend)
+        addend = _ed_point_add(addend, addend)
+        scalar >>= 1
+    return result
+
+
+def ed25519_pubkey(seed32: bytes) -> bytes:
+    """RFC 8032 Ed25519 public key for a 32-byte private seed."""
+    digest = hashlib.sha512(seed32).digest()
+    scalar = int.from_bytes(digest[:32], "little")
+    scalar &= (1 << 254) - 8
+    scalar |= 1 << 254
+    x, y = _ed_point_mul(_ED25519_B, scalar)
+    encoded = bytearray(y.to_bytes(32, "little"))
+    if x & 1:
+        encoded[31] |= 0x80
+    return bytes(encoded)
+
+
+_SLIP10_ED25519_KEY = b"ed25519 seed"
+
+
+def _slip10_master(seed: bytes):
+    digest = hmac.new(_SLIP10_ED25519_KEY, seed, hashlib.sha512).digest()
+    return digest[:32], digest[32:]
+
+
+def _slip10_ckd_priv(priv: bytes, chain: bytes, index: int):
+    if index < _HARDENED:
+        raise ValueError("SLIP-0010 Ed25519 derivation is hardened-only")
+    data = b"\x00" + priv + index.to_bytes(4, "big")
+    digest = hmac.new(chain, data, hashlib.sha512).digest()
+    return digest[:32], digest[32:]
+
+
+def derive_ton_privkey(seed: bytes, path) -> bytes:
+    """SLIP-0010 Ed25519 private seed (32 bytes) for a hardened path."""
+    priv, chain = _slip10_master(seed)
+    for index in path:
+        priv, chain = _slip10_ckd_priv(priv, chain, index)
+    return priv
+
+
+def ton_privkey_from_seed(seed: bytes, account: int, index: int = 0) -> bytes:
+    """TON key at m/44'/607'/account'/0'/index' (every level hardened)."""
+    path = [
+        44 | _HARDENED,
+        607 | _HARDENED,
+        account | _HARDENED,
+        0 | _HARDENED,
+        index | _HARDENED,
+    ]
+    return derive_ton_privkey(seed, path)
+
+
+# Wallet V4R2 contract code cell (representation hash + depth are the
+# well-known published constants; pinned by tests against the official
+# @ton/ton derivation vectors).
+_TON_V4R2_CODE_HASH = bytes.fromhex(
+    "feb5ff6820e2ff0d9483e7e0d62c817d846789fb4ae580c878866d959dabd5c0"
+)
+_TON_V4R2_CODE_DEPTH = 7
+_TON_WALLET_ID = 698983191  # 0x29a9a317, mainnet workchain 0
+
+
+def _crc16_xmodem(data: bytes) -> int:
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
+def _ton_cell_hash(padded_data: bytes, bits_len: int, refs) -> bytes:
+    """Representation hash of an ordinary cell.
+
+    ``refs`` are (depth, hash) pairs; the serialization is
+    d1 || d2 || data || depths(2B each) || child hashes.
+    """
+    d1 = len(refs)
+    d2 = 2 * (bits_len // 8) + (1 if bits_len % 8 else 0)
+    rep = bytes([d1, d2]) + padded_data
+    for depth, _hash in refs:
+        rep += depth.to_bytes(2, "big")
+    for _depth, child_hash in refs:
+        rep += child_hash
+    return hashlib.sha256(rep).digest()
+
+
+def _ton_v4r2_account_id(pubkey: bytes) -> bytes:
+    """Raw 32-byte account id of a Wallet V4R2 contract for `pubkey`."""
+    # Data cell: seqno(32) 0 + wallet_id(32) + pubkey(256) + bit 0,
+    # 321 bits total; the trailing partial byte is 0x40 (0 bit + pad 1).
+    data_bits = (
+        (0).to_bytes(4, "big") + _TON_WALLET_ID.to_bytes(4, "big") + pubkey + b"\x40"
+    )
+    data_hash = _ton_cell_hash(data_bits, 321, [])
+    # StateInit cell bits 00110 (no split_depth, no special, code and
+    # data present, empty library dict) padded to one byte 0x34.
+    return _ton_cell_hash(
+        b"\x34",
+        5,
+        [(_TON_V4R2_CODE_DEPTH, _TON_V4R2_CODE_HASH), (0, data_hash)],
+    )
+
+
+def ton_user_friendly_address(
+    account_id: bytes,
+    workchain: int = 0,
+    bounceable: bool = False,
+    testnet: bool = False,
+) -> str:
+    """TEP-2 user-friendly address (UQ... for mainnet non-bounceable)."""
+    tag = 0x11
+    if not bounceable:
+        tag |= 0x40
+    if testnet:
+        tag |= 0x80
+    payload = bytes([tag, workchain & 0xFF]) + account_id
+    payload += _crc16_xmodem(payload).to_bytes(2, "big")
+    return base64.urlsafe_b64encode(payload).decode("ascii")
+
+
+def ton_address_to_raw(address: str):
+    """(workchain, account_id) for a TON address, or None if invalid.
+
+    Accepts raw ``0:<64 hex>`` and user-friendly forms (bounceable or
+    not, mainnet or testnet) with the CRC16 checksum verified.
+    """
+    if not isinstance(address, str) or not address:
+        return None
+    if ":" in address:
+        wc_part, _, hash_part = address.partition(":")
+        try:
+            workchain = int(wc_part)
+            account_id = bytes.fromhex(hash_part)
+        except ValueError:
+            return None
+        return (workchain, account_id) if len(account_id) == 32 else None
+    try:
+        decoded = base64.urlsafe_b64decode(address + "=" * (-len(address) % 4))
+    except Exception:
+        return None
+    if len(decoded) != 36:
+        return None
+    if decoded[0] not in (0x11, 0x51, 0x91, 0xD1):
+        return None
+    if _crc16_xmodem(decoded[:34]) != int.from_bytes(decoded[34:36], "big"):
+        return None
+    wc_byte = decoded[1]
+    workchain = wc_byte - 256 if wc_byte >= 128 else wc_byte
+    return workchain, decoded[2:34]
+
+
+def _ton_address(priv_seed: bytes) -> str:
+    """GRAM deposit address (non-bounceable UQ...) for a TON key."""
+    account_id = _ton_v4r2_account_id(ed25519_pubkey(priv_seed))
+    return ton_user_friendly_address(account_id, 0, bounceable=False)
+
+
+def ton_deposit_address(seed: bytes, index: int, account: int = 0) -> str:
+    """GRAM address at m/44'/607'/account'/0'/index'."""
+    return _ton_address(ton_privkey_from_seed(seed, account, index))
+
+
 def btc_deposit_address(seed: bytes, index: int, account: int = 0) -> str:
     """P2WPKH address at m/84'/0'/account'/0/index."""
     path = [
@@ -192,6 +414,18 @@ def btc_deposit_address(seed: bytes, index: int, account: int = 0) -> str:
         index,
     ]
     return _btc_address(derive_priv(seed, path))
+
+
+def ltc_deposit_address(seed: bytes, index: int, account: int = 0) -> str:
+    """P2WPKH Litecoin address at m/84'/2'/account'/0/index."""
+    path = [
+        84 | _HARDENED,
+        2 | _HARDENED,
+        account | _HARDENED,
+        0,
+        index,
+    ]
+    return _ltc_address(derive_priv(seed, path))
 
 
 def _eth_address(priv: int) -> str:
@@ -270,12 +504,14 @@ MAIN_ACCOUNT = 2
 
 _HOT_PATHS = {
     "BTC": [84 | _HARDENED, 0 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
+    "LTC": [84 | _HARDENED, 2 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
     "TRON": [44 | _HARDENED, 195 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
     "ETH": [44 | _HARDENED, 60 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
 }
 
 _MAIN_PATHS = {
     "BTC": [84 | _HARDENED, 0 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
+    "LTC": [84 | _HARDENED, 2 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
     "TRON": [44 | _HARDENED, 195 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
     "ETH": [44 | _HARDENED, 60 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
 }
@@ -283,6 +519,7 @@ _MAIN_PATHS = {
 # User-account (account 0) path templates; the last element is the index.
 _USER_PATHS = {
     "BTC": [84 | _HARDENED, 0 | _HARDENED, 0 | _HARDENED, 0],
+    "LTC": [84 | _HARDENED, 2 | _HARDENED, 0 | _HARDENED, 0],
     "TRON": [44 | _HARDENED, 195 | _HARDENED, 0 | _HARDENED, 0],
     "ETH": [44 | _HARDENED, 60 | _HARDENED, 0 | _HARDENED, 0],
 }
@@ -298,11 +535,31 @@ class HdWallet:
         """Address for a (coin, network) route at a chain allocation index."""
         if (coin, network) == ("BTC", "BTC"):
             return btc_deposit_address(self._seed, index)
+        if (coin, network) == ("LTC", "LTC"):
+            return ltc_deposit_address(self._seed, index)
+        if (coin, network) == ("GRAM", "TON"):
+            return ton_deposit_address(self._seed, index)
         if (coin, network) == ("USDT", "TRON"):
             return tron_deposit_address(self._seed, index)
         if network == "ETH" and coin in ("ETH", "USDT"):
             return eth_deposit_address(self._seed, index)
         raise ValueError(f"unsupported deposit route: {coin} on {network}")
+
+    def ton_privkey(self, account: int, index: int = 0) -> bytes:
+        """TON (GRAM) Ed25519 private seed for an account/index pair."""
+        return ton_privkey_from_seed(self._seed, account, index)
+
+    def ton_hot_privkey(self) -> bytes:
+        """Private seed of the GRAM hot wallet (BIP44 account 1)."""
+        return self.ton_privkey(HOT_ACCOUNT, 0)
+
+    def ton_main_privkey(self) -> bytes:
+        """Private seed of the GRAM main wallet (BIP44 account 2)."""
+        return self.ton_privkey(MAIN_ACCOUNT, 0)
+
+    def ton_user_privkey(self, index: int) -> bytes:
+        """Private seed of a per-user GRAM deposit address (account 0)."""
+        return self.ton_privkey(0, index)
 
     def hot_privkey(self, network: str) -> int:
         """Private key of the single hot wallet on a chain (for signing)."""
@@ -310,9 +567,13 @@ class HdWallet:
 
     def hot_address(self, coin: str, network: str) -> str:
         """The hot wallet address withdrawals are sent from."""
+        if network == "TON":
+            return _ton_address(self.ton_hot_privkey())
         priv = self.hot_privkey(network)
         if network == "BTC":
             return _btc_address(priv)
+        if network == "LTC":
+            return _ltc_address(priv)
         if network == "TRON":
             return _tron_address(priv)
         if network == "ETH":
@@ -329,9 +590,13 @@ class HdWallet:
 
     def main_address(self, coin: str, network: str) -> str:
         """The main wallet address sweeps consolidate user funds into."""
+        if network == "TON":
+            return _ton_address(self.ton_main_privkey())
         priv = self.main_privkey(network)
         if network == "BTC":
             return _btc_address(priv)
+        if network == "LTC":
+            return _ltc_address(priv)
         if network == "TRON":
             return _tron_address(priv)
         if network == "ETH":

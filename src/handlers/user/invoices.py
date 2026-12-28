@@ -42,7 +42,7 @@ _MAX_INVOICE_AMOUNT_USD = Decimal("1000000")
 _CENT = Decimal("0.01")
 _COIN_QUANTUM = Decimal("0.00000001")
 _COMMENT_MAX_LENGTH = 256
-_PREFERRED_COIN_ORDER = ("BTC", "ETH", "USDT", "TON", "BNB", "USDC")
+_PREFERRED_COIN_ORDER = ("BTC", "ETH", "USDT", "GRAM", "LTC", "TON", "BNB", "USDC")
 
 
 async def _lang_code(user_id, fallback=None) -> str:

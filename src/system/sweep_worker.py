@@ -28,6 +28,7 @@ from src.settings.config import (
     SWEEP_INTERVAL_SECONDS,
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
+    SWEEP_MIN_LTC,
     SWEEP_MIN_USDT,
 )
 from src.system import chain_signing, wallet_hd
@@ -41,6 +42,7 @@ from src.system.message_system import _messages
 from src.system.withdrawal_worker import (
     _TRON_FEE_LIMIT_SUN,
     _TRON_MIN_TRX_SUN,
+    _UTXO_API_BASE,
     ChainApiError,
     _outcome,
     _post_json,
@@ -70,23 +72,30 @@ def _btc_utxo_total(utxos: list) -> int:
 # -- discovery --------------------------------------------------------------------
 
 
-async def _btc_candidate(session, wallet, row):
+async def _utxo_candidate(session, wallet, row, network, min_amount):
     _, _, _, address, idx = row
-    total_sat = SWEEP_MIN_BTC * 10**8
-    utxos = await _get_json(
-        session, f"https://mempool.space/api/address/{address}/utxo"
-    )
+    base = _UTXO_API_BASE[network]
+    total_sat = min_amount * 10**8
+    utxos = await _get_json(session, f"{base}/address/{address}/utxo")
     if utxos is None or _btc_utxo_total(utxos) < total_sat:
         return None
     return (
-        "BTC",
-        "BTC",
+        network,
+        network,
         address,
         idx,
         row[0],
         Decimal(_btc_utxo_total(utxos)) / Decimal(10**8),
-        wallet.main_address("BTC", "BTC"),
+        wallet.main_address(network, network),
     )
+
+
+async def _btc_candidate(session, wallet, row):
+    return await _utxo_candidate(session, wallet, row, "BTC", SWEEP_MIN_BTC)
+
+
+async def _ltc_candidate(session, wallet, row):
+    return await _utxo_candidate(session, wallet, row, "LTC", SWEEP_MIN_LTC)
 
 
 async def _tron_candidate(session, wallet, row):
@@ -173,6 +182,10 @@ async def _discover_and_create(session, wallet):
                 cand = await _btc_candidate(session, wallet, row)
                 if cand:
                     candidates.append(cand)
+            elif network == "LTC":
+                cand = await _ltc_candidate(session, wallet, row)
+                if cand:
+                    candidates.append(cand)
             elif network == "TRON":
                 cand = await _tron_candidate(session, wallet, row)
                 if cand:
@@ -204,20 +217,19 @@ async def _discover_and_create(session, wallet):
 # -- broadcasts ---------------------------------------------------------------------
 
 
-async def _broadcast_btc(session, wallet, s):
-    priv = wallet.user_privkey("BTC", s.from_index)
-    utxos = await _get_json(
-        session, f"https://mempool.space/api/address/{s.from_address}/utxo"
-    )
-    fees = await _get_json(session, "https://mempool.space/api/v1/fees/recommended")
+async def _broadcast_utxo(session, wallet, s, network):
+    base = _UTXO_API_BASE[network]
+    priv = wallet.user_privkey(network, s.from_index)
+    utxos = await _get_json(session, f"{base}/address/{s.from_address}/utxo")
+    fees = await _get_json(session, f"{base}/v1/fees/recommended")
     if utxos is None or fees is None:
-        raise chain_signing.InsufficientFunds("mempool.space unavailable")
+        raise chain_signing.InsufficientFunds(f"{network} UTXO API unavailable")
     rate = int(fees.get("fastestFee") or 10)
     built = chain_signing.build_btc_tx(
-        priv, utxos, s.to_address, None, rate, spend_all=True
+        priv, utxos, s.to_address, None, rate, spend_all=True, dest_network=network
     )
     async with session.post(
-        "https://mempool.space/api/tx",
+        f"{base}/tx",
         data=built["raw_hex"],
         headers={"Content-Type": "text/plain"},
         timeout=aiohttp.ClientTimeout(total=15),
@@ -225,9 +237,17 @@ async def _broadcast_btc(session, wallet, s):
         body = await response.text()
         if response.status != 200:
             raise ChainApiError(
-                f"mempool broadcast HTTP {response.status}: {body[:200]}"
+                f"{network} broadcast HTTP {response.status}: {body[:200]}"
             )
         return body.strip() or built["txid"]
+
+
+async def _broadcast_btc(session, wallet, s):
+    return await _broadcast_utxo(session, wallet, s, "BTC")
+
+
+async def _broadcast_ltc(session, wallet, s):
+    return await _broadcast_utxo(session, wallet, s, "LTC")
 
 
 async def _broadcast_tron(session, wallet, s):
@@ -350,6 +370,8 @@ async def _broadcast_eth(session, wallet, s):
 async def _broadcast(session, wallet, s):
     if (s.coin, s.network) == ("BTC", "BTC"):
         return await _broadcast_btc(session, wallet, s)
+    if (s.coin, s.network) == ("LTC", "LTC"):
+        return await _broadcast_ltc(session, wallet, s)
     if (s.coin, s.network) == ("USDT", "TRON"):
         return await _broadcast_tron(session, wallet, s)
     if s.network == "ETH" and s.coin in ("ETH", "USDT"):

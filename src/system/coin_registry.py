@@ -4,6 +4,10 @@ Deposit routes (which networks a coin can be received on), withdraw
 routes, the (coin, network) list shown for the hot/main wallets, and
 human-readable network labels all live here instead of being
 re-declared in the HD wallet, the keyboards and the handlers.
+
+GRAM is the renamed Toncoin: the coin ticker changed in June 2026,
+but the blockchain is still TON, so GRAM deposits live on network
+"TON" and there is intentionally no separate TON coin route.
 """
 
 # Deposit routes: coin -> networks (chains) it can be received on.
@@ -11,27 +15,38 @@ re-declared in the HD wallet, the keyboards and the handlers.
 # USDT-on-ETH routes share one Ethereum address per user.
 DEPOSIT_ROUTES: dict[str, tuple[str, ...]] = {
     "BTC": ("BTC",),
+    "LTC": ("LTC",),
     "USDT": ("TRON", "ETH"),
     "ETH": ("ETH",),
+    "GRAM": ("TON",),
 }
 
-# Every (coin, network) pair with an on-chain wallet path. Withdrawals
-# and the hot/main wallet displays use this same set today.
+# Every (coin, network) pair users can withdraw to (instant payouts
+# from the hot wallet). GRAM is deposit-only for now: no broadcast
+# path exists yet, so it must not appear here.
 ROUTES: tuple[tuple[str, str], ...] = (
     ("BTC", "BTC"),
+    ("LTC", "LTC"),
     ("USDT", "TRON"),
     ("USDT", "ETH"),
     ("ETH", "ETH"),
 )
 
+# (coin, network) pairs shown on the admin hot/main wallet screens:
+# every withdrawable route plus deposit-only GRAM, whose hot/main
+# addresses exist so the operator can fund them ahead of withdrawals.
+WALLET_ROUTES: tuple[tuple[str, str], ...] = ROUTES + (("GRAM", "TON"),)
+
 # Coins offered in the withdraw picker, in display order.
-WITHDRAW_COINS: tuple[str, ...] = ("BTC", "USDT", "ETH")
+WITHDRAW_COINS: tuple[str, ...] = ("BTC", "USDT", "ETH", "LTC")
 
 _ROUTE_LABELS: dict[tuple[str, str], str] = {
     ("BTC", "BTC"): "Bitcoin",
+    ("LTC", "LTC"): "Litecoin",
     ("USDT", "TRON"): "TRON (TRC-20)",
     ("USDT", "ETH"): "Ethereum (ERC-20)",
     ("ETH", "ETH"): "Ethereum",
+    ("GRAM", "TON"): "TON (Gram)",
 }
 
 

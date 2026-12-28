@@ -27,6 +27,11 @@ TEST_MNEMONIC = (
 BTC_IDX0 = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
 TRON_IDX0 = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH"
 ETH_IDX0 = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+# Cross-checked against bip-utils (BIP84 for LTC; BIP44 SLIP-0010
+# Ed25519 + Wallet V4R2 encoder for GRAM) for the same mnemonic.
+LTC_IDX0 = "ltc1qjmxnz78nmc8nq77wuxh25n2es7rzm5c2rkk4wh"
+GRAM_IDX0 = "UQDxAUFadQXDd3EXGa3TLF_EF66gMc9h3_aZ0j0zXNoIYUCc"
+GRAM_IDX0_RAW = "0:f101415a7505c377711719add32c5fc417aea031cf61dff699d23d335cda0861"
 
 
 class WalletDerivationTests(unittest.TestCase):
@@ -45,6 +50,66 @@ class WalletDerivationTests(unittest.TestCase):
         self.assertTrue(addr1.startswith("T"))
         self.assertNotEqual(addr1, TRON_IDX0)
 
+    def test_ltc_vector(self):
+        seed = wallet_hd.seed_from_mnemonic(TEST_MNEMONIC)
+        self.assertEqual(wallet_hd.ltc_deposit_address(seed, 0), LTC_IDX0)
+        addr1 = wallet_hd.ltc_deposit_address(seed, 1)
+        self.assertTrue(addr1.startswith("ltc1q"))
+        self.assertNotEqual(addr1, LTC_IDX0)
+
+    def test_gram_vector(self):
+        seed = wallet_hd.seed_from_mnemonic(TEST_MNEMONIC)
+        self.assertEqual(wallet_hd.ton_deposit_address(seed, 0), GRAM_IDX0)
+        addr1 = wallet_hd.ton_deposit_address(seed, 1)
+        self.assertTrue(addr1.startswith("UQ"))
+        self.assertNotEqual(addr1, GRAM_IDX0)
+        self.assertEqual(addr1, wallet_hd.ton_deposit_address(seed, 1))
+
+    def test_slip10_official_vectors(self):
+        # SLIP-0010 Ed25519 test vector 1 (seed 000102...0f).
+        seed = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+        master, _chain = wallet_hd._slip10_master(seed)
+        self.assertEqual(
+            master.hex(),
+            "2b4be7f19ee27bbf30c667b642d5f4aa69fd169872f8fc3059c08ebae2eb19e7",
+        )
+        child = wallet_hd.derive_ton_privkey(seed, [0x80000000])
+        self.assertEqual(
+            child.hex(),
+            "68e0fe46dfb67e368c75379acec591dad19df3cde26e63b93a8e704f1dade7a3",
+        )
+        self.assertEqual(
+            wallet_hd.ed25519_pubkey(child).hex(),
+            "8c8a13df77a28f3445213a0f432fde644acaa215fc72dcdf300d5efaa85d350c",
+        )
+
+    def test_ton_v4r2_rfc8032_vector(self):
+        # RFC 8032 seed -> Wallet V4R2 address (independent vector via
+        # the published V4R2 code hash/depth and wallet id).
+        account_id = wallet_hd._ton_v4r2_account_id(
+            wallet_hd.ed25519_pubkey(
+                bytes.fromhex(
+                    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+                )
+            )
+        )
+        self.assertEqual(
+            wallet_hd.ton_user_friendly_address(account_id, 0, bounceable=True),
+            "EQDNrJfJFisuFBrURjgosqcO_fh2K5foNWPzUr7PkC6Ipopv",
+        )
+
+    def test_ton_address_forms_roundtrip(self):
+        parsed = wallet_hd.ton_address_to_raw(GRAM_IDX0)
+        self.assertIsNotNone(parsed)
+        workchain, account_id = parsed
+        self.assertEqual(workchain, 0)
+        self.assertEqual(f"0:{account_id.hex()}", GRAM_IDX0_RAW)
+        bounceable = wallet_hd.ton_user_friendly_address(account_id, 0, bounceable=True)
+        self.assertTrue(bounceable.startswith("EQ"))
+        self.assertEqual(wallet_hd.ton_address_to_raw(bounceable), (0, account_id))
+        self.assertIsNone(wallet_hd.ton_address_to_raw(GRAM_IDX0[:-1] + "A"))
+        self.assertIsNone(wallet_hd.ton_address_to_raw("not-an-address"))
+
     def test_invalid_mnemonic_rejected(self):
         with self.assertRaises(ValueError):
             wallet_hd.seed_from_mnemonic("only three words")
@@ -55,6 +120,8 @@ class WalletDerivationTests(unittest.TestCase):
         self.assertEqual(wallet.address("USDT", "TRON", 0), TRON_IDX0)
         self.assertEqual(wallet.address("ETH", "ETH", 0), ETH_IDX0)
         self.assertEqual(wallet.address("USDT", "ETH", 0), ETH_IDX0)
+        self.assertEqual(wallet.address("LTC", "LTC", 0), LTC_IDX0)
+        self.assertEqual(wallet.address("GRAM", "TON", 0), GRAM_IDX0)
         saved = wallet_hd._wallet
         wallet_hd._wallet = wallet
         try:
@@ -67,6 +134,8 @@ class WalletDerivationTests(unittest.TestCase):
             wallet.address("DOGE", "DOGE", 0)
         with self.assertRaises(ValueError):
             wallet.address("BTC", "ETH", 0)
+        with self.assertRaises(ValueError):
+            wallet.address("TON", "TON", 0)  # network name is not a coin
 
     def test_no_seed_means_no_wallet(self):
         saved = wallet_hd._wallet
@@ -97,6 +166,15 @@ class DepositFlowTests(AsyncDbTestCase):
         usdt_eth42 = await DExecute.get_deposit_address(42, "USDT", "ETH")
         self.assertEqual(eth42, ETH_IDX0)
         self.assertEqual(usdt_eth42, ETH_IDX0)
+        # LTC and GRAM get their own per-chain indices.
+        self.assertEqual(await DExecute.get_deposit_address(42, "LTC"), LTC_IDX0)
+        self.assertEqual(await DExecute.get_deposit_address(42, "GRAM"), GRAM_IDX0)
+        ltc43 = await DExecute.get_deposit_address(43, "LTC")
+        self.assertNotEqual(ltc43, LTC_IDX0)
+        self.assertTrue(ltc43.startswith("ltc1q"))
+        gram43 = await DExecute.get_deposit_address(43, "GRAM")
+        self.assertNotEqual(gram43, GRAM_IDX0)
+        self.assertTrue(gram43.startswith("UQ"))
         btc43 = await DExecute.get_deposit_address(43, "BTC")
         self.assertNotEqual(btc43, btc42)
         self.assertTrue(btc43.startswith("bc1q"))
@@ -196,6 +274,31 @@ class ParserTests(unittest.TestCase):
         got = monitor.parse_tron_incoming(payload, TRON_IDX0)
         self.assertEqual(got, [("tx1", Decimal("1.5"), None)])
 
+    def test_parse_ltc_incoming(self):
+        txs = [
+            {
+                "txid": "d" * 64,
+                "status": {"confirmed": True, "block_height": 2500000},
+                "vout": [
+                    {"scriptpubkey_address": LTC_IDX0, "value": 150000000},
+                    {"scriptpubkey_address": "ltc1qother", "value": 1000},
+                ],
+            },
+            {
+                "txid": "e" * 64,
+                "status": {"confirmed": False},
+                "vout": [{"scriptpubkey_address": LTC_IDX0, "value": 5000}],
+            },
+        ]
+        got = monitor.parse_ltc_incoming(txs, LTC_IDX0)
+        self.assertEqual(
+            got,
+            [
+                ("d" * 64, Decimal("1.5"), 2500000),
+                ("e" * 64, Decimal("0.00005"), None),
+            ],
+        )
+
     def test_tron_to_hex_roundtrip(self):
         hex_addr = monitor._tron_to_hex(TRON_IDX0)
         self.assertEqual(len(hex_addr), 42)
@@ -278,6 +381,83 @@ class EthParserTests(unittest.TestCase):
         self.assertEqual(got, [("0xeee:3", Decimal("2.5"), 950)])
 
 
+class TonParserTests(unittest.TestCase):
+    def _payload(self):
+        import base64 as _b64
+        import time as _time
+
+        hash_b64 = _b64.b64encode(bytes(range(32))).decode()
+        old = int(_time.time()) - 3600
+        return {
+            "transactions": [
+                {
+                    "account": GRAM_IDX0_RAW,
+                    "hash": hash_b64,
+                    "utime": old,
+                    "description": {"aborted": False},
+                    "in_msg": {
+                        "source": "0:" + "ab" * 32,
+                        # same account in bounceable EQ form
+                        "destination": "EQDxAUFadQXDd3EXGa3TLF_EF66gMc9h3_aZ0j0zXNoIYR1Z",
+                        "value": "2500000000",
+                    },
+                    "out_msgs": [],
+                },
+                {  # outgoing: destination is someone else
+                    "account": GRAM_IDX0_RAW,
+                    "hash": _b64.b64encode(bytes([9]) * 32).decode(),
+                    "utime": old,
+                    "description": {"aborted": False},
+                    "in_msg": {
+                        "source": "0:" + "cd" * 32,
+                        "destination": "0:" + "ef" * 32,
+                        "value": "1000000000",
+                    },
+                },
+                {  # aborted transaction never credits
+                    "account": GRAM_IDX0_RAW,
+                    "hash": _b64.b64encode(bytes([8]) * 32).decode(),
+                    "utime": old,
+                    "description": {"aborted": True},
+                    "in_msg": {
+                        "source": "0:" + "ab" * 32,
+                        "destination": GRAM_IDX0_RAW,
+                        "value": "5000000000",
+                    },
+                },
+                {  # zero-value inbound message is not a deposit
+                    "account": GRAM_IDX0_RAW,
+                    "hash": _b64.b64encode(bytes([7]) * 32).decode(),
+                    "utime": old,
+                    "description": {"aborted": False},
+                    "in_msg": {
+                        "source": "",
+                        "destination": GRAM_IDX0_RAW,
+                        "value": "0",
+                    },
+                },
+            ]
+        }, old
+
+    def test_parse_ton_incoming(self):
+        payload, old = self._payload()
+        got = monitor.parse_ton_incoming(payload, GRAM_IDX0)
+        self.assertEqual(
+            got,
+            [
+                (
+                    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                    Decimal("2.5"),
+                    old,
+                )
+            ],
+        )
+
+    def test_parse_ton_unknown_address(self):
+        payload, _old = self._payload()
+        self.assertEqual(monitor.parse_ton_incoming(payload, "garbage"), [])
+
+
 class EthMonitorTests(AsyncDbTestCase):
     async def test_process_eth_credits_native_and_erc20(self):
         from types import SimpleNamespace
@@ -329,6 +509,86 @@ class EthMonitorTests(AsyncDbTestCase):
         self.assertEqual(Decimal(str(usdt_balance)), Decimal("2.5"))
         # User notified about both credits.
         self.assertEqual(fake_bot.send_message.await_count, 2)
+
+
+class LtcTonMonitorTests(AsyncDbTestCase):
+    async def test_process_ltc_credits_after_confirmations(self):
+        from types import SimpleNamespace
+        from unittest import mock as umock
+
+        wallet_hd._wallet = wallet_hd.HdWallet(TEST_MNEMONIC)
+        addr = await DExecute.get_deposit_address(42, "LTC")
+        self.assertEqual(addr, LTC_IDX0)
+        payload = [
+            {
+                "txid": "f" * 64,
+                "status": {"confirmed": True, "block_height": 100},
+                "vout": [{"scriptpubkey_address": LTC_IDX0, "value": 150000000}],
+            }
+        ]
+
+        async def fake_get_json(session, url, headers=None):
+            return payload
+
+        fake_bot = SimpleNamespace(send_message=umock.AsyncMock())
+        with (
+            umock.patch.object(monitor, "_get_json", fake_get_json),
+            umock.patch.object(monitor, "bot", fake_bot),
+        ):
+            # 100 + 12 <= tip 200 -> credits.
+            await monitor._process_ltc(None, 42, LTC_IDX0, 200)
+            # tip 105 -> only 6 confirmations, but already credited:
+            # processing again must not double-credit.
+            await monitor._process_ltc(None, 42, LTC_IDX0, 105)
+
+        balance = await DExecute.select_one_balance_user(42, "LTC")
+        self.assertEqual(Decimal(str(balance)), Decimal("1.5"))
+        self.assertEqual(fake_bot.send_message.await_count, 1)
+
+    async def test_process_ton_credits_old_deposit_only(self):
+        import base64 as b64
+        import time as _time
+        from types import SimpleNamespace
+        from unittest import mock as umock
+
+        wallet_hd._wallet = wallet_hd.HdWallet(TEST_MNEMONIC)
+        addr = await DExecute.get_deposit_address(42, "GRAM")
+        self.assertEqual(addr, GRAM_IDX0)
+
+        def entry(byte_val, utime, value):
+            return {
+                "account": GRAM_IDX0_RAW,
+                "hash": b64.b64encode(bytes([byte_val]) * 32).decode(),
+                "utime": utime,
+                "description": {"aborted": False},
+                "in_msg": {
+                    "source": "0:" + "ab" * 32,
+                    "destination": GRAM_IDX0_RAW,
+                    "value": value,
+                },
+            }
+
+        now = int(_time.time())
+        payload = {
+            "transactions": [
+                entry(1, now - 3600, "2500000000"),  # old enough -> credit
+                entry(2, now, "1000000000"),  # too fresh -> stays pending
+            ]
+        }
+
+        async def fake_get_json(session, url, headers=None):
+            return payload
+
+        fake_bot = SimpleNamespace(send_message=umock.AsyncMock())
+        with (
+            umock.patch.object(monitor, "_get_json", fake_get_json),
+            umock.patch.object(monitor, "bot", fake_bot),
+        ):
+            await monitor._process_ton(None, 42, GRAM_IDX0)
+
+        balance = await DExecute.select_one_balance_user(42, "GRAM")
+        self.assertEqual(Decimal(str(balance)), Decimal("2.5"))
+        self.assertEqual(fake_bot.send_message.await_count, 1)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ from src.settings.config import (
     SWEEP_INTERVAL_SECONDS,
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
+    SWEEP_MIN_LTC,
     SWEEP_MIN_USDT,
     SWEEPS_ENABLED,
 )
@@ -53,6 +54,8 @@ class MainWalletDerivationTests(unittest.TestCase):
         main_btc = self.wallet.main_address("BTC", "BTC")
         main_tron = self.wallet.main_address("USDT", "TRON")
         main_eth = self.wallet.main_address("ETH", "ETH")
+        main_ltc = self.wallet.main_address("LTC", "LTC")
+        main_gram = self.wallet.main_address("GRAM", "TON")
         others = {
             self.wallet.address("BTC", "BTC", 0),
             self.wallet.address("BTC", "BTC", 1),
@@ -61,9 +64,13 @@ class MainWalletDerivationTests(unittest.TestCase):
             self.wallet.hot_address("BTC", "BTC"),
             self.wallet.hot_address("USDT", "TRON"),
             self.wallet.hot_address("ETH", "ETH"),
+            self.wallet.address("LTC", "LTC", 0),
+            self.wallet.hot_address("LTC", "LTC"),
+            self.wallet.address("GRAM", "TON", 0),
+            self.wallet.hot_address("GRAM", "TON"),
         }
-        mains = {main_btc, main_tron, main_eth}
-        self.assertEqual(len(mains), 3)
+        mains = {main_btc, main_tron, main_eth, main_ltc, main_gram}
+        self.assertEqual(len(mains), 5)
         self.assertTrue(mains.isdisjoint(others))
 
     def test_main_addresses_valid(self):
@@ -82,6 +89,16 @@ class MainWalletDerivationTests(unittest.TestCase):
                 "ETH", self.wallet.main_address("ETH", "ETH")
             )
         )
+        self.assertTrue(
+            chain_signing.validate_address(
+                "LTC", self.wallet.main_address("LTC", "LTC")
+            )
+        )
+        self.assertTrue(
+            chain_signing.validate_address(
+                "TON", self.wallet.main_address("GRAM", "TON")
+            )
+        )
 
     def test_main_privkey_matches_address(self):
         self.assertEqual(
@@ -91,6 +108,10 @@ class MainWalletDerivationTests(unittest.TestCase):
         self.assertEqual(
             wallet_hd._btc_address(self.wallet.main_privkey("BTC")),
             self.wallet.main_address("BTC", "BTC"),
+        )
+        self.assertEqual(
+            wallet_hd._ltc_address(self.wallet.main_privkey("LTC")),
+            self.wallet.main_address("LTC", "LTC"),
         )
 
 
@@ -110,6 +131,14 @@ class UserPrivkeyTests(unittest.TestCase):
         self.assertEqual(
             wallet_hd._eth_address(self.wallet.user_privkey("ETH", 2)),
             self.wallet.address("ETH", "ETH", 2),
+        )
+        self.assertEqual(
+            wallet_hd._ltc_address(self.wallet.user_privkey("LTC", 4)),
+            self.wallet.address("LTC", "LTC", 4),
+        )
+        self.assertEqual(
+            wallet_hd._ton_address(self.wallet.ton_user_privkey(3)),
+            self.wallet.address("GRAM", "TON", 3),
         )
 
 
@@ -183,6 +212,7 @@ class SweepConfigTests(unittest.TestCase):
         self.assertEqual(SWEEP_MIN_BTC, Decimal("0.001"))
         self.assertEqual(SWEEP_MIN_USDT, Decimal("50"))
         self.assertEqual(SWEEP_MIN_ETH, Decimal("0.02"))
+        self.assertEqual(SWEEP_MIN_LTC, Decimal("0.1"))
         self.assertGreater(SWEEP_INTERVAL_SECONDS, 0)
 
 

@@ -109,6 +109,7 @@ class FeesSettingsTests(AsyncDbTestCase):
             _callbacks(markup),
             [
                 "fees_wallet_coin_BTC",
+                "fees_wallet_coin_LTC",
                 "fees_wallet_coin_USDT",
                 "fees_wallet_coin_ETH",
                 "fees_menu",
