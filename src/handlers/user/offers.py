@@ -1,7 +1,7 @@
 import html
 import logging
 
-from aiogram import F, types
+from aiogram import F, exceptions, types
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
@@ -29,6 +29,42 @@ async def my_offers(call: types.CallbackQuery):
     await call.message.edit_text(
         _messages["message"][user.lang_code]["offers_manager"],
         reply_markup=await ikb.offers(user.lang_code, call.from_user.id, page),
+    )
+
+
+@router.callback_query(F.data.startswith("resume_trades"))
+async def resume_trades(call: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    if user is None:
+        await call.answer()
+        return
+
+    page = 1
+    suffix = (call.data or "")[len("resume_trades") :]
+    if suffix.startswith("_"):
+        try:
+            page = max(1, int(suffix[1:]))
+        except ValueError:
+            page = 1
+
+    resumed = await DExecute.resume_user_trades(call.from_user.id)
+    if not resumed:
+        await call.answer(
+            _messages["message"][user.lang_code]["resume_trades_none"],
+            show_alert=True,
+        )
+        return
+
+    try:
+        await call.message.edit_text(
+            _messages["message"][user.lang_code]["offers_manager"],
+            reply_markup=await ikb.offers(user.lang_code, call.from_user.id, page),
+        )
+    except exceptions.TelegramBadRequest:
+        logger.debug("Could not refresh offers after resume_trades", exc_info=True)
+    await call.answer(
+        _messages["message"][user.lang_code]["resume_trades_done"].format(count=resumed)
     )
 
 

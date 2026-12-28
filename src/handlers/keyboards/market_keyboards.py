@@ -156,7 +156,7 @@ async def offers(lang_code, id_user, page_id):
     )
     in2 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["active_trades"],
-        callback_data="resume_trades",
+        callback_data=f"resume_trades_{page_id}",
     )
     inline_markup.add(in1)
     inline_markup.add(in2)
