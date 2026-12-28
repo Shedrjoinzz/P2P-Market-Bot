@@ -414,7 +414,7 @@ class TonParserTests(unittest.TestCase):
                         "value": "1000000000",
                     },
                 },
-                {  # aborted transaction never credits
+                {  # aborted without applied credit never credits
                     "account": GRAM_IDX0_RAW,
                     "hash": _b64.b64encode(bytes([8]) * 32).decode(),
                     "utime": old,
@@ -448,6 +448,69 @@ class TonParserTests(unittest.TestCase):
                 (
                     "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
                     Decimal("2.5"),
+                    old,
+                )
+            ],
+        )
+
+    def test_parse_ton_uninit_account_first_deposit(self):
+        # Regression (real Toncenter shape): the first deposit to a
+        # fresh, still-uninitialized V4R2 address is reported as
+        # aborted with compute skipped ("no_state"), yet credit_first
+        # applied the credit -- the balance really grows (0 -> 1 GRAM).
+        # Such transfers must count, for the credited amount; text
+        # fields use the raw "0:UPPERHEX" form and time lives in "now".
+        import base64 as _b64
+        import time as _time
+
+        old = int(_time.time()) - 3600
+        uninit_tx = {
+            "account": GRAM_IDX0_RAW.upper(),
+            "hash": _b64.b64encode(bytes(range(32))).decode(),
+            "now": old,
+            "description": {
+                "type": "ord",
+                "aborted": True,
+                "destroyed": False,
+                "credit_first": True,
+                "credit_ph": {"credit": "1000000000"},
+                "compute_ph": {"skipped": True, "reason": "no_state"},
+            },
+            "in_msg": {
+                "source": "0:" + "AB" * 32,
+                "destination": GRAM_IDX0_RAW.upper(),
+                "value": "1000000000",
+            },
+            "out_msgs": [],
+        }
+        # Aborted WITH credit but compute actually ran (deployed
+        # contract that failed / bounced) still must not credit.
+        bounced_tx = {
+            "account": GRAM_IDX0_RAW.upper(),
+            "hash": _b64.b64encode(bytes([9]) * 32).decode(),
+            "now": old,
+            "description": {
+                "aborted": True,
+                "credit_first": True,
+                "credit_ph": {"credit": "5000000000"},
+                "compute_ph": {"skipped": False},
+            },
+            "in_msg": {
+                "source": "0:" + "AB" * 32,
+                "destination": GRAM_IDX0_RAW.upper(),
+                "value": "5000000000",
+            },
+            "out_msgs": [],
+        }
+        got = monitor.parse_ton_incoming(
+            {"transactions": [uninit_tx, bounced_tx]}, GRAM_IDX0
+        )
+        self.assertEqual(
+            got,
+            [
+                (
+                    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                    Decimal("1"),
                     old,
                 )
             ],
@@ -640,6 +703,54 @@ class LtcTonMonitorTests(AsyncDbTestCase):
 
         balance = await DExecute.select_one_balance_user(42, "GRAM")
         self.assertEqual(Decimal(str(balance)), Decimal("2.5"))
+        self.assertEqual(fake_bot.send_message.await_count, 1)
+
+    async def test_process_ton_credits_uninit_first_deposit(self):
+        # End-to-end regression: a first GRAM deposit to a fresh
+        # (uninitialized) address arrives aborted/no_state in the
+        # Toncenter payload but must still credit the user.
+        import base64 as b64
+        import time as _time
+        from types import SimpleNamespace
+        from unittest import mock as umock
+
+        wallet_hd._wallet = wallet_hd.HdWallet(TEST_MNEMONIC)
+        addr = await DExecute.get_deposit_address(42, "GRAM")
+        self.assertEqual(addr, GRAM_IDX0)
+
+        payload = {
+            "transactions": [
+                {
+                    "account": GRAM_IDX0_RAW.upper(),
+                    "hash": b64.b64encode(bytes([3]) * 32).decode(),
+                    "now": int(_time.time()) - 3600,
+                    "description": {
+                        "aborted": True,
+                        "credit_first": True,
+                        "credit_ph": {"credit": "1000000000"},
+                        "compute_ph": {"skipped": True, "reason": "no_state"},
+                    },
+                    "in_msg": {
+                        "source": "0:" + "AB" * 32,
+                        "destination": GRAM_IDX0_RAW.upper(),
+                        "value": "1000000000",
+                    },
+                }
+            ]
+        }
+
+        async def fake_get_json(session, url, headers=None):
+            return payload
+
+        fake_bot = SimpleNamespace(send_message=umock.AsyncMock())
+        with (
+            umock.patch.object(monitor, "_get_json", fake_get_json),
+            umock.patch.object(monitor, "bot", fake_bot),
+        ):
+            await monitor._process_ton(None, 42, GRAM_IDX0)
+
+        balance = await DExecute.select_one_balance_user(42, "GRAM")
+        self.assertEqual(Decimal(str(balance)), Decimal("1"))
         self.assertEqual(fake_bot.send_message.await_count, 1)
 
 
