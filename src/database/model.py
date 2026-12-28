@@ -413,6 +413,25 @@ class Models:
         )
         updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
+    class OrderReviews(Base):
+        """One party's thumbs-up/down review of a completed deal."""
+
+        __tablename__ = "order_reviews"
+        id = Column(Integer, primary_key=True)
+        order_id = Column(Integer, nullable=False, index=True)
+        from_user_id = Column(BigInteger, nullable=False, index=True)
+        to_user_id = Column(BigInteger, nullable=False, index=True)
+        rating = Column(Integer, nullable=False)  # 1 positive, -1 negative
+        is_anonymous = Column(Boolean, nullable=False, default=False)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
+        )
+        __table_args__ = (
+            UniqueConstraint(
+                "order_id", "from_user_id", name="uq_order_reviews_order_from"
+            ),
+        )
+
     class Advertisement(Base):
         __tablename__ = "advertisement"
         id = Column(Integer, primary_key=True)

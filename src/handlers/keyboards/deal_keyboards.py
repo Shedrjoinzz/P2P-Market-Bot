@@ -48,7 +48,46 @@ async def orders_history(lang_code, orders):
     return inline_markup.build()
 
 
-async def order_view(lang_code, order, role):
+async def confirm_action_view(lang_code, order_id, final_text_key, final_callback):
+    """Confirmation screen: [final action] [back to the order]."""
+    inline_markup = _MarkupBuilder(row_width=2)
+    buttons = _messages["button"][lang_code]
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=buttons[final_text_key], callback_data=final_callback
+        ),
+        InlineKeyboardButton(
+            text=buttons["back"], callback_data=f"viewOrder_{order_id}"
+        ),
+    )
+    return inline_markup.build()
+
+
+async def review_keyboard(lang_code, order_id, anonymous=False):
+    """Review screen: thumbs up/down, anonymity toggle, back to order."""
+    inline_markup = _MarkupBuilder(row_width=2)
+    buttons = _messages["button"][lang_code]
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=buttons["review_positive"],
+            callback_data=f"reviewPos_{order_id}",
+        ),
+        InlineKeyboardButton(
+            text=buttons["review_negative"],
+            callback_data=f"reviewNeg_{order_id}",
+        ),
+        InlineKeyboardButton(
+            text=buttons["review_anon_on" if anonymous else "review_anon_off"],
+            callback_data=f"reviewAnon_{order_id}",
+        ),
+        InlineKeyboardButton(
+            text=buttons["back"], callback_data=f"viewOrder_{order_id}"
+        ),
+    )
+    return inline_markup.build()
+
+
+async def order_view(lang_code, order, role, reviewed_by_me=False):
     inline_markup = _MarkupBuilder(row_width=2)
     buttons = _messages["button"][lang_code]
     if order.status == "awaiting_seller":
@@ -101,6 +140,28 @@ async def order_view(lang_code, order, role):
                 callback_data=f"disputeOrder_{order.id}",
             )
         )
+    elif order.status == "receipt_confirmed":
+        if role == "seller":
+            inline_markup.add(
+                InlineKeyboardButton(
+                    text=buttons["send_coins"],
+                    callback_data=f"sendCoins_{order.id}",
+                )
+            )
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=buttons["open_dispute"],
+                callback_data=f"disputeOrder_{order.id}",
+            )
+        )
+    elif order.status == "completed":
+        if not reviewed_by_me:
+            inline_markup.add(
+                InlineKeyboardButton(
+                    text=buttons["leave_review"],
+                    callback_data=f"reviewDeal_{order.id}",
+                )
+            )
     inline_markup.add(
         InlineKeyboardButton(text=buttons["p2p_order"], callback_data="order_history")
     )

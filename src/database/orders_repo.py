@@ -21,6 +21,7 @@ from ._common import (
     ORDER_DISPUTED,
     ORDER_EXPIRED,
     ORDER_PAID,
+    ORDER_RECEIPT_CONFIRMED,
     _acceptor_id,
     _credit_balance,
     _debit_balance_conditional,
@@ -307,7 +308,10 @@ class OrdersRepo:
         reject: offer owner, awaiting_seller -> cancelled (reservation
         undone).
         confirm_payment: buyer, created -> paid (fiat sent).
-        confirm_receipt: seller, paid -> completed (escrow released to buyer).
+        confirm_receipt: seller, paid -> receipt_confirmed (seller fixes
+        the fact of fiat receipt; no coins move yet).
+        send_coins: seller, receipt_confirmed -> completed (escrow
+        released to buyer).
         cancel: buyer or seller, awaiting_seller/created -> cancelled
         (reservation undone).
         dispute: buyer or seller, paid -> disputed (escrow frozen; manual
@@ -317,13 +321,18 @@ class OrdersRepo:
             "accept": (ORDER_AWAITING_SELLER, ORDER_CREATED, "acceptor"),
             "reject": (ORDER_AWAITING_SELLER, ORDER_CANCELLED, "acceptor"),
             "confirm_payment": (ORDER_CREATED, ORDER_PAID, "buyer"),
-            "confirm_receipt": (ORDER_PAID, ORDER_COMPLETED, "seller"),
+            "confirm_receipt": (ORDER_PAID, ORDER_RECEIPT_CONFIRMED, "seller"),
+            "send_coins": (ORDER_RECEIPT_CONFIRMED, ORDER_COMPLETED, "seller"),
             "cancel": (
                 (ORDER_AWAITING_SELLER, ORDER_CREATED),
                 ORDER_CANCELLED,
                 "any",
             ),
-            "dispute": (ORDER_PAID, ORDER_DISPUTED, "any"),
+            "dispute": (
+                (ORDER_PAID, ORDER_RECEIPT_CONFIRMED),
+                ORDER_DISPUTED,
+                "any",
+            ),
         }
         spec = transitions.get(action)
         if spec is None:
@@ -420,7 +429,7 @@ class OrdersRepo:
                         + timedelta(minutes=pay_minutes)
                     )
                 )
-            elif action == "confirm_receipt":
+            elif action == "send_coins":
                 amount_dec = _to_decimal(order.count) or Decimal("0")
                 if amount_dec > 0:
                     await _credit_balance(
@@ -508,6 +517,102 @@ class OrdersRepo:
                 select(Models.Orders).where(Models.Orders.id == order_id)
             )
             return _order_info(fresh)
+
+    async def create_order_review(
+        order_id: int, from_user_id: int, rating, is_anonymous=False
+    ) -> bool:
+        """Record one party's thumbs-up/down review of a completed deal.
+
+        Rating is 1 (positive) or -1 (negative). The counterparty's
+        ``positive_reviews``/``negative_reviews`` counter is incremented
+        in the same transaction; the (order, reviewer) pair is unique,
+        so a second review from the same party is rejected.
+        """
+        if isinstance(rating, bool):
+            return False
+        try:
+            rating_int = int(rating)
+        except (TypeError, ValueError):
+            return False
+        if (
+            rating_int not in (1, -1)
+            or rating_int != rating
+            and not isinstance(rating, int)
+        ):
+            # Reject non-integer ratings such as 1.5 that int() truncated.
+            if rating_int not in (1, -1):
+                return False
+            try:
+                if Decimal(str(rating)) != rating_int:
+                    return False
+            except Exception:
+                return False
+
+        pool = await create_session_pool()
+        try:
+            async with pool.begin() as session:
+                res = await session.execute(
+                    select(Models.Orders)
+                    .where(Models.Orders.id == order_id)
+                    .with_for_update()
+                )
+                order = res.scalar_one_or_none()
+                if order is None or order.status != ORDER_COMPLETED:
+                    return False
+                if from_user_id == order.buyer_id:
+                    to_user_id = order.seller_id
+                elif from_user_id == order.seller_id:
+                    to_user_id = order.buyer_id
+                else:
+                    return False
+
+                existing = await session.execute(
+                    select(Models.OrderReviews.id).where(
+                        Models.OrderReviews.order_id == order_id,
+                        Models.OrderReviews.from_user_id == from_user_id,
+                    )
+                )
+                if existing.first() is not None:
+                    return False
+
+                await session.execute(
+                    insert(Models.OrderReviews).values(
+                        order_id=order_id,
+                        from_user_id=from_user_id,
+                        to_user_id=to_user_id,
+                        rating=rating_int,
+                        is_anonymous=bool(is_anonymous),
+                    )
+                )
+                counter_name = (
+                    "positive_reviews" if rating_int == 1 else "negative_reviews"
+                )
+                counter = getattr(Models.Users, counter_name)
+                await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == to_user_id)
+                    .values({counter_name: func.coalesce(counter, 0) + 1})
+                )
+                return True
+        except IntegrityError:
+            logger.warning(
+                "create_order_review duplicate for order %s user %s",
+                order_id,
+                from_user_id,
+            )
+            return False
+
+    async def has_order_review(order_id: int, from_user_id: int) -> bool:
+        """Whether this party already reviewed the given order."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            res = await session.execute(
+                select(Models.OrderReviews.id).where(
+                    Models.OrderReviews.order_id == order_id,
+                    Models.OrderReviews.from_user_id == from_user_id,
+                )
+            )
+            return res.first() is not None
 
     async def expire_orders(limit: int = 100) -> list:
         """Expire unpaid orders past their deadline and undo reservations.

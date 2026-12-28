@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 ORDER_AWAITING_SELLER = "awaiting_seller"
 ORDER_CREATED = "created"
 ORDER_PAID = "paid"
+ORDER_RECEIPT_CONFIRMED = "receipt_confirmed"
 ORDER_COMPLETED = "completed"
 ORDER_CANCELLED = "cancelled"
 ORDER_EXPIRED = "expired"
@@ -26,6 +27,7 @@ ORDER_ACTIVE_STATUSES = (
     ORDER_AWAITING_SELLER,
     ORDER_CREATED,
     ORDER_PAID,
+    ORDER_RECEIPT_CONFIRMED,
     ORDER_DISPUTED,
 )
 
