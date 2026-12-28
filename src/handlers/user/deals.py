@@ -33,6 +33,20 @@ def _role(order, user_id):
     return "buyer" if order.buyer_id == user_id else "seller"
 
 
+def _fmt_decimal(value) -> str:
+    """Human amount: Decimal('100.00000000') -> '100', '64.31660000' -> '64.3166'."""
+    try:
+        return format(Decimal(str(value)).normalize(), "f")
+    except Exception:
+        return str(value)
+
+
+def _acceptor_id(order):
+    """Offer owner who must accept/reject first (seller for sell
+    offers, buyer for buy offers)."""
+    return order.buyer_id if order.type_order == "buy" else order.seller_id
+
+
 def _status_text(lang_code, status):
     return _messages["message"][lang_code].get(f"deal_status_{status}", status)
 
@@ -82,7 +96,13 @@ async def _order_text(order, user_id, lang_code):
     )
     side_key = "deal_side_sell" if order.type_order == "sell" else "deal_side_buy"
 
-    if order.status == "created":
+    if order.status == "awaiting_seller":
+        hint_key = (
+            "order_hint_awaiting_acceptor"
+            if user_id == _acceptor_id(order)
+            else "order_hint_awaiting_initiator"
+        )
+    elif order.status == "created":
         hint_key = (
             "order_hint_buyer_created"
             if role == "buyer"
@@ -98,9 +118,14 @@ async def _order_text(order, user_id, lang_code):
         hint_key = "order_hint_final"
 
     expires_line = ""
-    if order.status == "created" and order.expires_at is not None:
+    if order.status in ("created", "awaiting_seller") and order.expires_at is not None:
         viewer_timezone = await DExecute.get_user_timezone(user_id)
-        expires_line = messages["order_expires_line"].format(
+        line_key = (
+            "order_expires_line"
+            if order.status == "created"
+            else "order_accept_by_line"
+        )
+        expires_line = messages[line_key].format(
             expires=format_user_datetime(order.expires_at, viewer_timezone)
         )
 
@@ -108,11 +133,11 @@ async def _order_text(order, user_id, lang_code):
         order_id=order.id,
         status=_status_text(lang_code, order.status),
         side=messages[side_key],
-        count=order.count,
+        count=_fmt_decimal(order.count),
         crypto=order.crypto,
-        fiat=order.amount_fiat,
+        fiat=_fmt_decimal(order.amount_fiat),
         currency=order.currency,
-        rate=order.crypto_rate,
+        rate=_fmt_decimal(order.crypto_rate),
         payment_method=payment_method,
         payment_data=payment_data,
         counterparty=counterparty,
@@ -182,12 +207,12 @@ async def call_view_offer(call: types.CallbackQuery):
     text = messages["deal_offer_info"].format(
         offer_id=offer.id,
         side=messages[side_key],
-        rate=offer.crypto_rates,
+        rate=_fmt_decimal(offer.crypto_rates),
         currency=offer.currency,
-        count=offer.count,
+        count=_fmt_decimal(offer.count),
         crypto=offer.crypto,
-        min=offer.limit_deals_min,
-        max=offer.limit_deals_max,
+        min=_fmt_decimal(offer.limit_deals_min),
+        max=_fmt_decimal(offer.limit_deals_max),
         payment_lines=payment_lines,
     )
     await call.message.edit_text(
@@ -269,6 +294,22 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
         data["payment_id"] = payment_id
         data["idempotency_key"] = uuid.uuid4().hex
 
+    # Effective maximum: the ad's remaining volume caps the order even
+    # when the seller's configured max limit is much higher.
+    try:
+        volume_fiat = Decimal(str(offer.count or 0)) * Decimal(
+            str(offer.crypto_rates or 0)
+        )
+        limit_max_dec = Decimal(str(offer.limit_deals_max or 0))
+    except Exception:
+        volume_fiat = Decimal("0")
+        limit_max_dec = Decimal("0")
+    effective_max = (
+        volume_fiat
+        if limit_max_dec <= 0 or volume_fiat < limit_max_dec
+        else limit_max_dec
+    )
+
     markup = types.InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -281,7 +322,9 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
     )
     await call.message.edit_text(
         messages["enter_deal_amount"].format(
-            offer.currency, offer.limit_deals_min, offer.limit_deals_max
+            offer.currency,
+            _fmt_decimal(offer.limit_deals_min),
+            _fmt_decimal(effective_max),
         ),
         reply_markup=markup,
     )
@@ -312,7 +355,9 @@ async def call_deal_amount(message: types.Message, state: FSMContext):
         return await message.answer(messages["error_deal_create"])
 
     limits_error = messages["error_deal_amount_limits"].format(
-        offer.limit_deals_min, offer.limit_deals_max, offer.currency
+        _fmt_decimal(offer.limit_deals_min),
+        _fmt_decimal(offer.limit_deals_max),
+        offer.currency,
     )
     fiat_dec = Decimal(str(fiat_amount))
     rate_dec = Decimal(str(offer.crypto_rates))
@@ -322,8 +367,16 @@ async def call_deal_amount(message: types.Message, state: FSMContext):
         return await message.answer(limits_error)
 
     crypto_amount = fiat_dec / rate_dec
-    if crypto_amount > Decimal(str(offer.count or 0)):
-        return await message.answer(limits_error)
+    available_dec = Decimal(str(offer.count or 0))
+    if crypto_amount > available_dec:
+        return await message.answer(
+            messages["error_deal_insufficient_volume"].format(
+                _fmt_decimal(available_dec),
+                offer.crypto,
+                _fmt_decimal(available_dec * rate_dec),
+                offer.currency,
+            )
+        )
 
     order = await DExecute.create_order(
         offer_id,
@@ -335,6 +388,9 @@ async def call_deal_amount(message: types.Message, state: FSMContext):
     await state.clear()
     if order is None:
         return await message.answer(messages["error_deal_create"])
+
+    # The offer owner must accept or reject this deal first.
+    await notify_order_event(order, _acceptor_id(order), "notify_deal_created")
 
     text = await _order_text(order, message.from_user.id, lang_code)
     await message.answer(
@@ -372,6 +428,8 @@ async def _transition(call: types.CallbackQuery, action: str, alert_key: str):
         fresh.seller_id if call.from_user.id == fresh.buyer_id else fresh.buyer_id
     )
     notify_map = {
+        "accept": (counterparty_id, "notify_deal_accepted"),
+        "reject": (counterparty_id, "notify_deal_cancelled"),
         "confirm_payment": (fresh.seller_id, "notify_payment_confirmed"),
         "confirm_receipt": (fresh.buyer_id, "notify_deal_completed"),
         "cancel": (counterparty_id, "notify_deal_cancelled"),
@@ -382,6 +440,16 @@ async def _transition(call: types.CallbackQuery, action: str, alert_key: str):
     await _show_order(
         call, fresh, call.from_user.id, lang_code, alert=messages[alert_key]
     )
+
+
+@router.callback_query(F.data.startswith("acceptDeal_"))
+async def call_accept_deal(call: types.CallbackQuery):
+    await _transition(call, "accept", "deal_accepted_alert")
+
+
+@router.callback_query(F.data.startswith("rejectDeal_"))
+async def call_reject_deal(call: types.CallbackQuery):
+    await _transition(call, "reject", "cancel_deal_alert")
 
 
 @router.callback_query(F.data.startswith("confirmPayment_"))

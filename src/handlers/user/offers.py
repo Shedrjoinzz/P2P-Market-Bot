@@ -1,5 +1,6 @@
 import html
 import logging
+from decimal import Decimal
 
 from aiogram import F, exceptions, types
 from aiogram.filters import StateFilter
@@ -19,6 +20,14 @@ from src.states.state import (
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
+
+
+def _fmt_decimal(value) -> str:
+    """Human amount: Decimal('100.00000000') -> '100', '64.31660000' -> '64.3166'."""
+    try:
+        return format(Decimal(str(value)).normalize(), "f")
+    except Exception:
+        return str(value)
 
 
 @router.callback_query(F.data.startswith("myOffersPage_"))
@@ -162,13 +171,13 @@ async def offer(call: types.CallbackQuery):
                 type_add_message,
                 offer.crypto,
                 offer.currency,
-                offer.crypto_rates,
+                _fmt_decimal(offer.crypto_rates),
                 offer.currency,
                 valume,
                 offer.crypto,
-                offer.limit_deals_min,
+                _fmt_decimal(offer.limit_deals_min),
                 offer.currency,
-                offer.limit_deals_max,
+                _fmt_decimal(offer.limit_deals_max),
                 offer.currency,
                 label_pay,
                 label_time,

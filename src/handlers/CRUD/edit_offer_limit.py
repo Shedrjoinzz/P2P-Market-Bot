@@ -1,4 +1,5 @@
 import logging
+from decimal import Decimal
 
 from aiogram import F, types
 from aiogram.filters import StateFilter
@@ -17,6 +18,14 @@ from src.states.state import EditOfferLimit, fsm_data
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
+
+
+def _fmt_decimal(value) -> str:
+    """Human amount: Decimal('100.00000000') -> '100', '64.31660000' -> '64.3166'."""
+    try:
+        return format(Decimal(str(value)).normalize(), "f")
+    except Exception:
+        return str(value)
 
 
 @router.callback_query(F.data.startswith("offerEditLimits_"))
@@ -100,6 +109,28 @@ async def call_edit_limit(call: types.CallbackQuery, state: FSMContext):
             _messages["message"][user.lang_code]["error_min_max_limit"], show_alert=True
         )
 
+    offer = await DExecute.select_offer(id_offer, call.from_user.id)
+    if offer is not None:
+        _total_fiat = Decimal(str(offer.count or 0)) * Decimal(
+            str(offer.crypto_rates or 0)
+        )
+        _min_dec = Decimal(str(new_min))
+        if _total_fiat < _min_dec and offer.crypto_rates:
+            _min_crypto = _min_dec / Decimal(str(offer.crypto_rates))
+            return await call.answer(
+                _messages["message"][user.lang_code][
+                    "error_ad_volume_below_limit"
+                ].format(
+                    _fmt_decimal(_total_fiat),
+                    offer.currency,
+                    _fmt_decimal(_min_dec),
+                    offer.currency,
+                    _fmt_decimal(_min_crypto),
+                    offer.crypto,
+                ),
+                show_alert=True,
+            )
+
     updated = await DExecute.update_crypto_limit(
         call.from_user.id, id_offer, new_min, new_max
     )
@@ -177,6 +208,24 @@ async def advertisement_limit_orders(message: types.Message, state: FSMContext):
                     max_limit, _currency
                 )
             )
+
+        elif offer.count is not None and offer.crypto_rates:
+            _total_fiat = Decimal(str(offer.count)) * Decimal(str(offer.crypto_rates))
+            _min_dec = Decimal(str(user_min_limit))
+            if _total_fiat < _min_dec:
+                _min_crypto = _min_dec / Decimal(str(offer.crypto_rates))
+                return await message.answer(
+                    _messages["message"][user.lang_code][
+                        "error_ad_volume_below_limit"
+                    ].format(
+                        _fmt_decimal(_total_fiat),
+                        _currency,
+                        _fmt_decimal(_min_dec),
+                        _currency,
+                        _fmt_decimal(_min_crypto),
+                        _crypto,
+                    )
+                )
 
     except Exception:
         logger.exception(

@@ -51,7 +51,29 @@ async def orders_history(lang_code, orders):
 async def order_view(lang_code, order, role):
     inline_markup = _MarkupBuilder(row_width=2)
     buttons = _messages["button"][lang_code]
-    if order.status == "created":
+    if order.status == "awaiting_seller":
+        # The offer owner (seller for sell offers, buyer for buy
+        # offers) accepts or rejects; the initiator may cancel.
+        acceptor_role = "buyer" if order.type_order == "buy" else "seller"
+        if role == acceptor_role:
+            inline_markup.add(
+                InlineKeyboardButton(
+                    text=buttons["accept_deal"],
+                    callback_data=f"acceptDeal_{order.id}",
+                ),
+                InlineKeyboardButton(
+                    text=buttons["reject_deal"],
+                    callback_data=f"rejectDeal_{order.id}",
+                ),
+            )
+        else:
+            inline_markup.add(
+                InlineKeyboardButton(
+                    text=buttons["cancel_deal"],
+                    callback_data=f"cancelOrder_{order.id}",
+                )
+            )
+    elif order.status == "created":
         if role == "buyer":
             inline_markup.add(
                 InlineKeyboardButton(
