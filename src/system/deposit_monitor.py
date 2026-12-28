@@ -295,7 +295,9 @@ async def _get_json(session, url, *, headers=None):
                 "deposit api %s -> HTTP %s", url.split("/")[2], response.status
             )
             return None
-        return await response.json()
+        # content_type=None: several chain APIs serve JSON bodies as
+        # text/plain; aiohttp would otherwise reject them outright.
+        return await response.json(content_type=None)
 
 
 def _tron_headers():
@@ -318,18 +320,29 @@ async def _get_text(session, url, *, headers=None):
         return await response.text()
 
 
+async def _get_int_text(session, url):
+    """Plain-integer response body (e.g. Esplora tip-height endpoints,
+    which return ``text/plain`` -- NOT JSON)."""
+    text = await _get_text(session, url)
+    if text is None:
+        return None
+    # Older/plain bodies may still arrive as a bare JSON number.
+    if isinstance(text, (int, float)):
+        return int(text)
+    try:
+        return int(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 async def _btc_tip_height(session):
-    tip = await _get_json(session, _BTC_TIP_URL)
-    return int(tip) if isinstance(tip, int) else None
+    # mempool.space /blocks/tip/height returns text/plain, not JSON;
+    # response.json() raises ContentTypeError on current aiohttp.
+    return await _get_int_text(session, _BTC_TIP_URL)
 
 
 async def _ltc_tip_height(session):
-    # litecoinspace.org returns the height as a plain integer body.
-    tip = await _get_text(session, _LTC_TIP_URL)
-    try:
-        return int(str(tip).strip())
-    except (TypeError, ValueError):
-        return None
+    return await _get_int_text(session, _LTC_TIP_URL)
 
 
 async def _eth_head_number(session):
