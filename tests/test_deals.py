@@ -130,7 +130,19 @@ class DealFlowTests(AsyncDbTestCase):
         )
         self.assertFalse(await DExecute.transition_order(order.id, 2, "cancel"))
 
+        # Coins cannot be sent before the seller marks receipt, and
+        # only the seller can do either step.
+        self.assertFalse(await DExecute.transition_order(order.id, 1, "send_coins"))
+        self.assertFalse(
+            await DExecute.transition_order(order.id, 2, "confirm_receipt")
+        )
         self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_receipt"))
+        mid = await DExecute.select_order(order.id)
+        self.assertEqual(mid.status, "receipt_confirmed")
+        self.assertEqual(await self._balance(user=2), None)
+        self.assertFalse(await DExecute.transition_order(order.id, 2, "send_coins"))
+
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "send_coins"))
         done = await DExecute.select_order(order.id)
         self.assertEqual(done.status, "completed")
         self.assertEqual(await self._balance(user=2), Decimal("0.4"))
@@ -166,6 +178,10 @@ class DealFlowTests(AsyncDbTestCase):
         self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
         self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_payment"))
         self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_receipt"))
+        self.assertEqual(
+            (await DExecute.select_order(order.id)).status, "receipt_confirmed"
+        )
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "send_coins"))
         self.assertEqual(await self._balance(user=1), Decimal("0.5"))
         self.assertEqual(await self._balance(user=2), Decimal("0.5"))
 
@@ -423,6 +439,7 @@ class DealFlowTests(AsyncDbTestCase):
         self.assertEqual((await DExecute.select_order(order.id)).status, "created")
         self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_payment"))
         self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_receipt"))
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "send_coins"))
         self.assertEqual(await self._balance(user=1), Decimal("0.5"))
 
     async def test_ad_volume_below_min_limit_rejected(self):
@@ -470,6 +487,93 @@ class DealFlowTests(AsyncDbTestCase):
         self.assertEqual(_fmt_decimal("100.00000000"), "100")
         self.assertEqual(_fmt_decimal("64.31660000"), "64.3166")
         self.assertEqual(_fmt_decimal("0.44298604"), "0.44298604")
+
+    async def test_dispute_from_receipt_confirmed(self):
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="drc1")
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_payment"))
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_receipt"))
+        # Buyer can still dispute after the receipt step; coins stay frozen.
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "dispute"))
+        self.assertFalse(await DExecute.transition_order(order.id, 1, "send_coins"))
+
+        resolved = await DExecute.resolve_dispute(order.id, "refund")
+        self.assertEqual(resolved.status, "cancelled")
+        self.assertEqual(await self._offer_count(ad_id), Decimal("1.0"))
+        self.assertEqual(await self._balance(user=2), None)
+
+    async def test_reviews_after_completion_and_counters(self):
+        await self._insert(Models.Users, id_user=1, lang_code="en", currency="RUB")
+        await self._insert(Models.Users, id_user=2, lang_code="en", currency="RUB")
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="rev1")
+
+        # Not completed yet: reviews are refused.
+        self.assertFalse(await DExecute.create_order_review(order.id, 2, 1))
+
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "confirm_payment"))
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "confirm_receipt"))
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "send_coins"))
+
+        async def counters(user_id):
+            pool = await dbsession.create_session_pool()
+            async with pool.begin() as session:
+                row = (
+                    await session.execute(
+                        select(Models.Users).where(Models.Users.id_user == user_id)
+                    )
+                ).scalar_one()
+                return (
+                    row.positive_reviews or 0,
+                    row.negative_reviews or 0,
+                )
+
+        self.assertFalse(await DExecute.has_order_review(order.id, 2))
+        # Strangers and invalid ratings cannot review.
+        self.assertFalse(await DExecute.create_order_review(order.id, 99, 1))
+        self.assertFalse(await DExecute.create_order_review(order.id, 2, 2))
+        self.assertFalse(await DExecute.create_order_review(order.id, 2, True))
+
+        self.assertTrue(
+            await DExecute.create_order_review(order.id, 2, 1, is_anonymous=True)
+        )
+        self.assertTrue(await DExecute.has_order_review(order.id, 2))
+        # One review per party per order.
+        self.assertFalse(await DExecute.create_order_review(order.id, 2, -1))
+        self.assertTrue(await DExecute.create_order_review(order.id, 1, -1))
+
+        self.assertEqual(await counters(1), (1, 0))
+        self.assertEqual(await counters(2), (0, 1))
+
+    async def test_order_keyboard_receipt_and_review_buttons(self):
+        from types import SimpleNamespace
+
+        from src.handlers.keyboards.deal_keyboards import order_view
+
+        def callbacks(markup):
+            return [btn.callback_data for row in markup.inline_keyboard for btn in row]
+
+        receipt = SimpleNamespace(id=9, status="receipt_confirmed", type_order="sell")
+        seller_markup = await order_view("en", receipt, "seller")
+        self.assertIn("sendCoins_9", callbacks(seller_markup))
+        self.assertNotIn("confirmReceipt_9", callbacks(seller_markup))
+        buyer_markup = await order_view("en", receipt, "buyer")
+        self.assertIn("disputeOrder_9", callbacks(buyer_markup))
+        self.assertNotIn("sendCoins_9", callbacks(buyer_markup))
+
+        completed = SimpleNamespace(id=7, status="completed", type_order="sell")
+        fresh_cb = callbacks(
+            await order_view("en", completed, "buyer", reviewed_by_me=False)
+        )
+        self.assertIn("reviewDeal_7", fresh_cb)
+        done_cb = callbacks(
+            await order_view("en", completed, "buyer", reviewed_by_me=True)
+        )
+        self.assertNotIn("reviewDeal_7", done_cb)
 
 
 if __name__ == "__main__":

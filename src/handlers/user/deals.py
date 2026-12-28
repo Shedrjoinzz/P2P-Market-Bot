@@ -21,7 +21,7 @@ from src.database.dbase import DExecute
 from src.database.model import parse_payment_ids
 from src.filters.filter import parse_finite_positive_float
 from src.handlers.keyboards import inline_keyboards as ikb
-from src.states.state import DealAccept, fsm_data
+from src.states.state import DealAccept, ReviewState, fsm_data
 from src.system.message_system import _messages
 from src.system.order_notifications import notify_order_event
 from src.system.timezones import format_user_datetime
@@ -112,6 +112,12 @@ async def _order_text(order, user_id, lang_code):
         hint_key = (
             "order_hint_seller_paid" if role == "seller" else "order_hint_buyer_paid"
         )
+    elif order.status == "receipt_confirmed":
+        hint_key = (
+            "order_hint_seller_receipt_confirmed"
+            if role == "seller"
+            else "order_hint_buyer_receipt_confirmed"
+        )
     elif order.status == "disputed":
         hint_key = "order_hint_disputed"
     else:
@@ -148,7 +154,14 @@ async def _order_text(order, user_id, lang_code):
 
 async def _show_order(call, order, user_id, lang_code, alert=None):
     text = await _order_text(order, user_id, lang_code)
-    markup = await ikb.order_view(lang_code, order, _role(order, user_id))
+    reviewed = (
+        await DExecute.has_order_review(order.id, user_id)
+        if order.status == "completed"
+        else False
+    )
+    markup = await ikb.order_view(
+        lang_code, order, _role(order, user_id), reviewed_by_me=reviewed
+    )
     try:
         await call.message.edit_text(text, reply_markup=markup)
     except exceptions.TelegramBadRequest:
@@ -431,7 +444,8 @@ async def _transition(call: types.CallbackQuery, action: str, alert_key: str):
         "accept": (counterparty_id, "notify_deal_accepted"),
         "reject": (counterparty_id, "notify_deal_cancelled"),
         "confirm_payment": (fresh.seller_id, "notify_payment_confirmed"),
-        "confirm_receipt": (fresh.buyer_id, "notify_deal_completed"),
+        "confirm_receipt": (fresh.buyer_id, "notify_receipt_confirmed"),
+        "send_coins": (fresh.buyer_id, "notify_deal_completed"),
         "cancel": (counterparty_id, "notify_deal_cancelled"),
         "dispute": (counterparty_id, "notify_dispute_opened"),
     }
@@ -452,14 +466,72 @@ async def call_reject_deal(call: types.CallbackQuery):
     await _transition(call, "reject", "cancel_deal_alert")
 
 
+async def _order_for_prompt(call, expected_role):
+    """Load the order scoped to the caller for a confirmation screen.
+
+    Returns (order, lang_code, messages) or (None, lang_code, messages)
+    after answering with an alert when the caller may not proceed.
+    """
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    try:
+        order_id = int(call.data.split("_")[1])
+    except ValueError:
+        await call.answer(messages["order_not_found"], show_alert=True)
+        return None, lang_code, messages
+    order = await DExecute.select_order(order_id, id_user=call.from_user.id)
+    if order is None:
+        await call.answer(messages["order_not_found"], show_alert=True)
+        return None, lang_code, messages
+    if _role(order, call.from_user.id) != expected_role:
+        await call.answer(messages["error_deal_state"], show_alert=True)
+        return None, lang_code, messages
+    return order, lang_code, messages
+
+
 @router.callback_query(F.data.startswith("confirmPayment_"))
+async def call_confirm_payment_ask(call: types.CallbackQuery):
+    order, lang_code, messages = await _order_for_prompt(call, "buyer")
+    if order is None:
+        return
+    await call.message.edit_text(
+        messages["confirm_payment_prompt"],
+        reply_markup=await ikb.confirm_action_view(
+            lang_code,
+            order.id,
+            "confirm_payment_final",
+            f"confirmPaymentYes_{order.id}",
+        ),
+    )
+
+
+@router.callback_query(F.data.startswith("confirmPaymentYes_"))
 async def call_confirm_payment(call: types.CallbackQuery):
     await _transition(call, "confirm_payment", "payment_confirmed_alert")
 
 
 @router.callback_query(F.data.startswith("confirmReceipt_"))
 async def call_confirm_receipt(call: types.CallbackQuery):
-    await _transition(call, "confirm_receipt", "deal_completed_alert")
+    await _transition(call, "confirm_receipt", "receipt_confirmed_alert")
+
+
+@router.callback_query(F.data.startswith("sendCoins_"))
+async def call_send_coins_ask(call: types.CallbackQuery):
+    order, lang_code, messages = await _order_for_prompt(call, "seller")
+    if order is None:
+        return
+    await call.message.edit_text(
+        messages["send_coins_prompt"],
+        reply_markup=await ikb.confirm_action_view(
+            lang_code, order.id, "send_coins", f"sendCoinsYes_{order.id}"
+        ),
+    )
+
+
+@router.callback_query(F.data.startswith("sendCoinsYes_"))
+async def call_send_coins(call: types.CallbackQuery):
+    await _transition(call, "send_coins", "deal_completed_alert")
 
 
 @router.callback_query(F.data.startswith("cancelOrder_"))
@@ -470,3 +542,95 @@ async def call_cancel_order(call: types.CallbackQuery):
 @router.callback_query(F.data.startswith("disputeOrder_"))
 async def call_dispute_order(call: types.CallbackQuery):
     await _transition(call, "dispute", "dispute_opened_alert")
+
+
+def _parse_order_id(call) -> int | None:
+    try:
+        return int(call.data.split("_")[1])
+    except (ValueError, IndexError):
+        return None
+
+
+@router.callback_query(F.data.startswith("reviewDeal_"))
+async def call_review_deal(call: types.CallbackQuery, state: FSMContext):
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    order_id = _parse_order_id(call)
+    order = (
+        await DExecute.select_order(order_id, id_user=call.from_user.id)
+        if order_id is not None
+        else None
+    )
+    if order is None:
+        return await call.answer(messages["order_not_found"], show_alert=True)
+    if order.status != "completed":
+        return await call.answer(messages["error_deal_state"], show_alert=True)
+    if await DExecute.has_order_review(order.id, call.from_user.id):
+        return await call.answer(messages["review_already_alert"], show_alert=True)
+
+    await state.set_state(ReviewState.choose.state)
+    async with fsm_data(state) as data:
+        data["order_id"] = order.id
+        data["anonymous"] = False
+    await call.message.edit_text(
+        messages["review_screen_text"],
+        reply_markup=await ikb.review_keyboard(lang_code, order.id, False),
+    )
+
+
+@router.callback_query(F.data.startswith("reviewAnon_"))
+async def call_review_anon(call: types.CallbackQuery, state: FSMContext):
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    order_id = _parse_order_id(call)
+    if order_id is None:
+        return await call.answer(messages["order_not_found"], show_alert=True)
+
+    async with fsm_data(state) as data:
+        anonymous = not bool(data.get("anonymous", False))
+        data["anonymous"] = anonymous
+    await call.message.edit_text(
+        messages["review_screen_text"],
+        reply_markup=await ikb.review_keyboard(lang_code, order_id, anonymous),
+    )
+
+
+async def _submit_review(call: types.CallbackQuery, state: FSMContext, rating: int):
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    order_id = _parse_order_id(call)
+    if order_id is None:
+        return await call.answer(messages["order_not_found"], show_alert=True)
+
+    async with fsm_data(state) as data:
+        anonymous = bool(data.get("anonymous", False))
+    ok = await DExecute.create_order_review(
+        order_id, call.from_user.id, rating, anonymous
+    )
+    await state.clear()
+    if not ok:
+        return await call.answer(messages["review_already_alert"], show_alert=True)
+
+    order = await DExecute.select_order(order_id, id_user=call.from_user.id)
+    if order is None:
+        return await call.answer(messages["order_not_found"], show_alert=True)
+    await _show_order(
+        call,
+        order,
+        call.from_user.id,
+        lang_code,
+        alert=messages["review_submitted_alert"],
+    )
+
+
+@router.callback_query(F.data.startswith("reviewPos_"))
+async def call_review_positive(call: types.CallbackQuery, state: FSMContext):
+    await _submit_review(call, state, 1)
+
+
+@router.callback_query(F.data.startswith("reviewNeg_"))
+async def call_review_negative(call: types.CallbackQuery, state: FSMContext):
+    await _submit_review(call, state, -1)

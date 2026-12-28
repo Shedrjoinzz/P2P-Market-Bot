@@ -81,6 +81,10 @@ class DealAccept(StatesGroup):
     amount = State()
 
 
+class ReviewState(StatesGroup):
+    choose = State()
+
+
 class Withdraw(StatesGroup):
     amount = State()
     address = State()
