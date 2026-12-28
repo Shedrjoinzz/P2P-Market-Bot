@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import bindparam, delete, func, insert, select, update
+from sqlalchemy import bindparam, delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.system import check_crypto
@@ -431,6 +431,35 @@ class AdsRepo:
                     .values(advertisement=status_offer)
                 )
                 await session.commit()
+            finally:
+                await session.aclose()
+
+    async def resume_user_trades(id_user: int) -> int:
+        """Reactivate every paused offer owned by ``id_user``.
+
+        Offers taken off publication (``advertisement`` false) are
+        published again and the legacy trading flag (``status``) is
+        switched back on, so the market menu's active/total counter
+        matches what the listings show. Returns how many offers were
+        changed. No balance moves: sell-offer escrow was already
+        debited at creation and stays reserved while an offer is off.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Advertisement)
+                    .where(
+                        Models.Advertisement.id_user == id_user,
+                        or_(
+                            Models.Advertisement.advertisement.is_not(True),
+                            Models.Advertisement.status.is_not(True),
+                        ),
+                    )
+                    .values(advertisement=True, status=True)
+                )
+                await session.commit()
+                return result.rowcount or 0
             finally:
                 await session.aclose()
 
