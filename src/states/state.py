@@ -122,3 +122,8 @@ class InvoiceEdit(StatesGroup):
 class Onboarding(StatesGroup):
     language = State()
     terms = State()
+
+
+class P2PProfile(StatesGroup):
+    username = State()
+    blacklist_add = State()

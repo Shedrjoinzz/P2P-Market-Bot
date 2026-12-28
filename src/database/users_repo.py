@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -50,6 +51,18 @@ from .model import (
 
 logger = logging.getLogger(__name__)
 
+_P2P_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+
+
+def normalize_p2p_username(value) -> str | None:
+    """Validate a public P2P username: 5-32 chars, Latin letters,
+    digits and underscore, starting with a letter (leading "@" is
+    stripped). Returns the normalized name or None when invalid."""
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip().lstrip("@")
+    return candidate if _P2P_USERNAME_RE.match(candidate) else None
+
 
 class UsersRepo:
     """See module docstring; methods are plain functions on the class (called via the DExecute facade)."""
@@ -92,6 +105,7 @@ class UsersRepo:
                             getattr(user, "timezone", None),
                             fallback=default_timezone_for_lang(user.lang_code),
                         ),
+                        getattr(user, "p2p_username", None),
                     )
             finally:
                 await session.aclose()
@@ -466,5 +480,105 @@ class UsersRepo:
                 changed = result.rowcount == 1
                 await session.commit()
                 return changed
+            finally:
+                await session.aclose()
+
+    async def set_p2p_username(id_user: int, username) -> str:
+        """Set the public P2P username. Returns "ok", "invalid",
+        "taken" (another user holds the name) or "missing"."""
+        normalized = normalize_p2p_username(username)
+        if normalized is None:
+            return "invalid"
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(p2p_username=normalized)
+                )
+                if result.rowcount == 0:
+                    return "missing"
+                await session.commit()
+                return "ok"
+            except IntegrityError:
+                return "taken"
+            finally:
+                await session.aclose()
+
+    async def add_user_to_blacklist(blocker_id: int, blocked_id: int) -> str:
+        """Block a trader. Returns "ok", "self", "not_found" or
+        "already" (the pair is already on the list)."""
+        try:
+            blocker_id = int(blocker_id)
+            blocked_id = int(blocked_id)
+        except (TypeError, ValueError):
+            return "not_found"
+        if blocker_id == blocked_id:
+            return "self"
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                users_result = await session.execute(
+                    select(Models.Users.id_user).where(
+                        Models.Users.id_user.in_([blocker_id, blocked_id])
+                    )
+                )
+                found = set(users_result.scalars().all())
+                if blocker_id not in found or blocked_id not in found:
+                    return "not_found"
+                await session.execute(
+                    insert(Models.UserBlacklist).values(
+                        blocker_id=blocker_id, blocked_id=blocked_id
+                    )
+                )
+                await session.commit()
+                return "ok"
+            except IntegrityError:
+                return "already"
+            finally:
+                await session.aclose()
+
+    async def remove_user_from_blacklist(blocker_id: int, blocked_id: int) -> bool:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    delete(Models.UserBlacklist).where(
+                        Models.UserBlacklist.blocker_id == blocker_id,
+                        Models.UserBlacklist.blocked_id == blocked_id,
+                    )
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def select_user_blacklist(blocker_id: int) -> list:
+        """Blocked Telegram ids for the user, oldest first."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.UserBlacklist.blocked_id)
+                    .where(Models.UserBlacklist.blocker_id == blocker_id)
+                    .order_by(Models.UserBlacklist.id)
+                )
+                return [int(value) for value in result.scalars().all()]
+            finally:
+                await session.aclose()
+
+    async def is_user_blacklisted(blocker_id: int, blocked_id: int) -> bool:
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.UserBlacklist.id).where(
+                        Models.UserBlacklist.blocker_id == blocker_id,
+                        Models.UserBlacklist.blocked_id == blocked_id,
+                    )
+                )
+                return result.scalar_one_or_none() is not None
             finally:
                 await session.aclose()

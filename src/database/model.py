@@ -36,6 +36,7 @@ class UserInfo(NamedTuple):
     currency: str | None
     lang_code: str | None
     timezone: str | None = None
+    p2p_username: str | None = None
 
 
 class BanInfo(NamedTuple):
@@ -287,9 +288,25 @@ class Models:
         # IANA zone name used to render times for this user ("UTC" for
         # accounts that predate the setting / never picked one).
         timezone = Column(Text, nullable=False, default="UTC", server_default="UTC")
+        # Optional public P2P profile username (no leading @).
+        p2p_username = Column(Text, unique=True, index=True)
         # Moment the user accepted the terms during onboarding
         # (NULL for accounts registered before onboarding existed).
         terms_accepted_at = Column(DateTime(timezone=True), nullable=True)
+
+    class UserBlacklist(Base):
+        """One trader blocking another in P2P Market."""
+
+        __tablename__ = "user_blacklist"
+        id = Column(Integer, primary_key=True)
+        blocker_id = Column(BigInteger, nullable=False, index=True)
+        blocked_id = Column(BigInteger, nullable=False, index=True)
+        created_at = Column(
+            DateTime(timezone=True), server_default=func.now(), nullable=False
+        )
+        __table_args__ = (
+            UniqueConstraint("blocker_id", "blocked_id", name="uq_user_blacklist_pair"),
+        )
 
     class RefSystem(Base):
         __tablename__ = "ref_system"
