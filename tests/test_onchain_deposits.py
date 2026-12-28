@@ -458,6 +458,58 @@ class TonParserTests(unittest.TestCase):
         self.assertEqual(monitor.parse_ton_incoming(payload, "garbage"), [])
 
 
+class TipHeightTests(unittest.IsolatedAsyncioTestCase):
+    """Regression: Esplora tip-height endpoints return text/plain
+    integers, not JSON. Parsing them via response.json() raises
+    ContentTypeError on current aiohttp and kills the whole deposit
+    monitor cycle before any address is processed."""
+
+    class _FakeResponse:
+        def __init__(self, body, status=200):
+            self._body = body
+            self.status = status
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def text(self):
+            return self._body
+
+        async def json(self, content_type=None):
+            raise AssertionError("tip height must not be parsed as JSON")
+
+    class _FakeSession:
+        def __init__(self, body, status=200):
+            self._body = body
+            self._status = status
+            self.urls = []
+
+        def get(self, url, headers=None, timeout=None):
+            self.urls.append(url)
+            return TipHeightTests._FakeResponse(self._body, self._status)
+
+    async def test_btc_tip_height_parses_plain_text(self):
+        session = self._FakeSession("912345\n")
+        self.assertEqual(await monitor._btc_tip_height(session), 912345)
+        self.assertIn("mempool.space", session.urls[0])
+
+    async def test_ltc_tip_height_parses_plain_text(self):
+        session = self._FakeSession("2900000")
+        self.assertEqual(await monitor._ltc_tip_height(session), 2900000)
+        self.assertIn("litecoinspace.org", session.urls[0])
+
+    async def test_tip_height_garbage_or_http_error_is_none(self):
+        self.assertIsNone(
+            await monitor._btc_tip_height(self._FakeSession("not-a-number"))
+        )
+        self.assertIsNone(
+            await monitor._ltc_tip_height(self._FakeSession("x", status=503))
+        )
+
+
 class EthMonitorTests(AsyncDbTestCase):
     async def test_process_eth_credits_native_and_erc20(self):
         from types import SimpleNamespace
