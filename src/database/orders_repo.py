@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import bindparam, delete, func, insert, select, update
+from sqlalchemy import and_, bindparam, delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.system import check_crypto
@@ -123,6 +123,28 @@ class OrdersRepo:
                         "create_order rejected: actor %s owns offer %s",
                         actor_id,
                         offer_id,
+                    )
+                    return None
+
+                blacklist_res = await session.execute(
+                    select(Models.UserBlacklist.id).where(
+                        or_(
+                            and_(
+                                Models.UserBlacklist.blocker_id == buyer_id,
+                                Models.UserBlacklist.blocked_id == seller_id,
+                            ),
+                            and_(
+                                Models.UserBlacklist.blocker_id == seller_id,
+                                Models.UserBlacklist.blocked_id == buyer_id,
+                            ),
+                        )
+                    )
+                )
+                if blacklist_res.scalar_one_or_none() is not None:
+                    logger.warning(
+                        "create_order rejected: %s and %s are blacklisted",
+                        buyer_id,
+                        seller_id,
                     )
                     return None
 

@@ -85,6 +85,11 @@ from .notification_keyboards import (
     notifications_menu_keyboard,
     notifications_referrals_keyboard,
 )
+from .p2p_profile_keyboards import (
+    p2p_blacklist_keyboard,
+    p2p_profile_back_keyboard,
+    p2p_profile_keyboard,
+)
 from .payment_keyboards import (
     cancel_edit_payment,
     is_delete_payment,
@@ -167,6 +172,9 @@ __all__ = [
     "notifications_general_keyboard",
     "notifications_menu_keyboard",
     "notifications_referrals_keyboard",
+    "p2p_blacklist_keyboard",
+    "p2p_profile_back_keyboard",
+    "p2p_profile_keyboard",
     "market_payment_currency",
     "market_sell",
     "offers",
