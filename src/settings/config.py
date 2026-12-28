@@ -97,8 +97,9 @@ ADMIN_IDS: set[int] = _parse_admin_ids()
 REDIS_URL: str | None = os.getenv("REDIS_URL", "").strip() or None
 
 # Optional BIP39 mnemonic (empty passphrase) for HD on-chain deposit
-# addresses (BTC BIP84, USDT on TRON/ETH, ETH). Unset — on-chain
-# deposits disabled, users fall back to manual deposits via support.
+# addresses (BTC/LTC BIP84, USDT on TRON/ETH, ETH, GRAM on TON).
+# Unset — on-chain deposits disabled, users fall back to manual
+# deposits via support.
 # Use a fresh dedicated phrase for this bot only; NEVER commit a real
 # phrase, send it in a chat, or use a public example/test phrase.
 # Restrict access to the server .env and keep an offline backup.
@@ -106,6 +107,10 @@ HD_WALLET_SEED: str | None = os.getenv("HD_WALLET_SEED", "").strip() or None
 
 # Optional TronGrid API key: raises the deposit monitor's rate limits.
 TRONGRID_API_KEY: str | None = os.getenv("TRONGRID_API_KEY", "").strip() or None
+
+# Optional Toncenter API key (X-API-Key header): raises the GRAM/TON
+# deposit monitor's rate limits (1 RPS without a key).
+TONCENTER_API_KEY: str | None = os.getenv("TONCENTER_API_KEY", "").strip() or None
 
 # Ethereum JSON-RPC endpoint for head-block lookups (deposit monitor
 # history comes from the keyless Blockscout API). Override with a
@@ -118,6 +123,12 @@ ETH_RPC_URL: str = (
 DEPOSIT_CONFIRMATIONS_BTC = 3
 DEPOSIT_CONFIRMATIONS_TRON = 20
 DEPOSIT_CONFIRMATIONS_ETH = 12
+DEPOSIT_CONFIRMATIONS_LTC = 12
+
+# GRAM (TON) finality is ~seconds, so deposits credit by age instead
+# of a block count: a transfer seen in the Toncenter index must be at
+# least this many seconds old before it credits.
+DEPOSIT_MIN_AGE_TON_SECONDS = 60
 
 # Instant withdrawals from the hot wallet (see withdrawal_worker).
 # Disabled by default: enable only after funding the hot addresses
@@ -134,11 +145,13 @@ WITHDRAW_FEES: dict = {
     ("USDT", "TRON"): Decimal("0.1"),
     ("ETH", "ETH"): Decimal("0.00042"),
     ("USDT", "ETH"): Decimal("1.0"),
+    ("LTC", "LTC"): Decimal("0.001"),
 }
 WITHDRAW_MIN: dict = {
     "BTC": Decimal("0.0003"),
     "USDT": Decimal("1"),
     "ETH": Decimal("0.002"),
+    "LTC": Decimal("0.01"),
 }
 
 # P2P Market commission percents shown in Settings -> Fees and limits.
@@ -157,6 +170,7 @@ SWEEPS_ENABLED: bool = os.getenv("SWEEPS_ENABLED", "").strip().lower() == "true"
 SWEEP_MIN_BTC: Decimal = Decimal(os.getenv("SWEEP_MIN_BTC", "0.001"))
 SWEEP_MIN_USDT: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT", "50"))
 SWEEP_MIN_ETH: Decimal = Decimal(os.getenv("SWEEP_MIN_ETH", "0.02"))
+SWEEP_MIN_LTC: Decimal = Decimal(os.getenv("SWEEP_MIN_LTC", "0.1"))
 SWEEP_INTERVAL_SECONDS: int = int(os.getenv("SWEEP_INTERVAL_SECONDS", "3600"))
 
 

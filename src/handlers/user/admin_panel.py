@@ -207,11 +207,11 @@ async def _wallets_view(lang_code: str):
     else:
         hot = "\n".join(
             f"{coin}/{network}: <code>{wallet.hot_address(coin, network)}</code>"
-            for coin, network in coin_registry.ROUTES
+            for coin, network in coin_registry.WALLET_ROUTES
         )
         main = "\n".join(
             f"{coin}/{network}: <code>{wallet.main_address(coin, network)}</code>"
-            for coin, network in coin_registry.ROUTES
+            for coin, network in coin_registry.WALLET_ROUTES
         )
         text = f"{messages['hot_wallet_title']}\n{hot}\n\n{messages['main_wallet_title']}\n{main}"
     return text, _markup([_back_row(lang_code)])

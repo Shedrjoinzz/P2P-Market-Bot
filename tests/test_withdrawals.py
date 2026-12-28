@@ -32,6 +32,8 @@ MNEMONIC = (
 TRON_DEST = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH"
 BTC_DEST = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
 ETH_DEST = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+LTC_DEST = "ltc1qjmxnz78nmc8nq77wuxh25n2es7rzm5c2rkk4wh"
+GRAM_DEST = "UQDxAUFadQXDd3EXGa3TLF_EF66gMc9h3_aZ0j0zXNoIYUCc"
 USER_ID = 910002
 
 
@@ -61,9 +63,32 @@ class HotWalletTests(unittest.TestCase):
             self.wallet.hot_address("ETH", "ETH"),
             self.wallet.address("ETH", "ETH", 0),
         )
+        self.assertNotEqual(
+            self.wallet.hot_address("LTC", "LTC"),
+            self.wallet.address("LTC", "LTC", 0),
+        )
+        self.assertNotEqual(
+            self.wallet.hot_address("GRAM", "TON"),
+            self.wallet.address("GRAM", "TON", 0),
+        )
 
     def test_hot_addresses_valid_and_privkeys_in_range(self):
-        for coin, network in (("BTC", "BTC"), ("USDT", "TRON"), ("ETH", "ETH")):
+        for coin, network in (
+            ("BTC", "BTC"),
+            ("LTC", "LTC"),
+            ("USDT", "TRON"),
+            ("ETH", "ETH"),
+            ("GRAM", "TON"),
+        ):
+            if network == "TON":
+                # GRAM keys are Ed25519 seeds, not secp256k1 scalars.
+                self.assertEqual(len(self.wallet.ton_hot_privkey()), 32)
+                self.assertTrue(
+                    chain_signing.validate_address(
+                        network, self.wallet.hot_address(coin, network)
+                    )
+                )
+                continue
             priv = self.wallet.hot_privkey(network)
             self.assertTrue(0 < priv < wallet_hd._N)
             self.assertTrue(
@@ -114,6 +139,25 @@ class AddressValidationTests(unittest.TestCase):
         self.assertFalse(chain_signing.validate_address("ETH", "0xZZZ"))
         self.assertFalse(chain_signing.validate_address("ETH", ETH_DEST[2:]))
 
+    def test_ltc_validation(self):
+        self.assertTrue(chain_signing.validate_address("LTC", LTC_DEST))
+        legacy = wallet_hd._base58check(b"\x30" + bytes(range(20)))
+        self.assertTrue(legacy.startswith("L"))
+        self.assertTrue(chain_signing.validate_address("LTC", legacy))
+        corrupted = LTC_DEST[:-1] + ("q" if LTC_DEST[-1] != "q" else "p")
+        self.assertFalse(chain_signing.validate_address("LTC", corrupted))
+        # A BTC address is not a Litecoin address (different HRP).
+        self.assertFalse(chain_signing.validate_address("LTC", BTC_DEST))
+
+    def test_ton_validation(self):
+        self.assertTrue(chain_signing.validate_address("TON", GRAM_DEST))
+        raw = wallet_hd.ton_address_to_raw(GRAM_DEST)
+        self.assertTrue(chain_signing.validate_address("TON", f"0:{raw[1].hex()}"))
+        bounceable = wallet_hd.ton_user_friendly_address(raw[1], 0, bounceable=True)
+        self.assertTrue(chain_signing.validate_address("TON", bounceable))
+        self.assertFalse(chain_signing.validate_address("TON", GRAM_DEST[:-1] + "A"))
+        self.assertFalse(chain_signing.validate_address("TON", "UQinvalid"))
+
     def test_unknown_network_rejected(self):
         self.assertFalse(chain_signing.validate_address("DOGE", "whatever"))
 
@@ -129,6 +173,24 @@ class AddressValidationTests(unittest.TestCase):
         self.assertEqual(
             script.hex(),
             "76a91462e907b15cbf27d5425399ebf6f0fb50ebb88f1888ac",
+        )
+
+    def test_ltc_scriptpubkey(self):
+        _hrp, _version, program = chain_signing._bech32_decode(LTC_DEST)
+        self.assertEqual(
+            chain_signing.btc_address_to_scriptpubkey(LTC_DEST, "LTC").hex(),
+            "0014" + program.hex(),
+        )
+        legacy = wallet_hd._base58check(b"\x30" + bytes(range(20)))
+        self.assertEqual(
+            chain_signing.btc_address_to_scriptpubkey(legacy, "LTC").hex(),
+            "76a914" + bytes(range(20)).hex() + "88ac",
+        )
+        p2sh = wallet_hd._base58check(b"\x32" + bytes(range(20)))
+        self.assertTrue(p2sh.startswith("M"))
+        self.assertEqual(
+            chain_signing.btc_address_to_scriptpubkey(p2sh, "LTC").hex(),
+            "a914" + bytes(range(20)).hex() + "87",
         )
 
 
@@ -163,6 +225,23 @@ class BtcTxBuildingTests(unittest.TestCase):
                 40000,
                 10,
             )
+
+
+class LtcTxBuildingTests(unittest.TestCase):
+    def test_build_and_verify_ltc(self):
+        wallet = wallet_hd.HdWallet(MNEMONIC)
+        priv = wallet.hot_privkey("LTC")
+        built = chain_signing.build_btc_tx(
+            priv,
+            [{"txid": "aa" * 32, "vout": 0, "value": 500000000}],
+            LTC_DEST,
+            100000000,
+            10,
+            dest_network="LTC",
+        )
+        self.assertEqual(len(built["inputs"]), 1)
+        for digest, r, s in built["signatures"]:
+            self.assertTrue(_ecdsa_verify(priv, digest, r, s))
 
 
 class EthTxBuildingTests(unittest.TestCase):
@@ -224,9 +303,13 @@ class FeeConfigTests(unittest.TestCase):
         self.assertEqual(WITHDRAW_FEES[("USDT", "TRON")], Decimal("0.1"))
         self.assertEqual(WITHDRAW_FEES[("ETH", "ETH")], Decimal("0.00042"))
         self.assertEqual(WITHDRAW_FEES[("USDT", "ETH")], Decimal("1.0"))
+        self.assertEqual(WITHDRAW_FEES[("LTC", "LTC")], Decimal("0.001"))
+        self.assertNotIn(("GRAM", "TON"), WITHDRAW_FEES)  # deposit-only
         self.assertGreater(WITHDRAW_MIN["BTC"], WITHDRAW_FEES[("BTC", "BTC")])
         self.assertEqual(WITHDRAW_MIN["USDT"], Decimal("1"))
         self.assertEqual(WITHDRAW_MIN["ETH"], Decimal("0.002"))
+        self.assertEqual(WITHDRAW_MIN["LTC"], Decimal("0.01"))
+        self.assertGreater(WITHDRAW_MIN["LTC"], WITHDRAW_FEES[("LTC", "LTC")])
 
 
 class WithdrawalRepoTests(AsyncDbTestCase):
@@ -305,7 +388,12 @@ class UiWiringTests(unittest.TestCase):
         }
         self.assertEqual(
             callbacks,
-            {"withdraw_coin_BTC", "withdraw_coin_USDT", "withdraw_coin_ETH"},
+            {
+                "withdraw_coin_BTC",
+                "withdraw_coin_USDT",
+                "withdraw_coin_ETH",
+                "withdraw_coin_LTC",
+            },
         )
         net_callbacks = {
             b.callback_data

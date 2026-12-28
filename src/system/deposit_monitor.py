@@ -3,11 +3,14 @@
 Runs as a background loop next to the price/expiry loops. Each cycle
 it checks every known deposit address:
 
-- BTC (mempool.space): sum vouts paying the address per tx;
-  confirmations = tip_height - block_height + 1.
+- BTC (mempool.space) / LTC (litecoinspace.org): sum vouts paying
+  the address per tx; confirmations = tip_height - block_height + 1.
 - USDT/TRON (TronGrid): incoming TRC-20 transfers of the USDT
   contract; confirmations from gettransactioninfobyid blockNumber
   vs the current head block.
+- GRAM/TON (Toncenter v3): native transfers whose in_msg pays the
+  address; TON finality is seconds-fast, so a transfer credits once
+  it is at least DEPOSIT_MIN_AGE_TON_SECONDS old.
 
 Detected transfers are recorded (idempotent by txid) and credited
 exactly once by the DB layer once they reach the confirmation
@@ -17,7 +20,10 @@ or other users' deposits.
 """
 
 import asyncio
+import base64
 import logging
+import re
+import time
 from decimal import Decimal
 
 import aiohttp
@@ -28,10 +34,14 @@ from src.database.dbase import DExecute
 from src.settings.config import (
     DEPOSIT_CONFIRMATIONS_BTC,
     DEPOSIT_CONFIRMATIONS_ETH,
+    DEPOSIT_CONFIRMATIONS_LTC,
     DEPOSIT_CONFIRMATIONS_TRON,
+    DEPOSIT_MIN_AGE_TON_SECONDS,
     ETH_RPC_URL,
+    TONCENTER_API_KEY,
     TRONGRID_API_KEY,
 )
+from src.system import wallet_hd
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -46,6 +56,11 @@ _TRON_TXS_URL = "https://api.trongrid.io/v1/accounts/{address}/transactions/trc2
 _TRON_TX_INFO_URL = "https://api.trongrid.io/wallet/gettransactioninfobyid"
 USDT_TRON_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 _ETH_BLOCKSCOUT_URL = "https://eth.blockscout.com/api/v2"
+_LTC_TIP_URL = "https://litecoinspace.org/api/blocks/tip/height"
+_LTC_TXS_URL = "https://litecoinspace.org/api/address/{address}/txs"
+_TON_TXS_URL = (
+    "https://toncenter.com/api/v3/transactions?account={address}&limit=50&sort=desc"
+)
 USDT_ETH_CONTRACT = "0xdAC17F958D2ee523a220620699459007C13D8313"
 
 
@@ -67,6 +82,12 @@ def parse_btc_incoming(txs, address):
         block_height = status.get("block_height") if status.get("confirmed") else None
         out.append((tx.get("txid"), Decimal(total_sat) / Decimal(10**8), block_height))
     return out
+
+
+def parse_ltc_incoming(txs, address):
+    """[(txid, amount_ltc, block_height|None)] -- litecoinspace.org
+    returns the same Esplora-shaped payload as mempool.space."""
+    return parse_btc_incoming(txs, address)
 
 
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -192,6 +213,76 @@ def parse_erc20_incoming(payload, address, contract):
     return out
 
 
+# -- TON (GRAM) parsing -------------------------------------------------------
+
+
+def _ton_target_hex(address):
+    """Lowercase raw account-id hex for a TON address, or None."""
+    parsed = wallet_hd.ton_address_to_raw(address)
+    if parsed is None or parsed[0] != 0:
+        return None
+    return parsed[1].hex()
+
+
+def _ton_same_address(candidate, target_hex) -> bool:
+    if not isinstance(candidate, str) or not candidate:
+        return False
+    parsed = wallet_hd.ton_address_to_raw(candidate)
+    return parsed is not None and parsed[0] == 0 and parsed[1].hex() == target_hex
+
+
+def _ton_tx_hash_hex(tx) -> str | None:
+    """Stable txid hex from a Toncenter v3 transaction hash field."""
+    raw = tx.get("hash")
+    if not isinstance(raw, str) or not raw:
+        return None
+    if re.fullmatch(r"[0-9a-fA-F]{64}", raw):
+        return raw.lower()
+    try:
+        decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    except Exception:
+        return raw
+    return decoded.hex() if decoded else raw
+
+
+def parse_ton_incoming(payload, address):
+    """[(txid_hex, amount_gram, utime|None)] native transfers TO address.
+
+    A deposit is a transaction on the monitored account whose inbound
+    message destination is that account and carries a positive native
+    value (nanograms). Aborted transactions never credit. The third
+    element is the transaction unix time (TON credits by age).
+    """
+    target = _ton_target_hex(address)
+    if target is None:
+        return []
+    out = []
+    for tx in (payload or {}).get("transactions", []):
+        account = tx.get("account")
+        if account and not _ton_same_address(account, target):
+            continue
+        description = tx.get("description") or {}
+        if description.get("aborted"):
+            continue
+        msg = tx.get("in_msg") or {}
+        if not _ton_same_address(msg.get("destination"), target):
+            continue
+        try:
+            value = int(msg.get("value") or 0)
+        except (TypeError, ValueError):
+            continue
+        if value <= 0:
+            continue
+        utime = tx.get("utime") or tx.get("now")
+        try:
+            utime = int(utime) if utime is not None else None
+        except (TypeError, ValueError):
+            utime = None
+        txid = _ton_tx_hash_hex(tx) or f"lt:{tx.get('lt')}"
+        out.append((txid, Decimal(value) / Decimal(10**9), utime))
+    return out
+
+
 # -- chain API helpers ------------------------------------------------------
 
 
@@ -211,9 +302,34 @@ def _tron_headers():
     return {"TRON-PRO-API-KEY": TRONGRID_API_KEY} if TRONGRID_API_KEY else None
 
 
+def _ton_headers():
+    return {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else None
+
+
+async def _get_text(session, url, *, headers=None):
+    async with session.get(
+        url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)
+    ) as response:
+        if response.status != 200:
+            logger.debug(
+                "deposit api %s -> HTTP %s", url.split("/")[2], response.status
+            )
+            return None
+        return await response.text()
+
+
 async def _btc_tip_height(session):
     tip = await _get_json(session, _BTC_TIP_URL)
     return int(tip) if isinstance(tip, int) else None
+
+
+async def _ltc_tip_height(session):
+    # litecoinspace.org returns the height as a plain integer body.
+    tip = await _get_text(session, _LTC_TIP_URL)
+    try:
+        return int(str(tip).strip())
+    except (TypeError, ValueError):
+        return None
 
 
 async def _eth_head_number(session):
@@ -293,6 +409,36 @@ async def _process_btc(session, id_user, address, tip_height):
             await _credit_and_notify(row_id)
 
 
+async def _process_ltc(session, id_user, address, tip_height):
+    txs = await _get_json(session, _LTC_TXS_URL.format(address=address))
+    for txid, amount, block_height in parse_ltc_incoming(txs, address):
+        if not txid:
+            continue
+        row_id = await DExecute.record_deposit_tx(
+            txid, "LTC", "LTC", address, id_user, amount
+        )
+        if row_id is None or block_height is None or tip_height is None:
+            continue
+        if tip_height - block_height + 1 >= DEPOSIT_CONFIRMATIONS_LTC:
+            await _credit_and_notify(row_id)
+
+
+async def _process_ton(session, id_user, address):
+    payload = await _get_json(
+        session, _TON_TXS_URL.format(address=address), headers=_ton_headers()
+    )
+    for txid, amount, utime in parse_ton_incoming(payload, address):
+        if not txid:
+            continue
+        row_id = await DExecute.record_deposit_tx(
+            txid, "TON", "GRAM", address, id_user, amount
+        )
+        if row_id is None or utime is None:
+            continue
+        if time.time() - utime >= DEPOSIT_MIN_AGE_TON_SECONDS:
+            await _credit_and_notify(row_id)
+
+
 async def _process_tron(session, id_user, address, head_number):
     payload = await _get_json(
         session,
@@ -360,10 +506,12 @@ async def _cycle(session):
     unique = {}
     for id_user, _coin, network, address in rows:
         unique.setdefault((network, address), id_user)
-    tip_height = tron_head = eth_head = None
+    tip_height = ltc_tip = tron_head = eth_head = None
     networks = {network for network, _addr in unique}
     if "BTC" in networks:
         tip_height = await _btc_tip_height(session)
+    if "LTC" in networks:
+        ltc_tip = await _ltc_tip_height(session)
     if "TRON" in networks:
         tron_head = await _tron_head_number(session)
     if "ETH" in networks:
@@ -376,6 +524,10 @@ async def _cycle(session):
             try:
                 if network == "BTC":
                     await _process_btc(session, id_user, address, tip_height)
+                elif network == "LTC":
+                    await _process_ltc(session, id_user, address, ltc_tip)
+                elif network == "TON":
+                    await _process_ton(session, id_user, address)
                 elif network == "TRON":
                     await _process_tron(session, id_user, address, tron_head)
                 elif network == "ETH":

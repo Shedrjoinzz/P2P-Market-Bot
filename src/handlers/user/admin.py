@@ -139,7 +139,7 @@ async def call_hotwallet(message: types.Message):
     if wallet is None:
         return await message.answer(_wallet_unavailable_text(messages, _whd))
     lines = [messages["hot_wallet_title"], ""]
-    for coin, network in coin_registry.ROUTES:
+    for coin, network in coin_registry.WALLET_ROUTES:
         lines.append(
             f"{coin}/{network}: <code>{wallet.hot_address(coin, network)}</code>"
         )
@@ -159,7 +159,7 @@ async def call_mainwallet(message: types.Message):
     if wallet is None:
         return await message.answer(_wallet_unavailable_text(messages, _whd))
     lines = [messages["main_wallet_title"], ""]
-    for coin, network in coin_registry.ROUTES:
+    for coin, network in coin_registry.WALLET_ROUTES:
         lines.append(
             f"{coin}/{network}: <code>{wallet.main_address(coin, network)}</code>"
         )

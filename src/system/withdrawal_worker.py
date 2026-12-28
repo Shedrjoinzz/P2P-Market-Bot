@@ -31,6 +31,7 @@ from src.database.dbase import DExecute
 from src.settings.config import (
     DEPOSIT_CONFIRMATIONS_BTC,
     DEPOSIT_CONFIRMATIONS_ETH,
+    DEPOSIT_CONFIRMATIONS_LTC,
     DEPOSIT_CONFIRMATIONS_TRON,
     ETH_RPC_URL,
     TRONGRID_API_KEY,
@@ -41,6 +42,7 @@ from src.system.deposit_monitor import (
     USDT_TRON_CONTRACT,
     _btc_tip_height,
     _get_json,
+    _ltc_tip_height,
     _tron_block_number,
     _tron_head_number,
     _tron_headers,
@@ -85,18 +87,28 @@ async def _rpc(session, method, params):
 # -- broadcasts ---------------------------------------------------------------
 
 
-async def _broadcast_btc(session, wallet, w):
-    hot = wallet.hot_address("BTC", "BTC")
-    priv = wallet.hot_privkey("BTC")
-    utxos = await _get_json(session, f"https://mempool.space/api/address/{hot}/utxo")
-    fees = await _get_json(session, "https://mempool.space/api/v1/fees/recommended")
+# Esplora-shaped UTXO chain APIs (BTC and LTC share the interface).
+_UTXO_API_BASE = {
+    "BTC": "https://mempool.space/api",
+    "LTC": "https://litecoinspace.org/api",
+}
+
+
+async def _broadcast_utxo(session, wallet, w, network):
+    base = _UTXO_API_BASE[network]
+    hot = wallet.hot_address(w.coin, network)
+    priv = wallet.hot_privkey(network)
+    utxos = await _get_json(session, f"{base}/address/{hot}/utxo")
+    fees = await _get_json(session, f"{base}/v1/fees/recommended")
     if utxos is None or fees is None:
-        raise ChainApiError("mempool.space unavailable")
+        raise ChainApiError(f"{network} UTXO API unavailable")
     rate = int(fees.get("fastestFee") or 10)
     amount_sat = int(w.amount * 10**8)
-    built = chain_signing.build_btc_tx(priv, utxos, w.address, amount_sat, rate)
+    built = chain_signing.build_btc_tx(
+        priv, utxos, w.address, amount_sat, rate, dest_network=network
+    )
     async with session.post(
-        "https://mempool.space/api/tx",
+        f"{base}/tx",
         data=built["raw_hex"],
         headers={"Content-Type": "text/plain"},
         timeout=aiohttp.ClientTimeout(total=15),
@@ -104,9 +116,17 @@ async def _broadcast_btc(session, wallet, w):
         body = await response.text()
         if response.status != 200:
             raise ChainApiError(
-                f"mempool broadcast HTTP {response.status}: {body[:200]}"
+                f"{network} broadcast HTTP {response.status}: {body[:200]}"
             )
         return body.strip() or built["txid"]
+
+
+async def _broadcast_btc(session, wallet, w):
+    return await _broadcast_utxo(session, wallet, w, "BTC")
+
+
+async def _broadcast_ltc(session, wallet, w):
+    return await _broadcast_utxo(session, wallet, w, "LTC")
 
 
 async def _broadcast_tron(session, wallet, w):
@@ -232,6 +252,8 @@ async def _broadcast_eth(session, wallet, w):
 async def _broadcast(session, wallet, w):
     if (w.coin, w.network) == ("BTC", "BTC"):
         return await _broadcast_btc(session, wallet, w)
+    if (w.coin, w.network) == ("LTC", "LTC"):
+        return await _broadcast_ltc(session, wallet, w)
     if (w.coin, w.network) == ("USDT", "TRON"):
         return await _broadcast_tron(session, wallet, w)
     if w.network == "ETH" and w.coin in ("ETH", "USDT"):
@@ -242,20 +264,33 @@ async def _broadcast(session, wallet, w):
 # -- confirmations -------------------------------------------------------------
 
 
-async def _outcome_btc(session, w):
-    tx = await _get_json(session, f"https://mempool.space/api/tx/{w.txid}")
+async def _outcome_utxo(session, w, network, tip_height_coro, confirmations):
+    base = _UTXO_API_BASE[network]
+    tx = await _get_json(session, f"{base}/tx/{w.txid}")
     if tx is None:
         return "pending"  # API hiccup or evicted; stuck rule applies by date
     status = tx.get("status", {})
     if not status.get("confirmed"):
         return "pending"
-    tip = await _btc_tip_height(session)
+    tip = await tip_height_coro(session)
     if tip is None:
         return "pending"
     return (
         "completed"
-        if tip - int(status["block_height"]) + 1 >= DEPOSIT_CONFIRMATIONS_BTC
+        if tip - int(status["block_height"]) + 1 >= confirmations
         else "pending"
+    )
+
+
+async def _outcome_btc(session, w):
+    return await _outcome_utxo(
+        session, w, "BTC", _btc_tip_height, DEPOSIT_CONFIRMATIONS_BTC
+    )
+
+
+async def _outcome_ltc(session, w):
+    return await _outcome_utxo(
+        session, w, "LTC", _ltc_tip_height, DEPOSIT_CONFIRMATIONS_LTC
     )
 
 
@@ -297,6 +332,8 @@ async def _outcome_eth(session, w):
 async def _outcome(session, w):
     if w.network == "BTC":
         return await _outcome_btc(session, w)
+    if w.network == "LTC":
+        return await _outcome_ltc(session, w)
     if w.network == "TRON":
         return await _outcome_tron(session, w)
     if w.network == "ETH":
