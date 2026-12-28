@@ -312,7 +312,6 @@ class InvoiceHandlerTests(AsyncDbTestCase):
         self.invoices_h = invoices_h
         self.fake_bot = FakeBot()
         invoices_h.bot = self.fake_bot
-        invoices_h._bot_username = None
 
     async def _balance(self, user_id, coin="USDT"):
         bal = await DExecute.select_one_balance_user(user_id, coin)

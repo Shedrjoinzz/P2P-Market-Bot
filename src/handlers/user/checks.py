@@ -17,7 +17,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from loader import bot, router
+from loader import bot, bot_link, router
 from src.database._common import _to_decimal
 from src.database.checks_repo import (
     CHECK_ACTIVE,
@@ -34,8 +34,6 @@ from src.system.message_system import _messages
 from src.system.timezones import format_user_datetime
 
 logger = logging.getLogger(__name__)
-
-_bot_username: str | None = None
 
 
 async def _lang_code(user_id, fallback=None) -> str:
@@ -61,16 +59,7 @@ def _status_text(status, lang_code) -> str:
 async def check_link(code: str) -> str:
     """Deep link for a check; falls back to the raw payload if the bot
     username cannot be resolved (activation by code still works)."""
-    global _bot_username
-    if _bot_username is None:
-        try:
-            _bot_username = (await bot.me()).username or ""
-        except Exception:
-            logger.debug("Could not resolve bot username for check link")
-            _bot_username = ""
-    if _bot_username:
-        return f"https://t.me/{_bot_username}?start=check_{code}"
-    return f"check_{code}"
+    return await bot_link(f"check_{code}", bot, fallback=f"check_{code}")
 
 
 def extract_check_code(text: str) -> str:

@@ -25,7 +25,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile
 
-from loader import bot, router
+from loader import bot, bot_link, router
 from src.database._common import _to_decimal
 from src.database.dbase import DExecute
 from src.database.invoices_repo import INVOICE_ACTIVE, INVOICE_ONCE
@@ -37,8 +37,6 @@ from src.system import coin_registry
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
-
-_bot_username: str | None = None
 
 _MAX_INVOICE_AMOUNT_USD = Decimal("1000000")
 _CENT = Decimal("0.01")
@@ -73,16 +71,7 @@ def _int_suffix(data: str, prefix: str) -> int | None:
 async def invoice_link(code: str) -> str:
     """Deep link for an invoice; falls back to the raw IV payload if the
     bot username cannot be resolved (payment by code still works)."""
-    global _bot_username
-    if _bot_username is None:
-        try:
-            _bot_username = (await bot.me()).username or ""
-        except Exception:
-            logger.debug("Could not resolve bot username for invoice link")
-            _bot_username = ""
-    if _bot_username:
-        return f"https://t.me/{_bot_username}?start=IV{code}"
-    return f"IV{code}"
+    return await bot_link(f"IV{code}", bot, fallback=f"IV{code}")
 
 
 def extract_invoice_code(text: str) -> str:
