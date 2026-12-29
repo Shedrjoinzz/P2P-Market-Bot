@@ -70,7 +70,7 @@ async def select_deposit_network(lang_code, coin, networks):
     return inline_markup.build()
 
 
-async def selection_wallet(lang_code):
+async def selection_wallet(lang_code, show_zero_balances=False):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["deposit"], callback_data="deposit"
@@ -81,11 +81,24 @@ async def selection_wallet(lang_code):
     in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["checks"], callback_data="checks_menu"
     )
+    # Balance-visibility toggle: the label names the mode the tap will
+    # switch to; the choice is persisted on the user row (see wallet.py).
+    if show_zero_balances:
+        in_toggle = InlineKeyboardButton(
+            text=_messages["button"][lang_code]["wallet_show_active_balances"],
+            callback_data="wallet_active_only",
+        )
+    else:
+        in_toggle = InlineKeyboardButton(
+            text=_messages["button"][lang_code]["wallet_show_all_balances"],
+            callback_data="wallet_show_all",
+        )
     in4 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="back_menu"
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
+    inline_markup.add(in_toggle)
     inline_markup.add(in4)
     return inline_markup.build()
 

@@ -107,6 +107,7 @@ class UsersRepo:
                         ),
                         getattr(user, "p2p_username", None),
                         getattr(user, "last_seen", None),
+                        bool(getattr(user, "wallet_show_zero_balances", False)),
                     )
             finally:
                 await session.aclose()
@@ -512,6 +513,28 @@ class UsersRepo:
                     update(Models.Users)
                     .where(Models.Users.id_user == id_user)
                     .values(timezone=timezone_name.strip())
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def update_wallet_show_zero_balances(
+        id_user: int, show_zero_balances: bool
+    ) -> bool:
+        """Persist the wallet display preference; False for unknown users.
+
+        False = only positive balances (compact default), True = every
+        listed coin including zero balances.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(wallet_show_zero_balances=bool(show_zero_balances))
                 )
                 changed = result.rowcount == 1
                 await session.commit()

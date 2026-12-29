@@ -38,6 +38,7 @@ class UserInfo(NamedTuple):
     timezone: str | None = None
     p2p_username: str | None = None
     last_seen: datetime | None = None
+    wallet_show_zero_balances: bool = False
 
 
 class BanInfo(NamedTuple):
@@ -301,6 +302,13 @@ class Models:
         # NULL until the first activity after migration 0018; the
         # public profile omits the last-seen line while it is NULL.
         last_seen = Column(DateTime(timezone=True), nullable=True)
+        # Wallet display preference (migration 0020): False (compact
+        # default) lists only coins with a positive balance, True lists
+        # every listed coin including zero balances. Persisted on the
+        # user row so later wallet visits keep the chosen mode.
+        wallet_show_zero_balances = Column(
+            Boolean, nullable=False, default=False, server_default="0"
+        )
 
     class UserBlacklist(Base):
         """One trader blocking another in P2P Market."""

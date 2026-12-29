@@ -50,10 +50,14 @@ def _fmt_amount(value) -> str:
     return format(dec.normalize(), "f")
 
 
-def build_wallet_rows(currency, balances, listing, rates) -> str:
+def build_wallet_rows(currency, balances, listing, rates, active_only=False) -> str:
     """Wallet body: one linked line per listed coin (amount plus the
     fiat equivalent in the user's local currency when priced) and a
-    BTC-denominated portfolio total when anything is priced."""
+    BTC-denominated portfolio total when anything is priced.
+
+    ``active_only`` hides coins without a positive balance (the compact
+    wallet mode); the list is then empty when nothing is held.
+    """
     currency = str(currency or "USD").upper()
     amounts = {}
     for coin, amount in balances or []:
@@ -70,6 +74,8 @@ def build_wallet_rows(currency, balances, listing, rates) -> str:
     total = Decimal("0")
     for coin in ordered:
         amount = amounts.get(coin, Decimal("0"))
+        if active_only and amount <= 0:
+            continue
         name, site = _COIN_INFO.get(coin, (coin, None))
         label = (
             f'<a href="{site}">{html.escape(name)}</a>' if site else html.escape(name)
@@ -93,9 +99,12 @@ def build_wallet_rows(currency, balances, listing, rates) -> str:
     return "\n\n".join(lines)
 
 
-@router.callback_query(F.data == "wallet")
-async def call_wallet(call: types.CallbackQuery):
-    user = await DExecute.select_user_all_info(call.from_user.id)
+async def _show_wallet(call: types.CallbackQuery, user):
+    """Render the wallet screen in the mode persisted on the user row:
+    only positive balances by default, every listed coin when the user
+    picked "show all balances"."""
+    messages = _messages["message"][user.lang_code]
+    show_zero = bool(getattr(user, "wallet_show_zero_balances", False))
 
     rates = {
         symbol: price
@@ -104,16 +113,36 @@ async def call_wallet(call: types.CallbackQuery):
     balances = await DExecute.select_all_balances(call.from_user.id)
     listing = await DExecute.select_listing_crypto()
 
-    if not listing:
-        return await call.message.edit_text(
-            _messages["message"][user.lang_code]["wallet"].format(
-                _messages["message"][user.lang_code]["none_balances"]
-            ),
-            reply_markup=await ikb.selection_wallet(user.lang_code),
+    rows = (
+        build_wallet_rows(
+            user.currency, balances, listing, rates, active_only=not show_zero
         )
-
-    rows = build_wallet_rows(user.currency, balances, listing, rates)
-    await call.message.edit_text(
-        _messages["message"][user.lang_code]["wallet"].format(rows),
-        reply_markup=await ikb.selection_wallet(user.lang_code),
+        if listing
+        else ""
     )
+    await call.message.edit_text(
+        messages["wallet"].format(rows or messages["none_balances"]),
+        reply_markup=await ikb.selection_wallet(
+            user.lang_code, show_zero_balances=show_zero
+        ),
+    )
+
+
+@router.callback_query(F.data == "wallet")
+async def call_wallet(call: types.CallbackQuery):
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    await _show_wallet(call, user)
+
+
+@router.callback_query(F.data == "wallet_show_all")
+async def call_wallet_show_all(call: types.CallbackQuery):
+    await DExecute.update_wallet_show_zero_balances(call.from_user.id, True)
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    await _show_wallet(call, user)
+
+
+@router.callback_query(F.data == "wallet_active_only")
+async def call_wallet_active_only(call: types.CallbackQuery):
+    await DExecute.update_wallet_show_zero_balances(call.from_user.id, False)
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    await _show_wallet(call, user)

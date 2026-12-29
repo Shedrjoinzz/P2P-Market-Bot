@@ -1,15 +1,21 @@
 """Wallet screen layout, fiat pricing helpers, explorer links and the
 redesigned withdrawal notifications."""
 
+import asyncio
 import os
 import sys
 import unittest
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 
+from src.database.dbase import DExecute
+from src.database.model import Models
 from src.filters.filter import coin_price_in_fiat, fmt_money_2dp
 from src.handlers.user.wallet import build_wallet_rows
 from src.system.explorer_links import (
@@ -19,6 +25,7 @@ from src.system.explorer_links import (
     tx_url,
 )
 from src.system.message_system import _messages
+from tests.dbsupport import AsyncDbTestCase
 
 
 class WalletRowsTests(unittest.TestCase):
@@ -54,6 +61,39 @@ class WalletRowsTests(unittest.TestCase):
         rows = build_wallet_rows("USD", [("SOL", Decimal("2"))], ["SOL"], {})
         self.assertIn('<a href="https://solana.com/">Solana</a>: 2 SOL', rows)
         self.assertNotIn("≈", rows)
+
+    def test_active_only_hides_zero_balances(self):
+        rows = build_wallet_rows(
+            "RUB",
+            [("GRAM", Decimal("15.84")), ("BTC", Decimal("0"))],
+            ["GRAM", "BTC", "LTC"],
+            {"GRAMRUB": Decimal("83.8")},
+            active_only=True,
+        )
+        self.assertIn("15.84 GRAM", rows)
+        self.assertNotIn("Bitcoin", rows)
+        self.assertNotIn("Litecoin", rows)
+
+    def test_active_only_is_empty_when_nothing_is_held(self):
+        rows = build_wallet_rows(
+            "USD", [("SOL", Decimal("0"))], ["SOL"], {}, active_only=True
+        )
+        self.assertEqual(rows, "")
+
+    def test_wallet_keyboard_toggle_callbacks(self):
+        from src.handlers.keyboards.inline_keyboards import selection_wallet
+
+        active_markup = asyncio.run(selection_wallet("en"))
+        active_callbacks = [
+            b.callback_data for row in active_markup.inline_keyboard for b in row
+        ]
+        self.assertIn("wallet_show_all", active_callbacks)
+
+        all_markup = asyncio.run(selection_wallet("en", show_zero_balances=True))
+        all_callbacks = [
+            b.callback_data for row in all_markup.inline_keyboard for b in row
+        ]
+        self.assertIn("wallet_active_only", all_callbacks)
 
 
 class FiatPricingTests(unittest.TestCase):
@@ -125,6 +165,89 @@ class WithdrawTemplateTests(unittest.TestCase):
         self.assertEqual(_messages["message"]["ru"]["network_ton_name"], "Тон")
         for loc, buttons in _messages["button"].items():
             self.assertIn("open_transaction_button", buttons, loc)
+
+
+class WalletVisibilityPreferenceTests(AsyncDbTestCase):
+    USER_ID = 777001
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self._insert(
+            Models.Users,
+            id_user=self.USER_ID,
+            name="Ivan",
+            lastname=None,
+            username="ivan_wallet",
+            date=date(2024, 1, 1),
+            lang_code="ru",
+            currency="RUB",
+        )
+        for coin in ("GRAM", "BTC", "LTC"):
+            await self._insert(
+                Models.Listing, name=coin, date=date(2024, 1, 1), status=True
+            )
+        await self._set_balance("2", user=self.USER_ID, crypto="GRAM")
+
+    def _call(self, data="wallet"):
+        return SimpleNamespace(
+            from_user=SimpleNamespace(id=self.USER_ID),
+            data=data,
+            message=SimpleNamespace(edit_text=mock.AsyncMock()),
+            answer=mock.AsyncMock(),
+        )
+
+    def _screen(self, call):
+        args, kwargs = call.message.edit_text.await_args
+        markup = kwargs["reply_markup"]
+        callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
+        return args[0], callbacks
+
+    async def test_default_active_only_and_toggle_persists_between_visits(self):
+        from src.handlers.user.wallet import (
+            call_wallet,
+            call_wallet_active_only,
+            call_wallet_show_all,
+        )
+
+        # Default (and a later ordinary visit): only positive balances,
+        # with the "show all" toggle offered.
+        call = self._call()
+        await call_wallet(call)
+        text, callbacks = self._screen(call)
+        self.assertIn("2 GRAM", text)
+        self.assertNotIn("Bitcoin", text)
+        self.assertNotIn("Litecoin", text)
+        self.assertIn("wallet_show_all", callbacks)
+
+        call = self._call()
+        await call_wallet(call)
+        text, _ = self._screen(call)
+        self.assertNotIn("Bitcoin", text)
+
+        # Tap "show all": zero balances appear and the choice is stored.
+        call = self._call("wallet_show_all")
+        await call_wallet_show_all(call)
+        text, callbacks = self._screen(call)
+        self.assertIn("Bitcoin", text)
+        self.assertIn("Litecoin", text)
+        self.assertIn("wallet_active_only", callbacks)
+        user = await DExecute.select_user_all_info(self.USER_ID)
+        self.assertTrue(user.wallet_show_zero_balances)
+
+        # A subsequent ordinary wallet visit keeps the "all" mode.
+        call = self._call()
+        await call_wallet(call)
+        text, _ = self._screen(call)
+        self.assertIn("Bitcoin", text)
+
+        # Tap "active only": back to compact, persisted again.
+        call = self._call("wallet_active_only")
+        await call_wallet_active_only(call)
+        text, callbacks = self._screen(call)
+        self.assertNotIn("Bitcoin", text)
+        self.assertIn("wallet_show_all", callbacks)
+        user = await DExecute.select_user_all_info(self.USER_ID)
+        self.assertFalse(user.wallet_show_zero_balances)
 
 
 if __name__ == "__main__":
