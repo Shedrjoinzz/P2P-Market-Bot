@@ -31,7 +31,7 @@ def _fmt_rate_with_symbol(value, currency) -> str:
     formatted = fmt_fiat_rate(value)
     quote = str(currency or "").strip().upper()
     if quote == "USD":
-        return f"${formatted}"
+        return f"🪙 ${formatted}"
     if quote == "RUB":
         return f"{formatted}₽"
     return f"{formatted} {quote}".strip()
@@ -56,7 +56,7 @@ async def _current_exchange_rate(crypto, currency):
 
 def _fixed_text(messages, offer, exchange, price):
     return messages["select_currency_ad_rate_message"].format(
-        offer.currency,
+        f"🪙 {str(offer.currency or '').upper()}",
         messages[f"select_cryptocurrency_ad_type_message_{offer.type_add}"],
         offer.crypto,
         _fmt_rate_with_symbol(exchange, offer.currency),
@@ -67,7 +67,7 @@ def _fixed_text(messages, offer, exchange, price):
 
 def _floating_text(messages, offer, exchange, premium, price):
     return messages["select_currency_ad_rate_floating_message"].format(
-        currency=str(offer.currency or "").upper(),
+        currency=f"🪙 {str(offer.currency or '').upper()}",
         action=messages[f"select_cryptocurrency_ad_type_message_{offer.type_add}"],
         crypto=offer.crypto,
         exchange=_fmt_rate_with_symbol(exchange, offer.currency),

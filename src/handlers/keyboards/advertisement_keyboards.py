@@ -68,7 +68,9 @@ async def select_create_advertisement_currency_rate(lang_code, rate_type="fixed"
     else:
         title_fixed_select = f"• {title_fixed_select} •"
 
-    inline_markup = _MarkupBuilder()
+    # Fixed/Floating sit opposite each other in one row; the rest
+    # keeps one button per row below them.
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=title_fixed_select, callback_data="crypto_rate_fixed"
     )
@@ -82,8 +84,8 @@ async def select_create_advertisement_currency_rate(lang_code, rate_type="fixed"
         text=_messages["button"][lang_code]["cancel_state"],
         callback_data="Advertisement_cancel",
     )
-    inline_markup.add(in1)
-    inline_markup.add(in2)
+    inline_markup.add(in1, in2)
+    inline_markup.row_width = 1
     inline_markup.add(in3)
     inline_markup.add(in4)
     return inline_markup.build()
@@ -206,7 +208,7 @@ async def edit_offer_crypto_rate(lang_code, rate_type, id_offer, page):
     else:
         title_fixed_select = f"• {title_fixed_select} •"
 
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=title_fixed_select, callback_data=f"newCryptoRateFixed_{id_offer}_{page}"
     )
@@ -222,8 +224,8 @@ async def edit_offer_crypto_rate(lang_code, rate_type, id_offer, page):
         text=_messages["button"][lang_code]["back"],
         callback_data=f"BackFromEditOffer_{id_offer}_{page}",
     )
-    inline_markup.add(in1)
-    inline_markup.add(in2)
+    inline_markup.add(in1, in2)
+    inline_markup.row_width = 1
     inline_markup.add(in3)
     inline_markup.add(in4)
     return inline_markup.build()

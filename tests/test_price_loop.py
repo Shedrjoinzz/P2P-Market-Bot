@@ -87,6 +87,59 @@ class UpdatePricesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rates, {"SOLUSDT": 150.0})
 
 
+class MultiSourceSession:
+    """Serves Binance/Bybit/OKX-shaped payloads by URL host."""
+
+    def __init__(self, binance="100", bybit="101", okx="102"):
+        self.binance = binance
+        self.bybit = bybit
+        self.okx = okx
+
+    def get(self, url, timeout=None):
+        if "bybit" in url:
+            if self.bybit is None:
+                return FakeResponse({"retCode": 10001, "retMsg": "symbol not found"})
+            return FakeResponse(
+                {
+                    "retCode": 0,
+                    "result": {"list": [{"lastPrice": self.bybit}]},
+                }
+            )
+        if "okx" in url:
+            if self.okx is None:
+                return FakeResponse({"code": "50001", "msg": "not found"})
+            return FakeResponse({"code": "0", "data": [{"last": self.okx}]})
+        part = url.rsplit("symbol=", 1)[-1]
+        if self.binance is None:
+            return FakeResponse({"code": -1121, "msg": "Invalid symbol."})
+        return FakeResponse({"symbol": part, "price": self.binance})
+
+
+class MultiSourcePriceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_usdt_leg_is_median_of_binance_bybit_okx(self):
+        rates = await uc.update_cryptocurrency_price(
+            ["BTCUSDT"], MultiSourceSession(binance="100", bybit="101", okx="102")
+        )
+        self.assertEqual(rates, {"BTCUSDT": 101.0})
+
+    async def test_binance_outage_falls_back_to_other_sources(self):
+        rates = await uc.update_cryptocurrency_price(
+            ["BTCUSDT"], MultiSourceSession(binance=None, bybit="101", okx="103")
+        )
+        self.assertEqual(rates, {"BTCUSDT": 102.0})
+
+    async def test_all_sources_down_means_no_rate(self):
+        rates = await uc.update_cryptocurrency_price(
+            ["BTCUSDT"],
+            MultiSourceSession(binance=None, bybit=None, okx=None),
+        )
+        self.assertEqual(rates, {})
+
+    def test_median_ignores_invalid_values(self):
+        self.assertEqual(uc._median_price([100.0, "bad", None, 102.0, 101.0]), 101.0)
+        self.assertIsNone(uc._median_price([None, "x", 0]))
+
+
 class OneShotFlag:
     """Loop flag that allows exactly one iteration."""
 

@@ -31,10 +31,10 @@ def _fmt_rate_with_symbol(value, currency) -> str:
     formatted = fmt_fiat_rate(value)
     quote = str(currency or "").strip().upper()
     if quote == "USD":
-        return f"${formatted}"
+        return f"🪙 ${formatted}"
     if quote == "RUB":
-        return f"{formatted}₽"
-    return f"{formatted} {quote}".strip()
+        return f"🪙 {formatted}₽"
+    return f"🪙 {formatted} {quote}".strip()
 
 
 def _premium_text(premium) -> str:
@@ -58,7 +58,7 @@ def _rate_message(
     messages, currency, type_add, crypto, exchange_display, price_display
 ):
     return messages["select_currency_ad_rate_message"].format(
-        str(currency or "").upper(),
+        f"🪙 {str(currency or '').upper()}",
         messages[f"select_cryptocurrency_ad_type_message_{type_add}"],
         crypto,
         exchange_display,
@@ -69,7 +69,7 @@ def _rate_message(
 
 def _floating_message(messages, currency, type_add, crypto, exchange, premium, price):
     return messages["select_currency_ad_rate_floating_message"].format(
-        currency=str(currency or "").upper(),
+        currency=f"🪙 {str(currency or '').upper()}",
         action=messages[f"select_cryptocurrency_ad_type_message_{type_add}"],
         crypto=crypto,
         exchange=_fmt_rate_with_symbol(exchange, currency),

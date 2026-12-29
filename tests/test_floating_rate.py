@@ -111,6 +111,27 @@ class FloatingKeyboardTests(unittest.IsolatedAsyncioTestCase):
             b for b in buttons if b.callback_data == "crypto_rate_floating"
         )
         self.assertIn("Floating", floating_button.text)
+        # Fixed/Floating sit opposite each other in the first row, the
+        # remaining buttons keep one per row below them.
+        rows = markup.inline_keyboard
+        self.assertEqual(
+            [b.callback_data for b in rows[0]],
+            ["crypto_rate_fixed", "crypto_rate_floating"],
+        )
+        self.assertTrue(all(len(row) == 1 for row in rows[1:]))
+
+    async def test_edit_rate_selector_same_row_layout(self):
+        from src.handlers.keyboards.advertisement_keyboards import (
+            edit_offer_crypto_rate,
+        )
+
+        markup = await edit_offer_crypto_rate("en", "fixed", 7, 2)
+        rows = markup.inline_keyboard
+        self.assertEqual(
+            [b.callback_data for b in rows[0]],
+            ["newCryptoRateFixed_7_2", "newCryptoRateFloating_7_2"],
+        )
+        self.assertTrue(all(len(row) == 1 for row in rows[1:]))
 
 
 class FloatingRateDbTests(AsyncDbTestCase):
@@ -300,13 +321,32 @@ class FloatingCreationPromptTests(AsyncDbTestCase):
 
         text = message.answer.await_args.args[0]
         self.assertNotIn("62.40350000", text)
-        self.assertIn("62.40₽", text)
+        self.assertIn("🪙 62.40₽", text)
         self.assertIn("+2%", text)
-        self.assertIn("63.65₽", text)
+        self.assertIn("🪙 63.65₽", text)
+        self.assertNotIn("= 🪙", text)
         data = await self.ctx.get_data()
         self.assertEqual(data["rate_type"], "floating")
         self.assertEqual(data["rate_premium"], Decimal("2"))
         self.assertEqual(data["crypto_rates"], Decimal("63.65157"))
+
+    async def test_fixed_prompt_matches_cryptobot_layout(self):
+        from src.handlers.CRUD.create_advertisement import (
+            advertisement_user_cryptocurrency_rate_message,
+        )
+
+        await self.ctx.update_data(rate_type="fixed", rate_premium=None)
+        message = SimpleNamespace(
+            text="62.4035",
+            from_user=SimpleNamespace(id=SELLER),
+            answer=mock.AsyncMock(),
+        )
+        await advertisement_user_cryptocurrency_rate_message(message, self.ctx)
+
+        text = message.answer.await_args.args[0]
+        self.assertIn("🪙 62.40₽", text)
+        self.assertNotIn("Binance", text)
+        self.assertNotIn("= 🪙", text)
 
 
 if __name__ == "__main__":
