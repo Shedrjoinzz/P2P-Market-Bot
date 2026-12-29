@@ -121,19 +121,81 @@ def _open_transaction_markup(lang_code, url):
 
 @router.callback_query(F.data.startswith("withdraw_"))
 async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
+    # Navigation presses are answered IMMEDIATELY: Telegram keeps the
+    # button spinner alive until callback.answer(), so DB/FSM/edit
+    # latency before it reads as a hung button. Alert-only outcomes
+    # (disabled/expired/insufficient) still resolve the language and
+    # answer with an alert below.
+    data_value = callback.data or ""
+    if WITHDRAWALS_ENABLED and data_value == "withdraw_":
+        await callback.answer()
+        lang_code = await _lang_code(
+            callback.from_user.id, callback.from_user.language_code
+        )
+        await state.update_data(amount=None, address=None, coin=None, network=None)
+        await callback.message.edit_text(
+            _text("withdraw_select_coin", lang_code),
+            reply_markup=withdraw_coins_keyboard(lang_code),
+        )
+        return
+    if WITHDRAWALS_ENABLED and data_value.startswith("withdraw_coin_"):
+        parts = data_value.split("_")
+        coin = parts[2] if len(parts) > 2 else ""
+        networks = coin_registry.withdraw_networks(coin)
+        if networks:
+            await callback.answer()
+            lang_code = await _lang_code(
+                callback.from_user.id, callback.from_user.language_code
+            )
+            if len(networks) == 1:
+                await state.update_data(
+                    coin=coin, network=networks[0], amount=None, address=None
+                )
+                text = _text(
+                    "withdraw_enter_amount",
+                    lang_code,
+                    min=str(WITHDRAW_MIN.get(coin, "")),
+                    fee=_fmt(WITHDRAW_FEES[(coin, networks[0])]),
+                    coin=coin,
+                )
+                await callback.message.edit_text(text, reply_markup=_back_markup())
+                await state.set_state(Withdraw.amount)
+            else:
+                text = _text("withdraw_select_network", lang_code, coin=coin)
+                await callback.message.edit_text(
+                    text,
+                    reply_markup=withdraw_networks_keyboard(coin, lang_code),
+                )
+                await state.update_data(
+                    coin=coin, network=None, amount=None, address=None
+                )
+            return
+    if WITHDRAWALS_ENABLED and data_value.startswith("withdraw_net_"):
+        parts = data_value.split("_")
+        if len(parts) >= 4 and coin_registry.withdrawable(parts[2], parts[3]):
+            coin, network = parts[2], parts[3]
+            await callback.answer()
+            lang_code = await _lang_code(
+                callback.from_user.id, callback.from_user.language_code
+            )
+            await state.update_data(
+                coin=coin, network=network, amount=None, address=None
+            )
+            text = _text(
+                "withdraw_enter_amount",
+                lang_code,
+                min=str(WITHDRAW_MIN.get(coin, "")),
+                fee=_fmt(WITHDRAW_FEES[(coin, network)]),
+                coin=coin,
+            )
+            await callback.message.edit_text(text, reply_markup=_back_markup())
+            await state.set_state(Withdraw.amount)
+            return
     lang_code = await _lang_code(
         callback.from_user.id, callback.from_user.language_code
     )
     if not WITHDRAWALS_ENABLED:
         await callback.answer(_text("withdraw_disabled", lang_code), show_alert=True)
-        return
-    if callback.data == "withdraw_":
-        await state.update_data(amount=None, address=None, coin=None, network=None)
-        text = _text("withdraw_select_coin", lang_code)
-        await callback.message.edit_text(
-            text, reply_markup=withdraw_coins_keyboard(lang_code)
-        )
-        await callback.answer()
         return
     if callback.data == _CONFIRM:
         data = await state.get_data()
@@ -170,55 +232,8 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
         )
         await callback.answer()
         return
-    if callback.data.startswith("withdraw_coin_"):
-        parts = callback.data.split("_")
-        coin = parts[2] if len(parts) > 2 else ""
-        networks = coin_registry.withdraw_networks(coin)
-        if len(networks) == 1:
-            await state.update_data(
-                coin=coin, network=networks[0], amount=None, address=None
-            )
-            text = _text(
-                "withdraw_enter_amount",
-                lang_code,
-                min=str(WITHDRAW_MIN.get(coin, "")),
-                fee=_fmt(WITHDRAW_FEES[(coin, networks[0])]),
-                coin=coin,
-            )
-            await callback.message.edit_text(text, reply_markup=_back_markup())
-            await state.set_state(Withdraw.amount)
-        elif networks:
-            text = _text("withdraw_select_network", lang_code, coin=coin)
-            await callback.message.edit_text(
-                text,
-                reply_markup=withdraw_networks_keyboard(coin, lang_code),
-            )
-            await state.update_data(coin=coin, network=None, amount=None, address=None)
-        else:
-            await callback.answer(_text("withdraw_expired", lang_code), show_alert=True)
-            return
-        await callback.answer()
-        return
-    if callback.data.startswith("withdraw_net_"):
-        parts = callback.data.split("_")
-        if len(parts) < 4:
-            await callback.answer(_text("withdraw_expired", lang_code), show_alert=True)
-            return
-        coin, network = parts[2], parts[3]
-        if not coin_registry.withdrawable(coin, network):
-            await callback.answer(_text("withdraw_expired", lang_code), show_alert=True)
-            return
-        await state.update_data(coin=coin, network=network, amount=None, address=None)
-        text = _text(
-            "withdraw_enter_amount",
-            lang_code,
-            min=str(WITHDRAW_MIN.get(coin, "")),
-            fee=_fmt(WITHDRAW_FEES[(coin, network)]),
-            coin=coin,
-        )
-        await callback.message.edit_text(text, reply_markup=_back_markup())
-        await state.set_state(Withdraw.amount)
-        await callback.answer()
+    if callback.data.startswith(("withdraw_coin_", "withdraw_net_")):
+        await callback.answer(_text("withdraw_expired", lang_code), show_alert=True)
         return
     await callback.answer()
 

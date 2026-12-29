@@ -756,6 +756,139 @@ class UiWiringTests(unittest.TestCase):
         self.assertIn("10 USDT", answer_text)
         state.set_state.assert_not_awaited()
 
+    def _entry_fakes(self, data, order):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        async def _answer(*args, **kwargs):
+            order.append("answer")
+
+        async def _edit(*args, **kwargs):
+            order.append("edit")
+
+        callback = SimpleNamespace(
+            data=data,
+            from_user=SimpleNamespace(id=USER_ID, language_code="de"),
+            answer=mock.AsyncMock(side_effect=_answer),
+            message=SimpleNamespace(edit_text=mock.AsyncMock(side_effect=_edit)),
+        )
+        state = SimpleNamespace(
+            get_data=mock.AsyncMock(return_value={}),
+            update_data=mock.AsyncMock(
+                side_effect=lambda **kw: order.append("update_data")
+            ),
+            set_state=mock.AsyncMock(),
+            clear=mock.AsyncMock(),
+        )
+        return callback, state
+
+    def test_withdraw_entry_answers_before_any_work(self):
+        # Telegram spins the pressed button until callback.answer();
+        # navigation branches must answer before DB/FSM/edit work.
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        order = []
+        callback, state = self._entry_fakes("withdraw_", order)
+        stored = SimpleNamespace(lang_code="ru", currency="RUB")
+
+        async def _select(*args, **kwargs):
+            order.append("lang")
+            return stored
+
+        with (
+            mock.patch.object(crypto_withdraw, "WITHDRAWALS_ENABLED", True),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(side_effect=_select),
+            ),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
+        self.assertEqual(order[0], "answer")
+        self.assertLess(order.index("answer"), order.index("update_data"))
+        self.assertLess(order.index("answer"), order.index("edit"))
+
+    def test_withdraw_coin_entry_answers_first(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        order = []
+        callback, state = self._entry_fakes("withdraw_coin_USDT", order)
+        stored = SimpleNamespace(lang_code="en", currency="USD")
+        with (
+            mock.patch.object(crypto_withdraw, "WITHDRAWALS_ENABLED", True),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
+        self.assertEqual(order[0], "answer")
+        self.assertIn("edit", order)
+
+    def test_withdraw_entry_disabled_alerts_without_edit(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        order = []
+        callback, state = self._entry_fakes("withdraw_", order)
+        stored = SimpleNamespace(lang_code="ru", currency="RUB")
+        with (
+            mock.patch.object(crypto_withdraw, "WITHDRAWALS_ENABLED", False),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
+        callback.answer.assert_awaited_once()
+        self.assertTrue(callback.answer.await_args.kwargs.get("show_alert"))
+        callback.message.edit_text.assert_not_awaited()
+
+    def test_deposit_selection_answers_first(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_deposit
+        from src.system import wallet_hd
+
+        order = []
+        callback, _state = self._entry_fakes("deposit_TRX", order)
+        stored = SimpleNamespace(lang_code="en", currency="USD")
+        with (
+            mock.patch.object(
+                crypto_deposit.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+            mock.patch.object(
+                crypto_deposit.DExecute,
+                "get_deposit_address",
+                mock.AsyncMock(return_value="TAddress123"),
+            ),
+            mock.patch.object(
+                wallet_hd,
+                "enabled_deposit_networks",
+                return_value=("TRON",),
+            ),
+        ):
+            asyncio.run(crypto_deposit.selection_deposit(callback))
+        self.assertEqual(order[0], "answer")
+        self.assertIn("edit", order)
+
     def test_admin_hotwallet_command_registered(self):
         from src.handlers.user.admin import router
 

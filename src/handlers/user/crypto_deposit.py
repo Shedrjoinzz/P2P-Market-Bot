@@ -41,6 +41,9 @@ async def _show_deposit_address(
 
 @router.callback_query(F.data.startswith("deposit_"))
 async def selection_deposit(call: types.CallbackQuery):
+    # Answer first: Telegram spins the button until callback.answer(),
+    # however long the DB lookup / edit below takes.
+    await call.answer()
     user = await DExecute.select_user_all_info(call.from_user.id)
 
     coin = call.data.split("_")[1]
@@ -67,6 +70,7 @@ async def selection_deposit(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("depositNet_"))
 async def selection_deposit_network(call: types.CallbackQuery):
+    await call.answer()
     user = await DExecute.select_user_all_info(call.from_user.id)
 
     _prefix, coin, network = call.data.split("_")
@@ -84,6 +88,7 @@ async def selection_deposit_network(call: types.CallbackQuery):
 async def deposit(call: types.CallbackQuery):
     # Ban enforcement lives in ThrottlingMiddleware (anti_spam): banned
     # users are cancelled before this handler runs.
+    await call.answer()
     user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
