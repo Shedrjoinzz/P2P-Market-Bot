@@ -312,8 +312,13 @@ class OrdersRepo:
         the fact of fiat receipt; no coins move yet).
         send_coins: seller, receipt_confirmed -> completed (escrow
         released to buyer).
-        cancel: buyer or seller, awaiting_seller/created -> cancelled
-        (reservation undone).
+        cancel: buyer (fiat payer), awaiting_seller/created -> cancelled
+        (reservation undone); the seller may cancel only while awaiting
+        acceptance. Once accepted, the fiat receiver must NOT be able
+        to cancel: the payer may already have sent fiat off-bot before
+        pressing "I paid", and cancelling would refund the reservation
+        while the seller keeps the money. If the payer never pays, the
+        expiry sweep cancels instead; after payment, disputes apply.
         dispute: buyer or seller, paid -> disputed (escrow frozen; manual
         resolution happens outside the bot).
         """
@@ -389,6 +394,19 @@ class OrdersRepo:
                     order.status,
                     action,
                     from_status,
+                )
+                return False
+            if (
+                action == "cancel"
+                and order.status == ORDER_CREATED
+                and actor_id == order.seller_id
+            ):
+                logger.warning(
+                    "transition_order denied: seller %s (fiat receiver) cannot "
+                    "cancel accepted order %s; only the buyer may cancel, "
+                    "or the deal expires/is disputed",
+                    actor_id,
+                    order_id,
                 )
                 return False
             if action == "confirm_payment" and order.expires_at is not None:

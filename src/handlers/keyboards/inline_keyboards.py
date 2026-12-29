@@ -34,6 +34,7 @@ from .advertisement_keyboards import (
     select_timer_deals,
 )
 from .deal_keyboards import (
+    amount_mode_keyboard,
     confirm_action_view,
     deal_offer_view,
     deal_payment_keyboard,
@@ -214,4 +215,5 @@ __all__ = [
     "order_view",
     "confirm_action_view",
     "review_keyboard",
+    "amount_mode_keyboard",
 ]

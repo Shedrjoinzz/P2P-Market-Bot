@@ -487,6 +487,7 @@ class DealFlowTests(AsyncDbTestCase):
         self.assertEqual(_fmt_decimal("100.00000000"), "100")
         self.assertEqual(_fmt_decimal("64.31660000"), "64.3166")
         self.assertEqual(_fmt_decimal("0.44298604"), "0.44298604")
+        self.assertEqual(_fmt_decimal("157.347111968508"), "157.34711197")
 
     async def test_dispute_from_receipt_confirmed(self):
         await self._set_balance("1.5", user=1)
@@ -574,6 +575,83 @@ class DealFlowTests(AsyncDbTestCase):
             await order_view("en", completed, "buyer", reviewed_by_me=True)
         )
         self.assertNotIn("reviewDeal_7", done_cb)
+
+    async def test_seller_cannot_cancel_after_acceptance(self):
+        # Regression: the seller (fiat receiver) could cancel a created
+        # deal after the buyer had already sent fiat off-bot but before
+        # pressing "I paid" -- keeping both the money and the crypto.
+        await self._set_balance("1.5", user=1)
+        ad_id = await self._create_ad(type_add="sell", count="1.0")
+        order = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="cxl1")
+        # While awaiting acceptance the seller may still reject/cancel.
+        self.assertTrue(await DExecute.transition_order(order.id, 1, "accept"))
+        # After acceptance the seller can no longer cancel...
+        self.assertFalse(await DExecute.transition_order(order.id, 1, "cancel"))
+        self.assertEqual((await DExecute.select_order(order.id)).status, "created")
+        # ...but the buyer (payer) still can, releasing the reservation.
+        self.assertTrue(await DExecute.transition_order(order.id, 2, "cancel"))
+        self.assertEqual(await self._offer_count(ad_id), Decimal("1.0"))
+
+        # A fresh awaiting deal: seller cancel is allowed pre-acceptance.
+        order2 = await DExecute.create_order(ad_id, 2, "0.4", 1, idempotency_key="cxl2")
+        self.assertTrue(await DExecute.transition_order(order2.id, 1, "cancel"))
+        self.assertEqual(await self._offer_count(ad_id), Decimal("1.0"))
+
+    async def test_created_keyboard_hides_seller_cancel(self):
+        from types import SimpleNamespace
+
+        from src.handlers.keyboards.deal_keyboards import order_view
+
+        def callbacks(markup):
+            return [btn.callback_data for row in markup.inline_keyboard for btn in row]
+
+        created = SimpleNamespace(id=5, status="created", type_order="sell")
+        seller_cb = callbacks(await order_view("en", created, "seller"))
+        self.assertNotIn("cancelOrder_5", seller_cb)
+        buyer_cb = callbacks(await order_view("en", created, "buyer"))
+        self.assertIn("cancelOrder_5", buyer_cb)
+        self.assertIn("confirmPayment_5", buyer_cb)
+
+    async def test_amount_mode_helpers_and_prompt(self):
+        from types import SimpleNamespace
+
+        from src.handlers.keyboards.deal_keyboards import amount_mode_keyboard
+        from src.handlers.user.deals import _amount_prompt_text, _compute_amounts
+        from src.system.message_system import _messages
+
+        rate = Decimal("64.4077")
+        crypto, fiat = _compute_amounts("fiat", 100, rate)
+        self.assertEqual(fiat, Decimal("100"))
+        self.assertTrue(str(crypto).startswith("1.5526"))
+
+        crypto, fiat = _compute_amounts("crypto", Decimal("1.5"), rate)
+        self.assertEqual(crypto, Decimal("1.5"))
+        self.assertEqual(fiat, Decimal("96.61155"))
+
+        offer = SimpleNamespace(
+            crypto="GRAM",
+            currency="RUB",
+            count=Decimal("2.44298604"),
+            crypto_rates=rate,
+            limit_deals_min=Decimal("100"),
+            limit_deals_max=Decimal("5000000"),
+        )
+        messages = _messages["message"]["en"]
+        fiat_prompt = _amount_prompt_text(messages, offer, "fiat")
+        self.assertIn("157.34711197", fiat_prompt)
+        self.assertNotIn("157.347111968508", fiat_prompt)
+
+        crypto_prompt = _amount_prompt_text(messages, offer, "crypto")
+        self.assertIn("GRAM", crypto_prompt)
+        self.assertIn("2.44298604", crypto_prompt)
+        self.assertIn("1.5526", crypto_prompt)
+
+        markup = await amount_mode_keyboard("en", "RUB", "GRAM")
+        flat = [btn for row in markup.inline_keyboard for btn in row]
+        self.assertIn("amountModeFiat", [b.callback_data for b in flat])
+        self.assertIn("amountModeCrypto", [b.callback_data for b in flat])
+        self.assertTrue(any("RUB" in b.text for b in flat))
+        self.assertTrue(any("GRAM" in b.text for b in flat))
 
 
 if __name__ == "__main__":
