@@ -103,7 +103,7 @@ class MarketLayoutTests(AsyncDbTestCase):
         btc_button = next(
             b for r in coin_rows for b in r if b.callback_data == "p2pBuyType_BTC"
         )
-        self.assertIn("3900027", btc_button.text)
+        self.assertEqual(btc_button.text, "Bitcoin (BTC) • 3 900 027₽ • 0")
         self.assertNotIn("3900027.00000000", btc_button.text)
 
         markup2 = await ikb.market_buy("en", USER_ID, page=2)
@@ -193,14 +193,23 @@ class MarketLayoutTests(AsyncDbTestCase):
         offers = [
             SimpleNamespace(
                 id=i,
+                id_user=1000 + i,
                 crypto="BTC",
+                currency="USD",
                 crypto_rates=Decimal("9000000.00000000"),
                 count=Decimal("0.10000000"),
+                limit_deals_min=Decimal("500"),
+                limit_deals_max=Decimal("3970"),
             )
             for i in range(1, 12)
         ]
         markup = await ikb.offers_for_deal(
-            "en", offers, "buy", page=1, page_base="offersPage_BTC_1_buy"
+            "en",
+            offers,
+            "buy",
+            page=1,
+            page_base="offersPage_BTC_1_buy_price_asc",
+            seller_names={1001: "fastp2porder"},
         )
         offer_rows = [
             r
@@ -208,12 +217,13 @@ class MarketLayoutTests(AsyncDbTestCase):
             if r[0].callback_data.startswith("viewOffer_")
         ]
         self.assertEqual(len(offer_rows), 10)
-        self.assertEqual(offer_rows[0][0].text, "BTC • 9000000 • 0.1")
+        # Seller display name • grouped rate • compact limits range.
+        self.assertEqual(offer_rows[0][0].text, "fastp2porder • $9 000 000 • 500-3.97K")
         callbacks = [b.callback_data for r in markup.inline_keyboard for b in r]
-        self.assertIn("offersPage_BTC_1_buy_2", callbacks)
+        self.assertIn("offersPage_BTC_1_buy_price_asc_2", callbacks)
 
         markup2 = await ikb.offers_for_deal(
-            "en", offers, "buy", page=2, page_base="offersPage_BTC_1_buy"
+            "en", offers, "buy", page=2, page_base="offersPage_BTC_1_buy_price_asc"
         )
         offer_rows2 = [
             r
