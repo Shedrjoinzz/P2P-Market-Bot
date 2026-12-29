@@ -52,6 +52,50 @@ def _acceptor_id(order):
     return order.buyer_id if order.type_order == "buy" else order.seller_id
 
 
+def _compute_amounts(mode, parsed_value, rate_dec):
+    """(crypto_amount, fiat_amount) for a user-entered deal amount.
+
+    ``mode`` is "fiat" (the user entered a fiat sum) or "crypto"
+    (the user entered a crypto sum); conversion uses the offer rate.
+    """
+    value_dec = Decimal(str(parsed_value))
+    if mode == "crypto":
+        return value_dec, value_dec * rate_dec
+    return value_dec / rate_dec, value_dec
+
+
+def _amount_prompt_text(messages, offer, mode):
+    """Amount-entry prompt for the chosen mode, with formatted bounds."""
+    try:
+        count_dec = Decimal(str(offer.count or 0))
+        rate_dec = Decimal(str(offer.crypto_rates or 0))
+        min_dec = Decimal(str(offer.limit_deals_min or 0))
+        max_dec = Decimal(str(offer.limit_deals_max or 0))
+    except Exception:
+        count_dec = rate_dec = min_dec = max_dec = Decimal("0")
+    if mode == "crypto":
+        min_crypto = min_dec / rate_dec if rate_dec > 0 else Decimal("0")
+        max_crypto = (
+            count_dec
+            if max_dec <= 0 or rate_dec <= 0
+            else min(count_dec, max_dec / rate_dec)
+        )
+        return messages["enter_deal_amount_crypto"].format(
+            offer.crypto,
+            _fmt_decimal(max_crypto),
+            offer.crypto,
+            _fmt_decimal(min_crypto),
+            offer.crypto,
+        )
+    volume_fiat = count_dec * rate_dec
+    effective_max = volume_fiat if max_dec <= 0 or volume_fiat < max_dec else max_dec
+    return messages["enter_deal_amount"].format(
+        offer.currency,
+        _fmt_decimal(min_dec),
+        _fmt_decimal(effective_max),
+    )
+
+
 def _status_text(lang_code, status):
     return _messages["message"][lang_code].get(f"deal_status_{status}", status)
 
@@ -317,26 +361,34 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
         await state.clear()
         return await call.answer(messages["payment_not_found"], show_alert=True)
 
-    await state.set_state(DealAccept.amount.state)
+    await state.set_state(DealAccept.amount_mode.state)
     async with fsm_data(state) as data:
         data["payment_id"] = payment_id
         data["idempotency_key"] = uuid.uuid4().hex
 
-    # Effective maximum: the ad's remaining volume caps the order even
-    # when the seller's configured max limit is much higher.
-    try:
-        volume_fiat = Decimal(str(offer.count or 0)) * Decimal(
-            str(offer.crypto_rates or 0)
-        )
-        limit_max_dec = Decimal(str(offer.limit_deals_max or 0))
-    except Exception:
-        volume_fiat = Decimal("0")
-        limit_max_dec = Decimal("0")
-    effective_max = (
-        volume_fiat
-        if limit_max_dec <= 0 or volume_fiat < limit_max_dec
-        else limit_max_dec
+    await call.message.edit_text(
+        messages["select_amount_currency"],
+        reply_markup=await ikb.amount_mode_keyboard(
+            lang_code, offer.currency, offer.crypto
+        ),
     )
+
+
+async def _begin_amount_entry(call, state, mode):
+    """Fix the amount currency (fiat/crypto) and prompt for the amount."""
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    async with fsm_data(state) as data:
+        offer_id = data.get("offer_id")
+    offer = await DExecute.select_offer(offer_id) if offer_id else None
+    if offer is None or not offer.advertisement or offer.id_user == call.from_user.id:
+        await state.clear()
+        return await call.answer(messages["error_deal_create"], show_alert=True)
+
+    async with fsm_data(state) as data:
+        data["amount_mode"] = mode
+    await state.set_state(DealAccept.amount.state)
 
     markup = types.InlineKeyboardMarkup(
         inline_keyboard=[
@@ -349,13 +401,22 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
         ]
     )
     await call.message.edit_text(
-        messages["enter_deal_amount"].format(
-            offer.currency,
-            _fmt_decimal(offer.limit_deals_min),
-            _fmt_decimal(effective_max),
-        ),
-        reply_markup=markup,
+        _amount_prompt_text(messages, offer, mode), reply_markup=markup
     )
+
+
+@router.callback_query(
+    F.data == "amountModeFiat", StateFilter(DealAccept.amount_mode.state)
+)
+async def call_amount_mode_fiat(call: types.CallbackQuery, state: FSMContext):
+    await _begin_amount_entry(call, state, "fiat")
+
+
+@router.callback_query(
+    F.data == "amountModeCrypto", StateFilter(DealAccept.amount_mode.state)
+)
+async def call_amount_mode_crypto(call: types.CallbackQuery, state: FSMContext):
+    await _begin_amount_entry(call, state, "crypto")
 
 
 @router.message(StateFilter(DealAccept.amount.state))
@@ -364,14 +425,15 @@ async def call_deal_amount(message: types.Message, state: FSMContext):
     lang_code = user.lang_code
     messages = _messages["message"][lang_code]
 
-    fiat_amount = parse_finite_positive_float(message.text)
-    if fiat_amount is None:
+    input_amount = parse_finite_positive_float(message.text)
+    if input_amount is None:
         return await message.answer(messages["error_invalid_value"])
 
     async with fsm_data(state) as data:
         offer_id = data.get("offer_id")
         payment_id = data.get("payment_id")
         idempotency_key = data.get("idempotency_key")
+        amount_mode = data.get("amount_mode", "fiat")
 
     offer = await DExecute.select_offer(offer_id) if offer_id else None
     if (
@@ -387,14 +449,14 @@ async def call_deal_amount(message: types.Message, state: FSMContext):
         _fmt_decimal(offer.limit_deals_max),
         offer.currency,
     )
-    fiat_dec = Decimal(str(fiat_amount))
     rate_dec = Decimal(str(offer.crypto_rates))
+    if rate_dec <= 0:
+        return await message.answer(limits_error)
+    crypto_amount, fiat_dec = _compute_amounts(amount_mode, input_amount, rate_dec)
     min_dec = Decimal(str(offer.limit_deals_min or 0))
     max_dec = Decimal(str(offer.limit_deals_max or 0))
-    if rate_dec <= 0 or fiat_dec < min_dec or (max_dec > 0 and fiat_dec > max_dec):
+    if fiat_dec < min_dec or (max_dec > 0 and fiat_dec > max_dec):
         return await message.answer(limits_error)
-
-    crypto_amount = fiat_dec / rate_dec
     available_dec = Decimal(str(offer.count or 0))
     if crypto_amount > available_dec:
         return await message.answer(

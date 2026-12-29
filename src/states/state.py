@@ -78,6 +78,7 @@ class EditOfferTime(StatesGroup):
 
 class DealAccept(StatesGroup):
     payment = State()
+    amount_mode = State()
     amount = State()
 
 

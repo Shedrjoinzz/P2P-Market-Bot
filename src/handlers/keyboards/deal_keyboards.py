@@ -48,6 +48,24 @@ async def orders_history(lang_code, orders):
     return inline_markup.build()
 
 
+async def amount_mode_keyboard(lang_code, currency, crypto):
+    """Choose whether the deal amount is entered in fiat or in crypto."""
+    inline_markup = _MarkupBuilder(row_width=2)
+    buttons = _messages["button"][lang_code]
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=buttons["amount_in_fiat"].format(currency),
+            callback_data="amountModeFiat",
+        ),
+        InlineKeyboardButton(
+            text=buttons["amount_in_crypto"].format(crypto),
+            callback_data="amountModeCrypto",
+        ),
+        InlineKeyboardButton(text=buttons["back"], callback_data="market"),
+    )
+    return inline_markup.build()
+
+
 async def confirm_action_view(lang_code, order_id, final_text_key, final_callback):
     """Confirmation screen: [final action] [back to the order]."""
     inline_markup = _MarkupBuilder(row_width=2)

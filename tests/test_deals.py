@@ -612,6 +612,47 @@ class DealFlowTests(AsyncDbTestCase):
         self.assertIn("cancelOrder_5", buyer_cb)
         self.assertIn("confirmPayment_5", buyer_cb)
 
+    async def test_amount_mode_helpers_and_prompt(self):
+        from types import SimpleNamespace
+
+        from src.handlers.keyboards.deal_keyboards import amount_mode_keyboard
+        from src.handlers.user.deals import _amount_prompt_text, _compute_amounts
+        from src.system.message_system import _messages
+
+        rate = Decimal("64.4077")
+        crypto, fiat = _compute_amounts("fiat", 100, rate)
+        self.assertEqual(fiat, Decimal("100"))
+        self.assertTrue(str(crypto).startswith("1.5526"))
+
+        crypto, fiat = _compute_amounts("crypto", Decimal("1.5"), rate)
+        self.assertEqual(crypto, Decimal("1.5"))
+        self.assertEqual(fiat, Decimal("96.61155"))
+
+        offer = SimpleNamespace(
+            crypto="GRAM",
+            currency="RUB",
+            count=Decimal("2.44298604"),
+            crypto_rates=rate,
+            limit_deals_min=Decimal("100"),
+            limit_deals_max=Decimal("5000000"),
+        )
+        messages = _messages["message"]["en"]
+        fiat_prompt = _amount_prompt_text(messages, offer, "fiat")
+        self.assertIn("157.34711197", fiat_prompt)
+        self.assertNotIn("157.347111968508", fiat_prompt)
+
+        crypto_prompt = _amount_prompt_text(messages, offer, "crypto")
+        self.assertIn("GRAM", crypto_prompt)
+        self.assertIn("2.44298604", crypto_prompt)
+        self.assertIn("1.5526", crypto_prompt)
+
+        markup = await amount_mode_keyboard("en", "RUB", "GRAM")
+        flat = [btn for row in markup.inline_keyboard for btn in row]
+        self.assertIn("amountModeFiat", [b.callback_data for b in flat])
+        self.assertIn("amountModeCrypto", [b.callback_data for b in flat])
+        self.assertTrue(any("RUB" in b.text for b in flat))
+        self.assertTrue(any("GRAM" in b.text for b in flat))
+
 
 if __name__ == "__main__":
     unittest.main()
