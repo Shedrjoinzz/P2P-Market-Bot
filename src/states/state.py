@@ -76,6 +76,10 @@ class EditOfferTime(StatesGroup):
     page = State()
 
 
+class MarketFilter(StatesGroup):
+    amount = State()
+
+
 class DealAccept(StatesGroup):
     payment = State()
     amount_mode = State()

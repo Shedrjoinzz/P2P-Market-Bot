@@ -96,6 +96,45 @@ def _amount_prompt_text(messages, offer, mode):
     )
 
 
+# A deal created at a rate far from the market average is usually a
+# mistake (or a scam): warn before the user proceeds. The rule: warn
+# when |deviation| >= 10% of the market average AND the absolute
+# difference is at least 1 whole currency unit.
+PRICE_WARNING_THRESHOLD_PCT = Decimal("10")
+PRICE_WARNING_MIN_DIFF = Decimal("1")
+
+
+def _price_deviation(rate_value, market_value):
+    """Signed % deviation of an ad rate from the market average.
+
+    Returns the percentage (e.g. Decimal("38.28")) when it is worth
+    warning about, else None.
+    """
+    try:
+        rate = Decimal(str(rate_value))
+        market = Decimal(str(market_value))
+    except Exception:
+        return None
+    if market <= 0 or rate <= 0:
+        return None
+    diff = rate - market
+    if abs(diff) < PRICE_WARNING_MIN_DIFF:
+        return None
+    pct = (diff / market * 100).quantize(Decimal("0.01"))
+    return pct if abs(pct) >= PRICE_WARNING_THRESHOLD_PCT else None
+
+
+def _fmt_rate(value) -> str:
+    """Grouped rate for the ad card: 6150000 -> '6 150 000'."""
+    try:
+        dec = Decimal(str(value))
+    except Exception:
+        return _fmt_decimal(value)
+    if abs(dec) >= 1000:
+        return f"{dec:,.0f}".replace(",", " ")
+    return _fmt_decimal(dec)
+
+
 def _status_text(lang_code, status):
     return _messages["message"][lang_code].get(f"deal_status_{status}", status)
 
@@ -259,74 +298,325 @@ async def call_view_order(call: types.CallbackQuery):
     await _show_order(call, order, call.from_user.id, lang_code)
 
 
-@router.callback_query(F.data.startswith("viewOffer_"))
-async def call_view_offer(call: types.CallbackQuery):
-    user = await DExecute.select_user_all_info(call.from_user.id)
-    lang_code = user.lang_code
+def _parse_offer_ctx(parts):
+    """viewOffer_{id}[_{payment}_{side}_{sort}_{page}] -> ctx dict.
+
+    Sort tokens contain underscores ("price_desc"), so the tail is
+    parsed from the right: last segment is the page, the rest joined
+    is the sort mode.
+    """
+    if len(parts) < 4:
+        return {}
+    tail = parts[4:]
+    page = 1
+    if tail:
+        try:
+            page = int(tail[-1])
+            tail = tail[:-1]
+        except (TypeError, ValueError):
+            page = 1
+    sort = "_".join(tail) if tail else "price_asc"
+    if sort not in ("price_asc", "price_desc", "new"):
+        sort = "price_asc"
+    return {
+        "payment": parts[2],
+        "side": parts[3],
+        "sort": sort,
+        "page": page,
+    }
+
+
+def _offer_ctx_suffix(ctx):
+    if ctx and ctx.get("payment"):
+        return (
+            f"_{ctx['payment']}_{ctx.get('side', 'sell')}"
+            f"_{ctx.get('sort', 'price_asc')}_{ctx.get('page', 1)}"
+        )
+    return ""
+
+
+async def _seller_stats(seller_id):
+    """(display_name, positive, negative, percent) for the ad card."""
+    from src.handlers.user.p2p_profile import _display_name, _reviews
+
+    seller = await DExecute.select_user_all_info(seller_id)
+    if seller is None:
+        return str(seller_id), 0, 0, 0
+    positive, negative, percent = _reviews(seller)
+    return _display_name(seller), positive, negative, percent
+
+
+async def _render_offer_card(call, state, offer, lang_code, ctx=None):
     messages = _messages["message"][lang_code]
-    try:
-        offer_id = int(call.data.split("_")[1])
-    except ValueError:
-        return await call.answer(messages["offer_not_found"], show_alert=True)
-    offer = await DExecute.select_offer(offer_id)
-    if offer is None or not offer.advertisement:
-        return await call.answer(messages["offer_not_found"], show_alert=True)
-    if offer.id_user == call.from_user.id:
-        return await call.answer(messages["error_deal_own_offer"], show_alert=True)
+    buttons = _messages["button"][lang_code]
     records = await _offer_payment_records(offer)
     payment_lines = "\n".join(f"• {label}" for _, label in records) or "—"
-    side_key = "deal_side_sell" if offer.type_add == "sell" else "deal_side_buy"
-    text = messages["deal_offer_info"].format(
+    seller_name, positive, negative, percent = await _seller_stats(offer.id_user)
+    total = positive + negative
+    stats = messages["ad_card_stats"].format(total=total, percent=percent)
+    try:
+        rate_dec = Decimal(str(offer.crypto_rates or 0))
+        count_dec = Decimal(str(offer.count or 0))
+        min_dec = Decimal(str(offer.limit_deals_min or 0))
+        max_dec = Decimal(str(offer.limit_deals_max or 0))
+    except Exception:
+        rate_dec = count_dec = min_dec = max_dec = Decimal("0")
+    if rate_dec > 0:
+        min_crypto = min_dec / rate_dec
+        max_crypto = count_dec if max_dec <= 0 else min(count_dec, max_dec / rate_dec)
+    else:
+        min_crypto = max_crypto = Decimal("0")
+    max_fiat = max_dec if max_dec > 0 else count_dec * rate_dec
+    time_line = ""
+    if getattr(offer, "amount_time", None):
+        time_line = messages["ad_card_payment_time"].format(minutes=offer.amount_time)
+    card_key = "ad_card_info_sell" if offer.type_add == "sell" else "ad_card_info_buy"
+    text = messages[card_key].format(
         offer_id=offer.id,
-        side=messages[side_key],
-        rate=_fmt_decimal(offer.crypto_rates),
+        seller=html.escape(seller_name),
+        stats=stats,
+        rate=_fmt_rate(rate_dec),
         currency=offer.currency,
-        count=_fmt_decimal(offer.count),
+        count=_fmt_decimal(count_dec),
         crypto=offer.crypto,
-        min=_fmt_decimal(offer.limit_deals_min),
-        max=_fmt_decimal(offer.limit_deals_max),
+        min_fiat=_fmt_rate(min_dec),
+        max_fiat=_fmt_rate(max_fiat),
+        min_crypto=_fmt_decimal(min_crypto),
+        max_crypto=_fmt_decimal(max_crypto),
         payment_lines=payment_lines,
+        time_line=time_line,
     )
+    if ctx and ctx.get("payment"):
+        back_callback = (
+            f"offersPage_{offer.crypto}_{ctx['payment']}"
+            f"_{ctx.get('side', 'sell')}_{ctx.get('sort', 'price_asc')}"
+            f"_{ctx.get('page', 1)}"
+        )
+    else:
+        back_callback = "buy" if offer.type_add == "sell" else "sell"
+    primary_key = (
+        "buy_offer_button" if offer.type_add == "sell" else "sell_offer_button"
+    )
+    primary_text = buttons[primary_key].format(offer.crypto)
+    reviews_text = buttons["offer_reviews"].format(total=total, percent=percent)
+    if state is not None and ctx:
+        async with fsm_data(state) as data:
+            data["view_ctx"] = ctx
     await call.message.edit_text(
-        text, reply_markup=await ikb.deal_offer_view(lang_code, offer.id)
+        text,
+        reply_markup=await ikb.deal_offer_view(
+            lang_code,
+            offer.id,
+            back_callback=back_callback,
+            primary_text=primary_text,
+            reviews_text=reviews_text,
+        ),
     )
 
 
-@router.callback_query(F.data.startswith("acceptOffer_"))
-async def call_accept_offer(call: types.CallbackQuery, state: FSMContext):
+@router.callback_query(F.data.startswith("viewOffer_"))
+async def call_view_offer(call: types.CallbackQuery, state: FSMContext):
     user = await DExecute.select_user_all_info(call.from_user.id)
     lang_code = user.lang_code
     messages = _messages["message"][lang_code]
+    parts = call.data.split("_")
     try:
-        offer_id = int(call.data.split("_")[1])
-    except ValueError:
+        offer_id = int(parts[1])
+    except (ValueError, IndexError):
         return await call.answer(messages["offer_not_found"], show_alert=True)
     offer = await DExecute.select_offer(offer_id)
     if offer is None or not offer.advertisement:
         return await call.answer(messages["offer_not_found"], show_alert=True)
     if offer.id_user == call.from_user.id:
         return await call.answer(messages["error_deal_own_offer"], show_alert=True)
+    await _render_offer_card(call, state, offer, lang_code, _parse_offer_ctx(parts))
+
+
+async def _load_acceptable_offer(call, offer_id):
+    """Offer + (lang, messages) with the usual guards, or (None, ..)."""
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    offer = await DExecute.select_offer(offer_id)
+    if offer is None or not offer.advertisement:
+        await call.answer(messages["offer_not_found"], show_alert=True)
+        return None, lang_code, messages
+    if offer.id_user == call.from_user.id:
+        await call.answer(messages["error_deal_own_offer"], show_alert=True)
+        return None, lang_code, messages
+    return offer, lang_code, messages
+
+
+async def _accept_records(call, offer, messages):
+    """Payment records the deal can be paid with (alerts on failure)."""
     if offer.type_add == "buy":
         # The accepting seller is the fiat receiver: they pick one of
         # their own payment records, not the buyer's (offer owner's).
         records = await _actor_payment_records(call.from_user.id)
         if not records:
-            return await call.answer(
-                messages["error_payment_ad"].format(offer.currency), show_alert=True
+            await call.answer(
+                messages["error_payment_ad"].format(offer.currency),
+                show_alert=True,
             )
+            return None
     else:
         records = await _offer_payment_records(offer)
         if not records:
             logger.warning(
-                "acceptOffer: offer %s has no usable payment records", offer_id
+                "acceptOffer: offer %s has no usable payment records", offer.id
             )
-            return await call.answer(messages["error_deal_create"], show_alert=True)
+            await call.answer(messages["error_deal_create"], show_alert=True)
+            return None
+    return records
+
+
+async def _show_payment_selection(call, state, offer, lang_code, records):
     await state.set_state(DealAccept.payment.state)
     async with fsm_data(state) as data:
-        data["offer_id"] = offer_id
+        data["offer_id"] = offer.id
+        view_ctx = data.get("view_ctx") or {}
+    back_callback = f"viewOffer_{offer.id}{_offer_ctx_suffix(view_ctx)}"
     await call.message.edit_text(
-        messages["select_deal_payment"],
-        reply_markup=await ikb.deal_payment_keyboard(lang_code, records),
+        _messages["message"][lang_code]["select_deal_payment"],
+        reply_markup=await ikb.deal_payment_keyboard(
+            lang_code,
+            records,
+            back_callback=back_callback,
+            back_text_key="back_to_offer",
+        ),
+    )
+
+
+async def _begin_accept(call, state, offer, lang_code, messages):
+    records = await _accept_records(call, offer, messages)
+    if records is None:
+        return
+    await _show_payment_selection(call, state, offer, lang_code, records)
+
+
+def _parse_offer_id(call):
+    try:
+        return int(call.data.split("_")[1])
+    except (ValueError, IndexError):
+        return None
+
+
+@router.callback_query(F.data.startswith("acceptOffer_"))
+async def call_accept_offer(call: types.CallbackQuery, state: FSMContext):
+    offer_id = _parse_offer_id(call)
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    if offer_id is None:
+        return await call.answer(
+            _messages["message"][user.lang_code]["offer_not_found"],
+            show_alert=True,
+        )
+    offer, lang_code, messages = await _load_acceptable_offer(call, offer_id)
+    if offer is None:
+        return
+
+    # Price-deviation warning: if the ad rate is far from the market
+    # average, ask for explicit confirmation before creating the deal.
+    market = await DExecute.select_market_average_rate(offer.crypto, offer.currency)
+    pct = _price_deviation(offer.crypto_rates, market)
+    async with fsm_data(state) as data:
+        confirmed_for = data.get("price_confirmed_for")
+        view_ctx = data.get("view_ctx") or {}
+    if pct is not None and confirmed_for != offer.id:
+        buttons = _messages["button"][lang_code]
+        markup = types.InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    types.InlineKeyboardButton(
+                        text=buttons["accept_offer"],
+                        callback_data=f"acceptOfferContinue_{offer.id}",
+                    )
+                ],
+                [
+                    types.InlineKeyboardButton(
+                        text=buttons["back"],
+                        callback_data=(
+                            f"viewOffer_{offer.id}{_offer_ctx_suffix(view_ctx)}"
+                        ),
+                    )
+                ],
+            ]
+        )
+        return await call.message.edit_text(
+            messages["price_deviation_warning"].format(
+                pct=_fmt_decimal(abs(pct)),
+                market=_fmt_rate(market),
+                currency=offer.currency,
+                rate=_fmt_rate(offer.crypto_rates),
+            ),
+            reply_markup=markup,
+        )
+
+    await _begin_accept(call, state, offer, lang_code, messages)
+
+
+@router.callback_query(F.data.startswith("acceptOfferContinue_"))
+async def call_accept_offer_continue(call: types.CallbackQuery, state: FSMContext):
+    offer_id = _parse_offer_id(call)
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    if offer_id is None:
+        return await call.answer(
+            _messages["message"][user.lang_code]["offer_not_found"],
+            show_alert=True,
+        )
+    offer, lang_code, messages = await _load_acceptable_offer(call, offer_id)
+    if offer is None:
+        return
+    async with fsm_data(state) as data:
+        data["price_confirmed_for"] = offer.id
+    await _begin_accept(call, state, offer, lang_code, messages)
+
+
+@router.callback_query(F.data == "dealBackToPayment")
+async def call_back_to_payment(call: types.CallbackQuery, state: FSMContext):
+    """Amount screens -> back to the payment-record selection."""
+    async with fsm_data(state) as data:
+        offer_id = data.get("offer_id")
+    if not offer_id:
+        user = await DExecute.select_user_all_info(call.from_user.id)
+        return await call.answer(
+            _messages["message"][user.lang_code]["error_deal_create"],
+            show_alert=True,
+        )
+    offer, lang_code, messages = await _load_acceptable_offer(call, offer_id)
+    if offer is None:
+        await state.clear()
+        return
+    await _begin_accept(call, state, offer, lang_code, messages)
+
+
+@router.callback_query(F.data.startswith("reportOffer_"))
+async def call_report_offer(call: types.CallbackQuery):
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    await call.answer(
+        _messages["message"][user.lang_code]["report_offer_stub"],
+        show_alert=True,
+    )
+
+
+@router.callback_query(F.data.startswith("offerReviews_"))
+async def call_offer_reviews(call: types.CallbackQuery):
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+    offer_id = _parse_offer_id(call)
+    offer = await DExecute.select_offer(offer_id) if offer_id is not None else None
+    if offer is None:
+        return await call.answer(messages["offer_not_found"], show_alert=True)
+    seller_name, positive, negative, percent = await _seller_stats(offer.id_user)
+    await call.answer(
+        messages["p2p_offer_reviews"].format(
+            seller=html.escape(seller_name),
+            total=positive + negative,
+            percent=percent,
+            positive=positive,
+            negative=negative,
+        ),
+        show_alert=True,
     )
 
 
@@ -369,7 +659,11 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
     await call.message.edit_text(
         messages["select_amount_currency"],
         reply_markup=await ikb.amount_mode_keyboard(
-            lang_code, offer.currency, offer.crypto
+            lang_code,
+            offer.currency,
+            offer.crypto,
+            back_callback="dealBackToPayment",
+            back_text_key="back_to_payment_method",
         ),
     )
 
@@ -394,8 +688,8 @@ async def _begin_amount_entry(call, state, mode):
         inline_keyboard=[
             [
                 types.InlineKeyboardButton(
-                    text=_messages["button"][lang_code]["back"],
-                    callback_data="market",
+                    text=_messages["button"][lang_code]["back_to_payment_method"],
+                    callback_data="dealBackToPayment",
                 )
             ]
         ]

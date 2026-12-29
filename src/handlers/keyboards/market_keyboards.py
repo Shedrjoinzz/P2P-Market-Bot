@@ -20,6 +20,57 @@ def _fmt_number(value) -> str:
     return format(dec.normalize(), "f")
 
 
+_COIN_DISPLAY_NAMES = {
+    "BTC": "Bitcoin (BTC)",
+    "ETH": "Ethereum (ETH)",
+    "USDT": "Tether (USDT)",
+    "LTC": "Litecoin (LTC)",
+    "GRAM": "Gram (GRAM)",
+    "TON": "Gram (TON)",
+}
+
+
+def _coin_display_name(symbol) -> str:
+    symbol = str(symbol or "").upper()
+    return _COIN_DISPLAY_NAMES.get(symbol, symbol)
+
+
+def _fmt_price(value) -> str:
+    """Grouped price: 3900027.5 -> '3 900 028', 64.4077 -> '64.4077'."""
+    if value is None:
+        return "—"
+    dec = Decimal(str(value))
+    if abs(dec) >= 1000:
+        return f"{dec:,.0f}".replace(",", " ")
+    return _fmt_number(dec)
+
+
+def _price_with_currency(value, currency) -> str:
+    formatted = _fmt_price(value)
+    if currency == "USD":
+        return f"${formatted}"
+    if currency == "RUB":
+        return f"{formatted}₽"
+    return f"{formatted} {currency}" if currency else formatted
+
+
+def _compact_money(value) -> str:
+    """500 -> '500', 3970 -> '3.97K', 2000 -> '2K' (button ranges)."""
+    if value is None:
+        return "—"
+    dec = Decimal(str(value))
+    if abs(dec) >= 1000:
+        compact = (dec / 1000).quantize(Decimal("0.01"))
+        return f"{format(compact.normalize(), 'f')}K"
+    return _fmt_number(dec)
+
+
+def _fmt_range(min_value, max_value) -> str:
+    if max_value is None or Decimal(str(max_value)) == 0:
+        return _compact_money(min_value)
+    return f"{_compact_money(min_value)}-{_compact_money(max_value)}"
+
+
 async def market_menu(lang_code, id_user):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
@@ -121,16 +172,12 @@ async def market_sell(lang_code, id_user, page=1):
             crypto_rate = crypto_rate_from_map(
                 cryptocurrency, user_p2p_currency.currency_market, rates_map
             )
-            crypto_rate_and_currency_char = _fmt_number(crypto_rate)
-
-            if user_p2p_currency.currency_market == "USD":
-                crypto_rate_and_currency_char = f"${crypto_rate_and_currency_char}"
-
-            if user_p2p_currency.currency_market == "RUB":
-                crypto_rate_and_currency_char = f"{crypto_rate_and_currency_char}₽"
+            crypto_rate_and_currency_char = _price_with_currency(
+                crypto_rate, user_p2p_currency.currency_market
+            )
 
             in1 = InlineKeyboardButton(
-                text=f"{cryptocurrency} • {crypto_rate_and_currency_char} • {ad_counts.get(cryptocurrency, 0)}",
+                text=f"{_coin_display_name(cryptocurrency)} • {crypto_rate_and_currency_char} • {ad_counts.get(cryptocurrency, 0)}",
                 callback_data=f"p2pSellType_{cryptocurrency}",
             )
             inline_markup.add(in1)
@@ -288,16 +335,12 @@ async def market_buy(lang_code, id_user, page=1):
             crypto_rate = crypto_rate_from_map(
                 cryptocurrency, user_p2p_currency.currency_market, rates_map
             )
-            crypto_rate_and_currency_char = _fmt_number(crypto_rate)
-
-            if user_p2p_currency.currency_market == "USD":
-                crypto_rate_and_currency_char = f"${crypto_rate_and_currency_char}"
-
-            if user_p2p_currency.currency_market == "RUB":
-                crypto_rate_and_currency_char = f"{crypto_rate_and_currency_char}₽"
+            crypto_rate_and_currency_char = _price_with_currency(
+                crypto_rate, user_p2p_currency.currency_market
+            )
 
             in1 = InlineKeyboardButton(
-                text=f"{cryptocurrency} • {crypto_rate_and_currency_char} • {ad_counts.get(cryptocurrency, 0)}",
+                text=f"{_coin_display_name(cryptocurrency)} • {crypto_rate_and_currency_char} • {ad_counts.get(cryptocurrency, 0)}",
                 callback_data=f"p2pBuyType_{cryptocurrency}",
             )
             inline_markup.add(in1)
@@ -316,15 +359,45 @@ async def market_buy(lang_code, id_user, page=1):
     return inline_markup.build()
 
 
-async def offers_for_deal(lang_code, offers, side, page=1, page_base=None):
+async def offers_for_deal(
+    lang_code,
+    offers,
+    side,
+    page=1,
+    page_base=None,
+    coin=None,
+    payment_id=None,
+    sort="price_asc",
+    filter_amount=None,
+    seller_names=None,
+):
     inline_markup = _MarkupBuilder()
+    buttons = _messages["button"][lang_code]
     page_items, page, total_pages = paginate(offers, page)
+    currency = getattr(page_items[0], "currency", None) if page_items else None
+
+    if filter_amount is not None:
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=buttons["filter_reset"], callback_data="offersResetFilter"
+            )
+        )
+
     for offer in page_items:
+        name = (seller_names or {}).get(
+            getattr(offer, "id_user", None)
+        ) or f"#{offer.id}"
+        callback = (
+            f"viewOffer_{offer.id}_{payment_id}_{side}_{sort}_{page}"
+            if payment_id
+            else f"viewOffer_{offer.id}"
+        )
         in1 = InlineKeyboardButton(
-            text=f"{offer.crypto} • {_fmt_number(offer.crypto_rates)} • {_fmt_number(offer.count)}",
-            callback_data=f"viewOffer_{offer.id}",
+            text=f"{name} • {_price_with_currency(offer.crypto_rates, getattr(offer, 'currency', None))} • {_fmt_range(getattr(offer, 'limit_deals_min', None), getattr(offer, 'limit_deals_max', None))}",
+            callback_data=callback,
         )
         inline_markup.add(in1)
+
     if page_base:
         row = nav_row(
             f"{page_base}_{page - 1}" if page > 1 else None,
@@ -332,8 +405,31 @@ async def offers_for_deal(lang_code, offers, side, page=1, page_base=None):
         )
         if row:
             inline_markup.rows.append(row)
-    in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["back"], callback_data=side
+
+    if coin and payment_id:
+        modes = ["price_asc", "price_desc", "new"]
+        next_sort = (
+            modes[(modes.index(sort) + 1) % len(modes)] if sort in modes else modes[0]
+        )
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=buttons["sort_offers"],
+                callback_data=f"offersPage_{coin}_{payment_id}_{side}_{next_sort}_1",
+            )
+        )
+        if filter_amount is not None:
+            filter_text = buttons["filter_amount_button"].format(
+                _fmt_price(filter_amount), currency or ""
+            )
+        else:
+            filter_text = buttons["filter_amount"]
+        inline_markup.add(
+            InlineKeyboardButton(text=filter_text, callback_data="offersFilter")
+        )
+
+    back_callback = (
+        f"p2p{'Buy' if side == 'buy' else 'Sell'}Type_{coin}" if coin else side
     )
+    in2 = InlineKeyboardButton(text=buttons["back"], callback_data=back_callback)
     inline_markup.add(in2)
     return inline_markup.build()

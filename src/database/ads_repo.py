@@ -342,6 +342,113 @@ class AdsRepo:
             finally:
                 await session.aclose()
 
+    async def select_payment_method_stats(
+        crypto: str, currency: str, type_add: str
+    ) -> dict:
+        """{PaymentsAdmin id: (best_rate_or_None, offer_count)} for one market slice.
+
+        "Best" is the lowest rate for sell ads (buyers look for the
+        cheapest) and the highest for buy ads. Matching follows the
+        same catalogue-to-record bridge as
+        ``select_advertisement_user_method``; dead remainders whose
+        remaining volume cannot satisfy their own minimum limit are
+        excluded, exactly as in the offers list.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                admins = (
+                    (await session.execute(select(Models.PaymentsAdmin)))
+                    .scalars()
+                    .all()
+                )
+                records = (
+                    await session.execute(
+                        select(Models.Payments.id, Models.Payments.payment_method)
+                    )
+                ).all()
+                by_method: dict[str, set] = {}
+                for record_id, method in records:
+                    by_method.setdefault(str(method), set()).add(record_id)
+
+                offers = (
+                    (
+                        await session.execute(
+                            select(Models.Advertisement).where(
+                                Models.Advertisement.crypto == crypto,
+                                Models.Advertisement.currency == currency,
+                                Models.Advertisement.type_add == type_add,
+                                Models.Advertisement.advertisement.is_(True),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                offers = [o for o in offers if _offer_has_sellable_volume(o)]
+
+                stats = {}
+                for admin in admins:
+                    candidates = {str(admin.id)}
+                    if admin.name:
+                        candidates.add(admin.name)
+                        candidates.update(
+                            part for part in admin.name.split("_") if part
+                        )
+                    record_ids = set()
+                    for candidate in candidates:
+                        record_ids.update(by_method.get(candidate, set()))
+                    matched = [
+                        o
+                        for o in offers
+                        if record_ids.intersection(parse_payment_ids(o.payment_method))
+                    ]
+                    if not matched:
+                        continue
+                    rates = [
+                        r
+                        for r in (_to_decimal(o.crypto_rates) for o in matched)
+                        if r is not None
+                    ]
+                    if not rates:
+                        continue
+                    best = min(rates) if type_add == "sell" else max(rates)
+                    stats[admin.id] = (best, len(matched))
+                return stats
+            finally:
+                await session.aclose()
+
+    async def select_market_average_rate(crypto: str, currency: str):
+        """Mean rate across published ads for one crypto/fiat pair.
+
+        Used for the price-deviation warning before a deal is created;
+        returns a Decimal or None when no priced ads exist.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                rows = (
+                    (
+                        await session.execute(
+                            select(Models.Advertisement.crypto_rates).where(
+                                Models.Advertisement.crypto == crypto,
+                                Models.Advertisement.currency == currency,
+                                Models.Advertisement.advertisement.is_(True),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                rates = [
+                    r for r in (_to_decimal(v) for v in rows) if r is not None and r > 0
+                ]
+                if not rates:
+                    return None
+                return sum(rates) / len(rates)
+            finally:
+                await session.aclose()
+
     async def select_order_by_max_sell() -> tuple | None:
         pool = await create_session_pool()
         async with pool.begin() as session:

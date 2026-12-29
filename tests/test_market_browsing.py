@@ -1,0 +1,303 @@
+"""Market browsing UX: enriched buttons, back chain, offers
+sort/filter, ad card helpers and the price-deviation warning."""
+
+import os
+import sys
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
+
+from src.handlers.keyboards import market_keyboards as mkb
+from src.system.message_system import _messages
+
+
+def _offer(**kw):
+    base = dict(
+        id=7,
+        id_user=555,
+        crypto="GRAM",
+        currency="RUB",
+        crypto_rates=Decimal("80"),
+        count=Decimal("104"),
+        limit_deals_min=Decimal("2000"),
+        limit_deals_max=Decimal("8341.26"),
+    )
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def _all_callbacks(markup):
+    return [b.callback_data for r in markup.inline_keyboard for b in r]
+
+
+class FormattingTests(unittest.TestCase):
+    def test_coin_display_names(self):
+        self.assertEqual(mkb._coin_display_name("BTC"), "Bitcoin (BTC)")
+        self.assertEqual(mkb._coin_display_name("gram"), "Gram (GRAM)")
+        self.assertEqual(mkb._coin_display_name("DOGE"), "DOGE")
+
+    def test_price_grouping(self):
+        self.assertEqual(mkb._fmt_price(Decimal("3900027.5")), "3 900 028")
+        self.assertEqual(mkb._fmt_price(Decimal("64.4077")), "64.4077")
+        self.assertEqual(mkb._price_with_currency(Decimal("64.4"), "RUB"), "64.4₽")
+        self.assertEqual(mkb._price_with_currency(Decimal("64.4"), "USD"), "$64.4")
+
+    def test_compact_money_and_range(self):
+        self.assertEqual(mkb._compact_money(Decimal("500")), "500")
+        self.assertEqual(mkb._compact_money(Decimal("3970")), "3.97K")
+        self.assertEqual(mkb._compact_money(Decimal("2000")), "2K")
+        self.assertEqual(mkb._fmt_range(Decimal("500"), Decimal("3970")), "500-3.97K")
+
+
+class OffersKeyboardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_offer_button_name_price_limits_and_ctx_callback(self):
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        markup = await ikb.offers_for_deal(
+            "en",
+            [_offer()],
+            "buy",
+            page=1,
+            page_base="offersPage_GRAM_3_buy_price_asc",
+            coin="GRAM",
+            payment_id="3",
+            sort="price_asc",
+            seller_names={555: "fastp2porder"},
+        )
+        offer_buttons = [
+            b
+            for r in markup.inline_keyboard
+            for b in r
+            if b.callback_data.startswith("viewOffer_")
+        ]
+        self.assertEqual(len(offer_buttons), 1)
+        self.assertEqual(offer_buttons[0].text, "fastp2porder • 80₽ • 2K-8.34K")
+        self.assertEqual(
+            offer_buttons[0].callback_data, "viewOffer_7_3_buy_price_asc_1"
+        )
+        # Back walks one step: offers -> payment-method selection.
+        self.assertIn("p2pBuyType_GRAM", _all_callbacks(markup))
+        # Sort button cycles to the next mode.
+        self.assertIn("offersPage_GRAM_3_buy_price_desc_1", _all_callbacks(markup))
+
+    async def test_reset_filter_on_top_only_when_filter_active(self):
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        plain = await ikb.offers_for_deal(
+            "en",
+            [_offer()],
+            "buy",
+            coin="GRAM",
+            payment_id="3",
+        )
+        self.assertNotIn("offersResetFilter", _all_callbacks(plain))
+
+        filtered = await ikb.offers_for_deal(
+            "en",
+            [_offer()],
+            "buy",
+            coin="GRAM",
+            payment_id="3",
+            filter_amount=Decimal("5000"),
+        )
+        self.assertEqual(
+            filtered.inline_keyboard[0][0].callback_data, "offersResetFilter"
+        )
+        self.assertIn("offersFilter", _all_callbacks(filtered))
+
+    async def test_sell_side_back_goes_to_sell_payment_methods(self):
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        markup = await ikb.offers_for_deal(
+            "en", [_offer()], "sell", coin="LTC", payment_id="9"
+        )
+        self.assertIn("p2pSellType_LTC", _all_callbacks(markup))
+
+
+class SortFilterHelperTests(unittest.TestCase):
+    def test_sort_offers(self):
+        from src.handlers.user.sell import _sort_offers
+
+        offers = [
+            _offer(id=1, crypto_rates=Decimal("90")),
+            _offer(id=2, crypto_rates=Decimal("80")),
+            _offer(id=3, crypto_rates=Decimal("85")),
+        ]
+        self.assertEqual([o.id for o in _sort_offers(offers, "price_asc")], [2, 3, 1])
+        self.assertEqual([o.id for o in _sort_offers(offers, "price_desc")], [1, 3, 2])
+        self.assertEqual([o.id for o in _sort_offers(offers, "new")], [3, 2, 1])
+
+    def test_filter_by_amount_respects_limits_and_volume(self):
+        from src.handlers.user.sell import _filter_offers_by_amount
+
+        offers = [
+            _offer(id=1),  # 2000..8341.26 RUB, 104 GRAM @80
+            _offer(id=2, limit_deals_min=Decimal("9000")),
+            _offer(id=3, count=Decimal("10")),  # 5000 RUB = 62.5 > 10
+        ]
+        kept = _filter_offers_by_amount(offers, Decimal("5000"))
+        self.assertEqual([o.id for o in kept], [1])
+        below = _filter_offers_by_amount(offers, Decimal("1000"))
+        self.assertEqual(below, [])
+
+
+class DealCardHelperTests(unittest.TestCase):
+    def test_price_deviation_warning_rule(self):
+        from src.handlers.user.deals import _price_deviation
+
+        # User's example: ad 80 vs market 57.86 -> +38.26% warns.
+        pct = _price_deviation(Decimal("80"), Decimal("57.86"))
+        self.assertIsNotNone(pct)
+        self.assertEqual(pct, Decimal("38.26"))
+        # Close to market: no warning.
+        self.assertIsNone(_price_deviation(Decimal("64"), Decimal("64.4")))
+        # Underpriced far below market also warns (signed negative).
+        pct_low = _price_deviation(Decimal("40"), Decimal("57.86"))
+        self.assertIsNotNone(pct_low)
+        self.assertLess(pct_low, 0)
+        # Tiny absolute differences never warn.
+        self.assertIsNone(_price_deviation(Decimal("0.5"), Decimal("0.45")))
+        # Missing market rate: no warning.
+        self.assertIsNone(_price_deviation(Decimal("80"), None))
+        self.assertIsNone(_price_deviation(Decimal("80"), Decimal("0")))
+
+    def test_fmt_rate_grouping(self):
+        from src.handlers.user.deals import _fmt_rate
+
+        self.assertEqual(_fmt_rate(Decimal("6150000")), "6 150 000")
+        self.assertEqual(_fmt_rate(Decimal("80")), "80")
+        self.assertEqual(_fmt_rate(Decimal("57.86")), "57.86")
+
+    def test_offer_ctx_roundtrip(self):
+        from src.handlers.user.deals import _offer_ctx_suffix, _parse_offer_ctx
+
+        ctx = _parse_offer_ctx("viewOffer_7_3_buy_price_desc_2".split("_"))
+        self.assertEqual(
+            ctx,
+            {"payment": "3", "side": "buy", "sort": "price_desc", "page": 2},
+        )
+        self.assertEqual(_offer_ctx_suffix(ctx), "_3_buy_price_desc_2")
+        self.assertEqual(_offer_ctx_suffix({}), "")
+        self.assertEqual(_parse_offer_ctx(["viewOffer", "7"]), {})
+
+
+class DealKeyboardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ad_card_keyboard_buttons_and_back(self):
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        markup = await ikb.deal_offer_view(
+            "en",
+            7,
+            back_callback="offersPage_GRAM_3_buy_price_asc_1",
+            primary_text="Buy GRAM",
+            reviews_text="Reviews - 33 - 👍 100%",
+        )
+        callbacks = _all_callbacks(markup)
+        self.assertIn("acceptOffer_7", callbacks)
+        self.assertIn("offerReviews_7", callbacks)
+        self.assertIn("reportOffer_7", callbacks)
+        self.assertIn("offersPage_GRAM_3_buy_price_asc_1", callbacks)
+        texts = [b.text for r in markup.inline_keyboard for b in r]
+        self.assertIn("Buy GRAM", texts)
+        self.assertIn("Reviews - 33 - 👍 100%", texts)
+
+    async def test_payment_selection_back_to_offer(self):
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        markup = await ikb.deal_payment_keyboard(
+            "en",
+            [(3, "Sberbank ****1234")],
+            back_callback="viewOffer_7_3_buy_price_asc_1",
+            back_text_key="back_to_offer",
+        )
+        callbacks = _all_callbacks(markup)
+        self.assertIn("viewOffer_7_3_buy_price_asc_1", callbacks)
+        texts = [b.text for r in markup.inline_keyboard for b in r]
+        self.assertIn("<- Back to offer", texts)
+
+    async def test_amount_mode_back_changes_payment_method(self):
+        from src.handlers.keyboards import inline_keyboards as ikb
+
+        markup = await ikb.amount_mode_keyboard(
+            "en",
+            "RUB",
+            "GRAM",
+            back_callback="dealBackToPayment",
+            back_text_key="back_to_payment_method",
+        )
+        self.assertIn("dealBackToPayment", _all_callbacks(markup))
+        texts = [b.text for r in markup.inline_keyboard for b in r]
+        self.assertIn("<- Change payment method", texts)
+
+
+class MessageTemplateTests(unittest.TestCase):
+    def test_new_keys_exist_in_all_locales(self):
+        msg_keys = [
+            "offers_found_info_buy",
+            "offers_found_info_sell",
+            "offers_sort_line_asc",
+            "offers_sort_line_desc",
+            "offers_sort_line_new",
+            "filter_amount_prompt",
+            "ad_card_info_sell",
+            "ad_card_info_buy",
+            "ad_card_stats",
+            "ad_card_payment_time",
+            "price_deviation_warning",
+            "p2p_offer_reviews",
+            "report_offer_stub",
+        ]
+        btn_keys = [
+            "sort_offers",
+            "filter_amount",
+            "filter_amount_button",
+            "filter_reset",
+            "back_to_payment_method",
+            "back_to_offer",
+            "back_to_offers",
+            "buy_offer_button",
+            "sell_offer_button",
+            "report_offer",
+            "offer_reviews",
+        ]
+        for loc, messages in _messages["message"].items():
+            for key in msg_keys:
+                self.assertIn(key, messages, f"{loc}:{key}")
+        for loc, buttons in _messages["button"].items():
+            for key in btn_keys:
+                self.assertIn(key, buttons, f"{loc}:{key}")
+
+    def test_templates_format_in_russian(self):
+        messages = _messages["message"]["ru"]
+        card = messages["ad_card_info_sell"].format(
+            offer_id=2755520,
+            seller="risks",
+            crypto="GRAM",
+            currency="RUB",
+            stats=messages["ad_card_stats"].format(total=33, percent=100),
+            rate="80",
+            count="104",
+            min_fiat="2 000",
+            max_fiat="8 341.26",
+            min_crypto="25",
+            max_crypto="104",
+            payment_lines="• Сбербанк ****1234",
+            time_line=messages["ad_card_payment_time"].format(minutes=15),
+        )
+        self.assertIn("risks продаёт GRAM за RUB", card)
+        self.assertIn("33 отзывов", card)
+        self.assertIn("Срок оплаты", card)
+
+        warning = messages["price_deviation_warning"].format(
+            pct="38.26", market="57.86", currency="RUB", rate="80"
+        )
+        self.assertIn("38.26%", warning)
+        self.assertIn("57.86 RUB", warning)
+
+
+if __name__ == "__main__":
+    unittest.main()

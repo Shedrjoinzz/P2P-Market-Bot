@@ -110,6 +110,40 @@ class UsersRepo:
             finally:
                 await session.aclose()
 
+    async def select_user_display_names(id_users) -> dict:
+        """{telegram id: display name} for market lists and deal screens.
+
+        Preference mirrors the P2P profile: public @p2p_username, then
+        first/last name, then Telegram username, then the numeric id.
+        Unknown users are simply absent from the result.
+        """
+        ids = [i for i in dict.fromkeys(id_users or []) if i is not None]
+        if not ids:
+            return {}
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users).where(Models.Users.id_user.in_(ids))
+                )
+                names = {}
+                for user in result.scalars().all():
+                    if getattr(user, "p2p_username", None):
+                        names[user.id_user] = f"@{user.p2p_username}"
+                        continue
+                    full_name = " ".join(
+                        part for part in (user.name, user.lastname) if part
+                    ).strip()
+                    if full_name:
+                        names[user.id_user] = full_name
+                    elif user.username:
+                        names[user.id_user] = user.username
+                    else:
+                        names[user.id_user] = str(user.id_user)
+                return names
+            finally:
+                await session.aclose()
+
     async def is_user_ban(id_user: int) -> tuple:
         pool = await create_session_pool()
         async with pool.begin() as session:

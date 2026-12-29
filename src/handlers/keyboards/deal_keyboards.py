@@ -4,20 +4,46 @@ from src.handlers.keyboards._markup import _MarkupBuilder
 from src.system.message_system import _messages
 
 
-async def deal_offer_view(lang_code, offer_id):
+async def deal_offer_view(
+    lang_code,
+    offer_id,
+    back_callback="market",
+    primary_text=None,
+    reviews_text=None,
+    back_text_key="back",
+):
+    """Ad card buttons: [accept] [reviews] [report] [back].
+
+    ``back_callback`` walks one step back through the directory chain
+    (ad card -> offers list); ``primary_text`` defaults to the generic
+    accept label, and ``reviews_text`` adds the seller-reviews button.
+    """
     inline_markup = _MarkupBuilder(row_width=2)
-    in1 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["accept_offer"],
-        callback_data=f"acceptOffer_{offer_id}",
+    buttons = _messages["button"][lang_code]
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=primary_text or buttons["accept_offer"],
+            callback_data=f"acceptOffer_{offer_id}",
+        )
     )
-    in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["back"], callback_data="market"
+    if reviews_text:
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=reviews_text, callback_data=f"offerReviews_{offer_id}"
+            )
+        )
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=buttons["report_offer"], callback_data=f"reportOffer_{offer_id}"
+        ),
+        InlineKeyboardButton(text=buttons[back_text_key], callback_data=back_callback),
     )
-    inline_markup.add(in1, in2)
     return inline_markup.build()
 
 
-async def deal_payment_keyboard(lang_code, records):
+async def deal_payment_keyboard(
+    lang_code, records, back_callback="market", back_text_key="back"
+):
     inline_markup = _MarkupBuilder()
     for payment_id, label in records:
         in1 = InlineKeyboardButton(
@@ -25,7 +51,8 @@ async def deal_payment_keyboard(lang_code, records):
         )
         inline_markup.add(in1)
     in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["back"], callback_data="market"
+        text=_messages["button"][lang_code][back_text_key],
+        callback_data=back_callback,
     )
     inline_markup.add(in2)
     return inline_markup.build()
@@ -48,7 +75,9 @@ async def orders_history(lang_code, orders):
     return inline_markup.build()
 
 
-async def amount_mode_keyboard(lang_code, currency, crypto):
+async def amount_mode_keyboard(
+    lang_code, currency, crypto, back_callback="market", back_text_key="back"
+):
     """Choose whether the deal amount is entered in fiat or in crypto."""
     inline_markup = _MarkupBuilder(row_width=2)
     buttons = _messages["button"][lang_code]
@@ -61,7 +90,7 @@ async def amount_mode_keyboard(lang_code, currency, crypto):
             text=buttons["amount_in_crypto"].format(crypto),
             callback_data="amountModeCrypto",
         ),
-        InlineKeyboardButton(text=buttons["back"], callback_data="market"),
+        InlineKeyboardButton(text=buttons[back_text_key], callback_data=back_callback),
     )
     return inline_markup.build()
 

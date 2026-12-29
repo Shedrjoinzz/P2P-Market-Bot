@@ -1,8 +1,29 @@
+from decimal import Decimal
+
 from aiogram.types import InlineKeyboardButton
 
 from src.database.dbase import DExecute
 from src.handlers.keyboards._markup import _MarkupBuilder, nav_row, paginate
 from src.system.message_system import _messages
+
+
+def _fmt_price(value) -> str:
+    """Grouped price for payment-method buttons (see market keyboards)."""
+    if value is None:
+        return "—"
+    dec = Decimal(str(value))
+    if abs(dec) >= 1000:
+        return f"{dec:,.0f}".replace(",", " ")
+    return format(dec.normalize(), "f")
+
+
+def _price_with_currency(value, currency) -> str:
+    formatted = _fmt_price(value)
+    if currency == "USD":
+        return f"${formatted}"
+    if currency == "RUB":
+        return f"{formatted}₽"
+    return f"{formatted} {currency}" if currency else formatted
 
 
 async def select_payments_admin(lang_code, currency):
@@ -183,10 +204,29 @@ async def select_sell_payment_method_type(
         _index = 1
 
     matched = [i for i in pay if type_p2p_char in i[0].currency]
+
+    # Best rate + live offer count per method for this coin/side, so the
+    # button reads like "Sberbank • 64.3₽ • 5" instead of a bare name.
+    try:
+        stats = await DExecute.select_payment_method_stats(
+            call_prev_data,
+            type_p2p_char,
+            "sell" if side == "buy" else "buy",
+        )
+    except Exception:
+        stats = {}
+
     page_items, page, total_pages = paginate(matched, page)
     for i in page_items:
+        name = i[0].name.split("_")[_index]
+        best, count = stats.get(i[0].id, (None, 0))
+        text = (
+            f"{name} • {_price_with_currency(best, type_p2p_char)} • {count}"
+            if best is not None
+            else name
+        )
         in1 = InlineKeyboardButton(
-            text=i[0].name.split("_")[_index],
+            text=text,
             callback_data=f"p2pTypePayments_{call_prev_data}_{i[0].id}_{side}",
         )
         inline_markup.add(in1)
