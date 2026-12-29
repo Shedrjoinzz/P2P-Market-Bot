@@ -889,6 +889,41 @@ class UiWiringTests(unittest.TestCase):
         self.assertEqual(order[0], "answer")
         self.assertIn("edit", order)
 
+    def test_withdraw_handlers_use_shared_router(self):
+        # Regression (the dead "Вывести" button): crypto_withdraw
+        # created its own Router() that was never included in the
+        # dispatcher, so withdraw_ callbacks reached no handler at
+        # all and Telegram spun the button forever. Every module
+        # must register on loader.router.
+        from loader import router as shared_router
+        from src.handlers.user import crypto_withdraw
+
+        self.assertIs(crypto_withdraw.router, shared_router)
+
+    def test_withdraw_entry_reachable_via_dispatcher(self):
+        import loader
+        from src.handlers.user import crypto_withdraw
+
+        self.assertIsNotNone(crypto_withdraw.withdraw_entry)
+
+        def collect(router, seen, found):
+            if id(router) in seen:
+                return
+            seen.add(id(router))
+            for obs_name in ("callback_query", "message"):
+                obs = getattr(router, obs_name, None)
+                for h in getattr(obs, "handlers", []) or []:
+                    cb = getattr(h, "callback", None) or getattr(h, "handler", None)
+                    found.add((obs_name, getattr(cb, "__name__", None)))
+            for sub in getattr(router, "sub_routers", []) or []:
+                collect(sub, seen, found)
+
+        found = set()
+        collect(loader.dp, set(), found)
+        self.assertIn(("callback_query", "withdraw_entry"), found)
+        self.assertIn(("message", "withdraw_amount"), found)
+        self.assertIn(("message", "withdraw_address"), found)
+
     def test_admin_hotwallet_command_registered(self):
         from src.handlers.user.admin import router
 

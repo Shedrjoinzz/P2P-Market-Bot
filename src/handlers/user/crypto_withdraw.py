@@ -12,10 +12,11 @@ refunds exactly once if broadcasting fails.
 import logging
 from decimal import Decimal, InvalidOperation
 
-from aiogram import F, Router, types
+from aiogram import F, types
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
+from loader import router
 from src.database.dbase import DExecute
 from src.database.model import normalize_lang_code
 from src.filters.filter import (
@@ -41,8 +42,6 @@ from src.system.explorer_links import address_link, address_url, network_name
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
-
-router = Router()
 
 _ASK_AMOUNT = "withdraw_ask_amount"
 _ASK_ADDRESS = "withdraw_ask_address"
@@ -121,6 +120,9 @@ def _open_transaction_markup(lang_code, url):
 
 @router.callback_query(F.data.startswith("withdraw_"))
 async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
+    logger.info(
+        "withdraw callback %r from user %s", callback.data, callback.from_user.id
+    )
     # Navigation presses are answered IMMEDIATELY: Telegram keeps the
     # button spinner alive until callback.answer(), so DB/FSM/edit
     # latency before it reads as a hung button. Alert-only outcomes
