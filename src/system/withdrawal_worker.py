@@ -17,6 +17,12 @@ Failure policy:
   (mempool-evicted / never-landed transaction).
 - On-chain revert (Tron contractRet != SUCCESS, ETH receipt 0x0)
   -> failed+refunded.
+
+Double-payout guard: the locally computed txid is persisted on the
+row (status still ``processing``) *before* the signed transaction
+is sent. A crash between send and the broadcast mark therefore
+cannot re-send: the next cycle finds the txid and only tracks
+confirmations for it.
 """
 
 import asyncio
@@ -38,10 +44,11 @@ from src.settings.config import (
     DEPOSIT_CONFIRMATIONS_TRON,
     ETH_RPC_URL,
     TRONGRID_API_KEY,
+    WITHDRAW_DECIMALS,
 )
 from src.system import chain_signing, wallet_hd
 from src.system.deposit_monitor import (
-    USDT_ETH_CONTRACT,
+    ETH_TOKEN_CONTRACTS,
     USDT_TRON_CONTRACT,
     _btc_tip_height,
     _get_json,
@@ -98,7 +105,7 @@ _UTXO_API_BASE = {
 }
 
 
-async def _broadcast_utxo(session, wallet, w, network):
+async def _broadcast_utxo(session, wallet, w, network, on_prepared=None):
     base = _UTXO_API_BASE[network]
     hot = wallet.hot_address(w.coin, network)
     priv = wallet.hot_privkey(network)
@@ -111,6 +118,8 @@ async def _broadcast_utxo(session, wallet, w, network):
     built = chain_signing.build_btc_tx(
         priv, utxos, w.address, amount_sat, rate, dest_network=network
     )
+    if on_prepared is not None:
+        await on_prepared(built["txid"])
     async with session.post(
         f"{base}/tx",
         data=built["raw_hex"],
@@ -125,15 +134,15 @@ async def _broadcast_utxo(session, wallet, w, network):
         return body.strip() or built["txid"]
 
 
-async def _broadcast_btc(session, wallet, w):
-    return await _broadcast_utxo(session, wallet, w, "BTC")
+async def _broadcast_btc(session, wallet, w, on_prepared=None):
+    return await _broadcast_utxo(session, wallet, w, "BTC", on_prepared)
 
 
-async def _broadcast_ltc(session, wallet, w):
-    return await _broadcast_utxo(session, wallet, w, "LTC")
+async def _broadcast_ltc(session, wallet, w, on_prepared=None):
+    return await _broadcast_utxo(session, wallet, w, "LTC", on_prepared)
 
 
-async def _broadcast_tron(session, wallet, w):
+async def _broadcast_tron(session, wallet, w, on_prepared=None):
     hot = wallet.hot_address("USDT", "TRON")
     priv = wallet.hot_privkey("TRON")
     account = await _get_json(
@@ -143,7 +152,7 @@ async def _broadcast_tron(session, wallet, w):
     )
     if account is None:
         raise ChainApiError("TronGrid account lookup failed")
-    amount_raw = int(w.amount * 10**6)
+    amount_raw = int(w.amount * 10 ** WITHDRAW_DECIMALS[("USDT", "TRON")])
     usdt_balance = 0
     for entry in account.get("trc20", []):
         if USDT_TRON_CONTRACT in entry:
@@ -179,6 +188,8 @@ async def _broadcast_tron(session, wallet, w):
     if not (trigger.get("result") or {}).get("result") or not tx.get("raw_data_hex"):
         raise ChainApiError(f"TronGrid trigger failed: {trigger.get('result')}")
     signature = chain_signing.tron_sign(priv, tx["raw_data_hex"])
+    if on_prepared is not None:
+        await on_prepared(tx["txID"])
     broadcast = await _post_json(
         session,
         "https://api.trongrid.io/wallet/broadcasttransaction",
@@ -194,7 +205,7 @@ async def _broadcast_tron(session, wallet, w):
     return tx["txID"]
 
 
-async def _broadcast_eth(session, wallet, w):
+async def _broadcast_eth(session, wallet, w, on_prepared=None):
     hot = wallet.hot_address("ETH", "ETH")
     priv = wallet.hot_privkey("ETH")
     nonce = int(await _rpc(session, "eth_getTransactionCount", [hot, "pending"]), 16)
@@ -210,28 +221,31 @@ async def _broadcast_eth(session, wallet, w):
         raw, txid = chain_signing.build_eth_tx(
             priv, nonce, gas_price, gas_limit, w.address, value_wei, b"", chain_id
         )
-    else:  # USDT on Ethereum (ERC-20)
-        amount_raw = int(w.amount * 10**6)
+    else:  # ERC-20 token on Ethereum (contract resolved by coin)
+        contract = ETH_TOKEN_CONTRACTS.get(w.coin)
+        if contract is None:
+            raise ChainApiError(f"no ERC-20 broadcast path for {w.coin}/ETH")
+        amount_raw = int(w.amount * 10 ** WITHDRAW_DECIMALS.get((w.coin, "ETH"), 6))
         balance_hex = await _rpc(
             session,
             "eth_call",
             [
                 {
-                    "to": USDT_ETH_CONTRACT,
+                    "to": contract,
                     "data": "0x70a08231" + hot[2:].lower().rjust(64, "0"),
                 },
                 "latest",
             ],
         )
         if int(balance_hex, 16) < amount_raw:
-            raise chain_signing.InsufficientFunds("hot USDT-ETH balance too low")
+            raise chain_signing.InsufficientFunds(f"hot {w.coin}-ETH balance too low")
         data = chain_signing.eth_transfer_data(w.address, amount_raw)
         try:
             gas_limit = int(
                 await _rpc(
                     session,
                     "eth_estimateGas",
-                    [{"from": hot, "to": USDT_ETH_CONTRACT, "data": "0x" + data.hex()}],
+                    [{"from": hot, "to": contract, "data": "0x" + data.hex()}],
                 ),
                 16,
             )
@@ -240,28 +254,23 @@ async def _broadcast_eth(session, wallet, w):
         if eth_balance < gas_limit * gas_price:
             raise chain_signing.InsufficientFunds("hot ETH below gas reserve")
         raw, txid = chain_signing.build_eth_tx(
-            priv,
-            nonce,
-            gas_price,
-            gas_limit,
-            USDT_ETH_CONTRACT,
-            0,
-            data,
-            chain_id,
+            priv, nonce, gas_price, gas_limit, contract, 0, data, chain_id
         )
+    if on_prepared is not None:
+        await on_prepared(txid)
     sent = await _rpc(session, "eth_sendRawTransaction", ["0x" + raw.hex()])
     return sent or txid
 
 
-async def _broadcast(session, wallet, w):
+async def _broadcast(session, wallet, w, on_prepared=None):
     if (w.coin, w.network) == ("BTC", "BTC"):
-        return await _broadcast_btc(session, wallet, w)
+        return await _broadcast_btc(session, wallet, w, on_prepared)
     if (w.coin, w.network) == ("LTC", "LTC"):
-        return await _broadcast_ltc(session, wallet, w)
+        return await _broadcast_ltc(session, wallet, w, on_prepared)
     if (w.coin, w.network) == ("USDT", "TRON"):
-        return await _broadcast_tron(session, wallet, w)
+        return await _broadcast_tron(session, wallet, w, on_prepared)
     if w.network == "ETH" and w.coin in ("ETH", "USDT"):
-        return await _broadcast_eth(session, wallet, w)
+        return await _broadcast_eth(session, wallet, w, on_prepared)
     raise ChainApiError(f"no broadcast path for {w.coin}/{w.network}")
 
 
@@ -413,8 +422,20 @@ async def _fail_and_notify(w, reason):
 
 
 async def _process_processing(session, wallet, w):
+    if w.txid:
+        # A previous cycle persisted the txid but died before the
+        # broadcast mark (crash between send and mark). Re-sending
+        # could pay out twice -- only track this transaction now.
+        await DExecute.mark_withdrawal_broadcast(w.id, w.txid)
+        await _process_broadcast(session, w)
+        return
+
+    async def _record_txid(txid):
+        if not await DExecute.record_withdrawal_txid(w.id, txid):
+            raise ChainApiError(f"withdrawal {w.id}: could not persist txid")
+
     try:
-        txid = await _broadcast(session, wallet, w)
+        txid = await _broadcast(session, wallet, w, on_prepared=_record_txid)
     except chain_signing.InsufficientFunds as exc:
         await _fail_and_notify(w, f"insufficient hot funds: {exc}")
         return

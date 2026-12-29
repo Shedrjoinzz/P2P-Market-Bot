@@ -114,22 +114,36 @@ def _convertbits(data, frombits, tobits, pad=True):
     return out
 
 
+def _is_zero_hash(data: bytes) -> bool:
+    return not any(data)
+
+
 def validate_btc_address(address: str) -> bool:
     if not isinstance(address, str) or not address:
         return False
     decoded = _bech32_decode(address)
     if decoded is not None:
-        hrp, _version, _program = decoded
-        return hrp in ("bc", "tb")
+        hrp, _version, program = decoded
+        return hrp in ("bc", "tb") and not _is_zero_hash(program)
     payload = _base58check_decode(address)
-    return payload is not None and len(payload) == 21 and payload[0] in (0x00, 0x05)
+    return (
+        payload is not None
+        and len(payload) == 21
+        and payload[0] in (0x00, 0x05)
+        and not _is_zero_hash(payload[1:])
+    )
 
 
 def validate_tron_address(address: str) -> bool:
     if not isinstance(address, str):
         return False
     payload = _base58check_decode(address)
-    return payload is not None and len(payload) == 21 and payload[0] == 0x41
+    return (
+        payload is not None
+        and len(payload) == 21
+        and payload[0] == 0x41
+        and not _is_zero_hash(payload[1:])
+    )
 
 
 def validate_ltc_address(address: str) -> bool:
@@ -137,17 +151,22 @@ def validate_ltc_address(address: str) -> bool:
         return False
     decoded = _bech32_decode(address)
     if decoded is not None:
-        hrp, _version, _program = decoded
-        return hrp in ("ltc", "ltbc")
+        hrp, _version, program = decoded
+        return hrp in ("ltc", "ltbc") and not _is_zero_hash(program)
     payload = _base58check_decode(address)
     # 0x30 = Litecoin P2PKH (L...), 0x32 = P2SH (M...)
-    return payload is not None and len(payload) == 21 and payload[0] in (0x30, 0x32)
+    return (
+        payload is not None
+        and len(payload) == 21
+        and payload[0] in (0x30, 0x32)
+        and not _is_zero_hash(payload[1:])
+    )
 
 
 def validate_ton_address(address: str) -> bool:
     """Mainnet workchain-0 TON address: UQ.../EQ... or raw 0:<hex>."""
     parsed = wallet_hd.ton_address_to_raw(address)
-    return parsed is not None and parsed[0] == 0
+    return parsed is not None and parsed[0] == 0 and not _is_zero_hash(parsed[1])
 
 
 def validate_eth_address(address: str) -> bool:
@@ -156,10 +175,10 @@ def validate_eth_address(address: str) -> bool:
     if not address.startswith("0x"):
         return False
     try:
-        int(address[2:], 16)
+        value = int(address[2:], 16)
     except ValueError:
         return False
-    return True
+    return value != 0
 
 
 def validate_address(network: str, address: str) -> bool:

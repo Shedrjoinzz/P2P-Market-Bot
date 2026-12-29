@@ -18,12 +18,23 @@ from aiogram.fsm.context import FSMContext
 
 from src.database.dbase import DExecute
 from src.database.model import normalize_lang_code
-from src.filters.filter import coin_price_in_fiat, fmt_money_2dp
+from src.filters.filter import (
+    _normalize_numeric_text,
+    coin_price_in_fiat,
+    fmt_money_2dp,
+)
 from src.handlers.keyboards.inline_keyboards import (
     withdraw_coins_keyboard,
     withdraw_networks_keyboard,
 )
-from src.settings.config import WITHDRAW_FEES, WITHDRAW_MIN, WITHDRAWALS_ENABLED
+from src.settings.config import (
+    WITHDRAW_DAILY_MAX,
+    WITHDRAW_DECIMALS,
+    WITHDRAW_FEES,
+    WITHDRAW_MAX_PER_TX,
+    WITHDRAW_MIN,
+    WITHDRAWALS_ENABLED,
+)
 from src.states.state import Withdraw
 from src.system import chain_signing, coin_registry
 from src.system.explorer_links import address_link, address_url, network_name
@@ -55,6 +66,27 @@ async def _lang_code(user_id, fallback=None) -> str:
 
 def _fmt(amount: Decimal) -> str:
     return format(amount.normalize(), "f")
+
+
+def _parse_withdraw_amount(raw) -> Decimal | None:
+    """Parse a user-typed amount the same forgiving way as ad rates
+    (decimal commas, space grouping, copied formatting), but stay in
+    Decimal -- money must not round-trip through float."""
+    if raw is None:
+        return None
+    try:
+        amount = Decimal(_normalize_numeric_text(str(raw)))
+    except InvalidOperation:
+        return None
+    return amount if amount.is_finite() and amount > 0 else None
+
+
+def _fits_decimals(amount: Decimal, decimals) -> bool:
+    """True when the amount is exact at the route's smallest unit."""
+    if decimals is None:
+        return True
+    scaled = amount.scaleb(decimals)
+    return scaled == scaled.to_integral_value()
 
 
 async def _amount_fiat_phrase(user_id, coin, amount) -> str:
@@ -204,23 +236,50 @@ async def withdraw_amount(message: types.Message, state: FSMContext):
     lang_code = await _lang_code(
         message.from_user.id, getattr(message.from_user, "language_code", None)
     )
-    raw = (message.text or "").strip().replace(",", ".")
     data = await state.get_data()
     coin, network = data.get("coin"), data.get("network")
     fee = WITHDRAW_FEES.get((coin, network))
-    try:
-        amount = Decimal(raw)
-    except InvalidOperation:
-        amount = None
+    amount = _parse_withdraw_amount(message.text)
     minimum = WITHDRAW_MIN.get(coin)
     if (
         amount is None
-        or not amount.is_finite()
-        or amount <= 0
-        or (minimum is not None and amount < minimum)
         or fee is None
+        or (minimum is not None and amount < minimum)
+        or not _fits_decimals(amount, WITHDRAW_DECIMALS.get((coin, network)))
     ):
         await message.answer(_text("withdraw_invalid_amount", lang_code))
+        return
+    max_per_tx = WITHDRAW_MAX_PER_TX.get(coin)
+    if max_per_tx is not None and amount > max_per_tx:
+        await message.answer(
+            _text(
+                "withdraw_limit_exceeded",
+                lang_code,
+                limit=_fmt(max_per_tx),
+                coin=coin,
+            )
+        )
+        return
+    daily_max = WITHDRAW_DAILY_MAX.get(coin)
+    if daily_max is not None:
+        spent_today = await DExecute.sum_withdrawals_today(message.from_user.id, coin)
+        if spent_today + amount > daily_max:
+            await message.answer(
+                _text(
+                    "withdraw_limit_exceeded",
+                    lang_code,
+                    limit=_fmt(daily_max),
+                    coin=coin,
+                )
+            )
+            return
+    balance = Decimal(
+        str(await DExecute.select_one_balance_user(message.from_user.id, coin) or 0)
+    )
+    if amount + fee > balance:
+        await message.answer(
+            _text("withdraw_insufficient", lang_code, total=_fmt(amount + fee))
+        )
         return
     await state.update_data(amount=amount)
     await state.set_state(Withdraw.address)

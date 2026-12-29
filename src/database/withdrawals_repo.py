@@ -9,10 +9,16 @@ status under the row lock, so a second failure attempt is a no-op.
 
 import logging
 from datetime import date
+from decimal import Decimal
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 
-from ._common import _credit_balance, _debit_balance_conditional, _record_ledger
+from ._common import (
+    _credit_balance,
+    _debit_balance_conditional,
+    _record_ledger,
+    _to_decimal,
+)
 from .dbsession import create_session_pool
 from .model import Models, WithdrawalInfo
 
@@ -84,6 +90,61 @@ class WithdrawalsRepo:
                     .order_by(Models.Withdrawals.id)
                 )
                 return [_withdrawal_info(row) for row in result.scalars().all()]
+            finally:
+                await session.aclose()
+
+    @staticmethod
+    async def record_withdrawal_txid(withdrawal_id: int, txid: str) -> bool:
+        """Persist the prepared txid while still ``processing``.
+
+        The worker records the (locally computed) txid *before* the
+        signed transaction is sent, so a crash between send and the
+        ``broadcast`` mark can never cause a re-send (double payout):
+        the next cycle finds the txid on the row and only tracks its
+        confirmation. Conditional on status + empty txid, so a second
+        recorder loses cleanly.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                flipped = await session.execute(
+                    update(Models.Withdrawals)
+                    .where(
+                        Models.Withdrawals.id == withdrawal_id,
+                        Models.Withdrawals.status == "processing",
+                        Models.Withdrawals.txid.is_(None),
+                    )
+                    .values(txid=txid)
+                )
+                if flipped.rowcount != 1:
+                    return False
+                await session.commit()
+                return True
+            finally:
+                await session.aclose()
+
+    @staticmethod
+    async def sum_withdrawals_today(id_user: int, coin: str):
+        """Sum of withdrawal amounts created today (fees excluded).
+
+        Counts every non-failed attempt (processing/broadcast/
+        completed) so a daily cap cannot be dodged by re-trying
+        failed broadcasts the same day.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(func.coalesce(func.sum(Models.Withdrawals.amount), 0)).where(
+                        Models.Withdrawals.id_user == id_user,
+                        Models.Withdrawals.coin == coin,
+                        Models.Withdrawals.date == date.today(),
+                        Models.Withdrawals.status.in_(
+                            ["processing", "broadcast", "completed"]
+                        ),
+                    )
+                )
+                return _to_decimal(result.scalar_one()) or Decimal("0")
             finally:
                 await session.aclose()
 

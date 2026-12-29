@@ -1,10 +1,10 @@
 # Архитектура проекта
 
-Монолит на aiogram 3.24: polling, асинхронный SQLAlchemy 2.0
+Монолит на aiogram 3.34: polling, асинхронный SQLAlchemy 2.0
 (asyncpg/Postgres в проде, SQLite в тестах), FSM в Redis при
 заданном `REDIS_URL`, иначе в памяти.
-Код — ~8700 строк в `src/`, Alembic-миграции в `migrations/`, тесты —
-`tests/` (145+, реальный DB-слой на временной SQLite).
+Код — ~28 500 строк в `src/`, Alembic-миграции в `migrations/`, тесты —
+`tests/` (440+, реальный DB-слой на временной SQLite).
 
 ## Точки входа
 

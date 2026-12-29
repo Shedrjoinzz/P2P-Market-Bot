@@ -158,6 +158,26 @@ class AddressValidationTests(unittest.TestCase):
         self.assertFalse(chain_signing.validate_address("TON", GRAM_DEST[:-1] + "A"))
         self.assertFalse(chain_signing.validate_address("TON", "UQinvalid"))
 
+    def test_zero_addresses_rejected(self):
+        # Sending to a zero hash burns the coins; never valid output.
+        self.assertFalse(chain_signing.validate_address("ETH", "0x" + "00" * 20))
+        self.assertFalse(chain_signing.validate_address("TON", "0:" + "00" * 32))
+        self.assertFalse(
+            chain_signing.validate_address(
+                "BTC", wallet_hd._base58check(b"\x00" + b"\x00" * 20)
+            )
+        )
+        self.assertFalse(
+            chain_signing.validate_address(
+                "LTC", wallet_hd._base58check(b"\x30" + b"\x00" * 20)
+            )
+        )
+        self.assertFalse(
+            chain_signing.validate_address(
+                "TRON", wallet_hd._base58check(b"\x41" + b"\x00" * 20)
+            )
+        )
+
     def test_unknown_network_rejected(self):
         self.assertFalse(chain_signing.validate_address("DOGE", "whatever"))
 
@@ -363,6 +383,92 @@ class WithdrawalRepoTests(AsyncDbTestCase):
         self.assertIsNone(await DExecute.fail_withdrawal(wid))
         self.assertEqual(await self._balance(), Decimal("100"))
 
+    async def test_record_txid_once_and_sum_today(self):
+        from src.database.dbase import DExecute
+
+        await self._seed()
+        wid = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("5"), Decimal("0.1")
+        )
+        self.assertTrue(await DExecute.record_withdrawal_txid(wid, "prepared-1"))
+        # Second recorder (different txid) loses; the first txid stands.
+        self.assertFalse(await DExecute.record_withdrawal_txid(wid, "prepared-2"))
+        pending = await DExecute.select_pending_withdrawals()
+        self.assertEqual(pending[0].txid, "prepared-1")
+        self.assertEqual(
+            await DExecute.sum_withdrawals_today(USER_ID, "USDT"), Decimal("5")
+        )
+        wid2 = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("7"), Decimal("0.1")
+        )
+        self.assertEqual(
+            await DExecute.sum_withdrawals_today(USER_ID, "USDT"), Decimal("12")
+        )
+        # Failed attempts do not count towards the daily cap.
+        await DExecute.fail_withdrawal(wid2)
+        self.assertEqual(
+            await DExecute.sum_withdrawals_today(USER_ID, "USDT"), Decimal("5")
+        )
+
+    async def test_process_processing_records_txid_before_send(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.database.dbase import DExecute
+        from src.system import withdrawal_worker as worker
+
+        await self._seed()
+        wid = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("5"), Decimal("0.1")
+        )
+        seen = {}
+
+        async def fake_broadcast(session, wallet, w, on_prepared=None):
+            await on_prepared("prepared-tx")
+            rows = await DExecute.select_pending_withdrawals()
+            seen["txid_at_send"] = rows[0].txid
+            seen["status_at_send"] = rows[0].status
+            return "prepared-tx"
+
+        w = (await DExecute.select_pending_withdrawals())[0]
+        with (
+            mock.patch.object(worker, "_broadcast", fake_broadcast),
+            mock.patch.object(worker, "_notify", mock.AsyncMock()),
+        ):
+            await worker._process_processing(None, SimpleNamespace(), w)
+        # The txid was durable before the send, still processing.
+        self.assertEqual(seen["txid_at_send"], "prepared-tx")
+        self.assertEqual(seen["status_at_send"], "processing")
+        rows = await DExecute.select_pending_withdrawals()
+        self.assertEqual(rows[0].status, "broadcast")
+        self.assertEqual(rows[0].txid, "prepared-tx")
+
+    async def test_process_processing_never_resends_prepared_txid(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.database.dbase import DExecute
+        from src.system import withdrawal_worker as worker
+
+        await self._seed()
+        wid = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("5"), Decimal("0.1")
+        )
+        self.assertTrue(await DExecute.record_withdrawal_txid(wid, "prepared-tx"))
+        w = (await DExecute.select_pending_withdrawals())[0]
+        broadcast = mock.AsyncMock(side_effect=AssertionError("must not re-send"))
+        with (
+            mock.patch.object(worker, "_broadcast", broadcast),
+            mock.patch.object(
+                worker, "_outcome", mock.AsyncMock(return_value="completed")
+            ),
+            mock.patch.object(worker, "_notify", mock.AsyncMock()),
+        ):
+            await worker._process_processing(None, SimpleNamespace(), w)
+        broadcast.assert_not_awaited()
+        # Recovery marked it broadcast and tracked it to completion.
+        self.assertEqual(await DExecute.select_pending_withdrawals(), [])
+
     async def test_insufficient_balance_creates_nothing(self):
         from src.database.dbase import DExecute
 
@@ -446,6 +552,110 @@ class UiWiringTests(unittest.TestCase):
             asyncio.run(crypto_withdraw.withdraw_amount(message, state))
         # Stored Russian wins over the unsupported Telegram locale.
         self.assertIn("Некорректная сумма", message.answer.await_args.args[0])
+        state.set_state.assert_not_awaited()
+
+    def test_amount_parser_and_decimals(self):
+        from src.handlers.user.crypto_withdraw import (
+            _fits_decimals,
+            _parse_withdraw_amount,
+        )
+
+        self.assertEqual(_parse_withdraw_amount("1 000,5"), Decimal("1000.5"))
+        self.assertEqual(_parse_withdraw_amount("1.234,56"), Decimal("1234.56"))
+        self.assertEqual(_parse_withdraw_amount("1,234.56"), Decimal("1234.56"))
+        self.assertEqual(_parse_withdraw_amount("0.1234567"), Decimal("0.1234567"))
+        self.assertIsNone(_parse_withdraw_amount("abc"))
+        self.assertIsNone(_parse_withdraw_amount("-5"))
+        self.assertIsNone(_parse_withdraw_amount("nan"))
+        self.assertTrue(_fits_decimals(Decimal("1.123456"), 6))
+        self.assertFalse(_fits_decimals(Decimal("1.1234567"), 6))
+        self.assertTrue(_fits_decimals(Decimal("1.2300"), 2))
+
+    def _amount_message(self, text, balance="1000"):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=USER_ID, language_code="de"),
+            text=text,
+            answer=mock.AsyncMock(),
+        )
+        state = SimpleNamespace(
+            get_data=mock.AsyncMock(return_value={"coin": "USDT", "network": "TRON"}),
+            update_data=mock.AsyncMock(),
+            set_state=mock.AsyncMock(),
+        )
+        stored = SimpleNamespace(lang_code="ru", currency="RUB")
+        patches = [
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_one_balance_user",
+                mock.AsyncMock(return_value=Decimal(balance)),
+            ),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        asyncio.run(crypto_withdraw.withdraw_amount(message, state))
+        return message, state
+
+    def test_withdraw_amount_balance_checked_at_entry(self):
+        message, state = self._amount_message("90", balance="50")
+        self.assertIn("Недостаточно средств", message.answer.await_args.args[0])
+        state.set_state.assert_not_awaited()
+
+    def test_withdraw_amount_rejects_excess_precision(self):
+        # 7 decimal places do not fit USDT's 6 -- rejecting beats the
+        # old silent truncation at broadcast time.
+        message, state = self._amount_message("1.1234567")
+        self.assertIn("Некорректная сумма", message.answer.await_args.args[0])
+        state.set_state.assert_not_awaited()
+
+    def test_withdraw_amount_limit_exceeded(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=USER_ID, language_code="de"),
+            text="20",
+            answer=mock.AsyncMock(),
+        )
+        state = SimpleNamespace(
+            get_data=mock.AsyncMock(return_value={"coin": "USDT", "network": "TRON"}),
+            update_data=mock.AsyncMock(),
+            set_state=mock.AsyncMock(),
+        )
+        stored = SimpleNamespace(lang_code="ru", currency="RUB")
+        with (
+            mock.patch.object(
+                crypto_withdraw, "WITHDRAW_MAX_PER_TX", {"USDT": Decimal("10")}
+            ),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_one_balance_user",
+                mock.AsyncMock(return_value=Decimal("1000")),
+            ),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_amount(message, state))
+        answer_text = message.answer.await_args.args[0]
+        self.assertIn("Превышен лимит", answer_text)
+        self.assertIn("10 USDT", answer_text)
         state.set_state.assert_not_awaited()
 
     def test_admin_hotwallet_command_registered(self):

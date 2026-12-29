@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -152,6 +152,43 @@ WITHDRAW_MIN: dict = {
     "USDT": Decimal("1"),
     "ETH": Decimal("0.002"),
     "LTC": Decimal("0.01"),
+}
+
+# Smallest units the withdraw flow accepts per route. Amounts with
+# finer precision are rejected at entry instead of being silently
+# truncated when broadcast (the ledger debit would otherwise differ
+# from the on-chain amount). ETH is capped at the wallet's accounting
+# precision (8dp, matching the Numeric(scale=8) balance columns),
+# not the chain's 18.
+WITHDRAW_DECIMALS: dict = {
+    ("BTC", "BTC"): 8,
+    ("LTC", "LTC"): 8,
+    ("USDT", "TRON"): 6,
+    ("USDT", "ETH"): 6,
+    ("ETH", "ETH"): 8,
+}
+
+
+def _env_decimal(name: str):
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() and value > 0 else None
+
+
+# Optional risk limits (unset = unlimited). WITHDRAW_MAX_<COIN> caps a
+# single withdrawal amount; WITHDRAW_DAILY_<COIN> caps the sum of
+# amounts (fees excluded) created per user per day. Fee *amounts*
+# themselves are a separate pricing decision and stay in WITHDRAW_FEES.
+WITHDRAW_MAX_PER_TX: dict = {
+    coin: _env_decimal(f"WITHDRAW_MAX_{coin}") for coin in WITHDRAW_MIN
+}
+WITHDRAW_DAILY_MAX: dict = {
+    coin: _env_decimal(f"WITHDRAW_DAILY_{coin}") for coin in WITHDRAW_MIN
 }
 
 # P2P Market commission percents shown in Settings -> Fees and limits.
