@@ -22,6 +22,20 @@ class ParseFinitePositiveFloatTests(unittest.TestCase):
         self.assertEqual(parse_finite_positive_float(4), 4.0)
         self.assertEqual(parse_finite_positive_float(Decimal("1.5")), 1.5)
 
+    def test_accepts_user_formatted_numbers(self):
+        # Russian decimal comma, grouping spaces, currency decorations
+        # copied from the rate prompt, and EN grouping commas.
+        self.assertEqual(parse_finite_positive_float("62,40"), 62.4)
+        self.assertEqual(parse_finite_positive_float("🪙 62.40₽"), 62.4)
+        self.assertEqual(parse_finite_positive_float("🪙 62,40₽"), 62.4)
+        self.assertEqual(parse_finite_positive_float("6 383.10"), 6383.1)
+        self.assertEqual(parse_finite_positive_float("3 900 027"), 3900027.0)
+        self.assertEqual(parse_finite_positive_float("1,234.56"), 1234.56)
+        self.assertEqual(parse_finite_positive_float("1.234,56"), 1234.56)
+        self.assertEqual(parse_finite_positive_float("$1,234.56"), 1234.56)
+        self.assertEqual(parse_finite_positive_float("62.40 RUB"), 62.4)
+        self.assertEqual(parse_finite_positive_float("62.40руб."), 62.4)
+
     def test_rejects_nan_inf_and_non_positive(self):
         for bad in (
             "nan",

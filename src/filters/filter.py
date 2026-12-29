@@ -1,6 +1,7 @@
 import asyncio
 import decimal
 import math
+import re
 
 from src.database.dbase import DExecute
 
@@ -15,14 +16,56 @@ def _is_valid_rate(crypto_rate) -> bool:
     return math.isfinite(rate) and rate > 0
 
 
+_CURRENCY_SUFFIX_RE = re.compile(r"(?iu)(?:rub|usd|eur|uah|руб\.?|грн\.?|долл\.?)$")
+_CURRENCY_PREFIX_RE = re.compile(
+    r"(?iu)^(?:rub|usd|eur|uah|руб\.?|грн\.?|долл\.?)(?=[+\d])"
+)
+_CURRENCY_SYMBOLS = "🪙₽$€₴"
+
+
+def _normalize_numeric_text(text):
+    """Normalize a user-typed number to a float()-ready string.
+
+    Users copy the formatted rate from the prompt or type it the Russian
+    way: decimal commas, space/grouping separators, currency symbols or
+    codes ("62,40", "6 383.10", "🪙 62.40₽", "1,234.56"). Plain float()
+    rejects all of those, so normalize before parsing.
+    """
+    text = text.strip().replace("\u2212", "-")
+    text = re.sub(r"\s+", "", text)
+    text = text.strip(_CURRENCY_SYMBOLS)
+    text = _CURRENCY_SUFFIX_RE.sub("", text)
+    text = _CURRENCY_PREFIX_RE.sub("", text)
+    text = text.strip(_CURRENCY_SYMBOLS)
+    if "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            # 1.234,56 -> dot is grouping, comma is the decimal point.
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            # 1,234.56 -> comma is grouping, dot is the decimal point.
+            text = text.replace(",", "")
+    elif "," in text:
+        if text.count(",") == 1:
+            # 62,40 -> decimal comma.
+            text = text.replace(",", ".")
+        else:
+            # 1,234,567 -> comma grouping only.
+            text = text.replace(",", "")
+    return text
+
+
 def parse_finite_positive_float(value):
     """Parse user input to a finite float > 0, or return None.
 
     float() alone happily accepts 'nan'/'inf'/'-inf', whose comparisons are
-    all False and which used to slip through every bound check.
+    all False and which used to slip through every bound check. String
+    input is normalized first (see _normalize_numeric_text) so the usual
+    Russian/copy-pasted number formats parse too.
     """
     if isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        value = _normalize_numeric_text(value)
     try:
         num = float(value)
     except (TypeError, ValueError):

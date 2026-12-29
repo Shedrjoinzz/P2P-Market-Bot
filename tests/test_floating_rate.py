@@ -273,6 +273,30 @@ class FloatingRateDbTests(AsyncDbTestCase):
         self.assertTrue(offer.advertisement)
         self.assertTrue(offer.status)
 
+    async def test_edit_invalid_fixed_rate_replies_without_error_log(self):
+        from src.handlers.CRUD.edit_offer_price import (
+            advertisement_user_cryptocurrency_rate_message,
+        )
+
+        ad_id = await self._create_floating_ad()
+        ctx = FSMContext(
+            storage=MemoryStorage(),
+            key=StorageKey(bot_id=1, chat_id=SELLER, user_id=SELLER),
+        )
+        await ctx.set_data({"id_offer": ad_id, "page": 2, "rate_type": "fixed"})
+        message = SimpleNamespace(
+            text="не число",
+            from_user=SimpleNamespace(id=SELLER),
+            answer=mock.AsyncMock(),
+        )
+        with mock.patch("src.handlers.CRUD.edit_offer_price.logger") as log:
+            await advertisement_user_cryptocurrency_rate_message(message, ctx)
+        log.exception.assert_not_called()
+        text = message.answer.await_args.args[0]
+        self.assertIn("incorrect", text)
+        data = await ctx.get_data()
+        self.assertNotIn("new_crypto_rate", data)
+
 
 class FloatingCreationPromptTests(AsyncDbTestCase):
     async def asyncSetUp(self):
@@ -347,6 +371,43 @@ class FloatingCreationPromptTests(AsyncDbTestCase):
         self.assertIn("🪙 62.40₽", text)
         self.assertNotIn("Binance", text)
         self.assertNotIn("= 🪙", text)
+
+    async def test_fixed_rate_input_accepts_copied_formatted_value(self):
+        from src.handlers.CRUD.create_advertisement import (
+            advertisement_user_cryptocurrency_rate_message,
+        )
+
+        await self.ctx.update_data(rate_type="fixed", rate_premium=None)
+        message = SimpleNamespace(
+            text="🪙 62,40₽",
+            from_user=SimpleNamespace(id=SELLER),
+            answer=mock.AsyncMock(),
+        )
+        await advertisement_user_cryptocurrency_rate_message(message, self.ctx)
+
+        data = await self.ctx.get_data()
+        self.assertEqual(data["crypto_rates"], 62.4)
+        text = message.answer.await_args.args[0]
+        self.assertIn("🪙 62.40₽", text)
+
+    async def test_invalid_fixed_rate_input_replies_without_error_log(self):
+        from src.handlers.CRUD.create_advertisement import (
+            advertisement_user_cryptocurrency_rate_message,
+        )
+
+        await self.ctx.update_data(rate_type="fixed", rate_premium=None)
+        message = SimpleNamespace(
+            text="не число",
+            from_user=SimpleNamespace(id=SELLER),
+            answer=mock.AsyncMock(),
+        )
+        with mock.patch("src.handlers.CRUD.create_advertisement.logger") as log:
+            await advertisement_user_cryptocurrency_rate_message(message, self.ctx)
+        log.exception.assert_not_called()
+        text = message.answer.await_args.args[0]
+        self.assertIn("incorrect", text)
+        data = await self.ctx.get_data()
+        self.assertNotIn("crypto_rates", data)
 
 
 if __name__ == "__main__":

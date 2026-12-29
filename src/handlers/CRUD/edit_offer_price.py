@@ -221,30 +221,29 @@ async def advertisement_user_cryptocurrency_rate_message(
     min_crypto_rate_symbol_currency = ""
     max_crypto_rate_symbol_currency = ""
 
-    try:
-        user_crypto_rate = parse_finite_positive_float(message.text)
-        if user_crypto_rate is None:
-            raise ValueError("rate must be a finite positive number")
-        min_crypto_rate_symbol_currency = _fmt_rate_with_symbol(
-            min_crypto_rate, _call_message
+    user_crypto_rate = parse_finite_positive_float(message.text)
+    if user_crypto_rate is None:
+        # Routine invalid user input, not a server error: answer with the
+        # friendly message instead of an ERROR traceback in the log.
+        logger.info(
+            "Rejected invalid crypto rate input from user %s: %r",
+            message.from_user.id,
+            str(message.text)[:32],
         )
-        max_crypto_rate_symbol_currency = _fmt_rate_with_symbol(
-            max_crypto_rate, _call_message
-        )
+        return await message.answer(messages["error_ad_crypto_rate"])
 
-        if user_crypto_rate < min_crypto_rate or user_crypto_rate > max_crypto_rate:
-            return await message.answer(
-                _messages["message"][user.lang_code][
-                    "message_ad_min_and_max_crypto_rate"
-                ].format(
-                    min_crypto_rate_symbol_currency, max_crypto_rate_symbol_currency
-                )
-            )
+    min_crypto_rate_symbol_currency = _fmt_rate_with_symbol(
+        min_crypto_rate, _call_message
+    )
+    max_crypto_rate_symbol_currency = _fmt_rate_with_symbol(
+        max_crypto_rate, _call_message
+    )
 
-    except Exception:
-        logger.exception("Invalid crypto rate input from user %s", message.from_user.id)
+    if user_crypto_rate < min_crypto_rate or user_crypto_rate > max_crypto_rate:
         return await message.answer(
-            _messages["message"][user.lang_code]["error_ad_crypto_rate"]
+            messages["message_ad_min_and_max_crypto_rate"].format(
+                min_crypto_rate_symbol_currency, max_crypto_rate_symbol_currency
+            )
         )
 
     async with fsm_data(state) as data:
