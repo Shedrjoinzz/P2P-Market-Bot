@@ -34,9 +34,14 @@ def _role(order, user_id):
 
 
 def _fmt_decimal(value) -> str:
-    """Human amount: Decimal('100.00000000') -> '100', '64.31660000' -> '64.3166'."""
+    """Human amount: Decimal('100.00000000') -> '100', '64.31660000' -> '64.3166'.
+
+    Quantized to the 8-decimal amounts scale first, so computed products
+    like count*rate (157.347111968508) display as 157.34711197.
+    """
     try:
-        return format(Decimal(str(value)).normalize(), "f")
+        quantized = Decimal(str(value)).quantize(Decimal("0.00000001"))
+        return format(quantized.normalize(), "f")
     except Exception:
         return str(value)
 
@@ -91,8 +96,18 @@ async def _order_text(order, user_id, lang_code):
         if payment and payment.payment_method
         else "—"
     )
+    # Until the deal is accepted, the fiat payer (buyer) must not see
+    # the full requisites: paying before acceptance would leave the
+    # sent-money window unprotected if the deal is then rejected.
+    # (The receiver is the buyer-side acceptor only on buy offers,
+    # hence keying on the payer rather than the initiator/acceptor.)
+    show_payment_data = not (
+        order.status == "awaiting_seller" and user_id == order.buyer_id
+    )
     payment_data = (
-        html.escape(payment.payment_data) if payment and payment.payment_data else "—"
+        html.escape(payment.payment_data)
+        if payment and payment.payment_data and show_payment_data
+        else "—"
     )
     side_key = "deal_side_sell" if order.type_order == "sell" else "deal_side_buy"
 

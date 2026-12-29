@@ -118,14 +118,15 @@ async def order_view(lang_code, order, role, reviewed_by_me=False):
                 InlineKeyboardButton(
                     text=buttons["i_paid"],
                     callback_data=f"confirmPayment_{order.id}",
-                )
+                ),
+                InlineKeyboardButton(
+                    text=buttons["cancel_deal"],
+                    callback_data=f"cancelOrder_{order.id}",
+                ),
             )
-        inline_markup.add(
-            InlineKeyboardButton(
-                text=buttons["cancel_deal"],
-                callback_data=f"cancelOrder_{order.id}",
-            )
-        )
+        # The seller (fiat receiver) gets no Cancel button here: after
+        # acceptance only the payer may cancel (see transition_order);
+        # an unpaid deal simply expires at its deadline.
     elif order.status == "paid":
         if role == "seller":
             inline_markup.add(

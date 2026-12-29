@@ -20,9 +20,14 @@ logger = logging.getLogger(__name__)
 
 
 def _fmt_decimal(value) -> str:
-    """Human amount: Decimal('100.00000000') -> '100', '64.31660000' -> '64.3166'."""
+    """Human amount: Decimal('100.00000000') -> '100', '64.31660000' -> '64.3166'.
+
+    Quantized to the 8-decimal amounts scale first, so computed products
+    like count*rate (157.347111968508) display as 157.34711197.
+    """
     try:
-        return format(Decimal(str(value)).normalize(), "f")
+        quantized = Decimal(str(value)).quantize(Decimal("0.00000001"))
+        return format(quantized.normalize(), "f")
     except Exception:
         return str(value)
 
