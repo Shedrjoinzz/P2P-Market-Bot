@@ -404,6 +404,50 @@ class UiWiringTests(unittest.TestCase):
             net_callbacks, {"withdraw_net_USDT_TRON", "withdraw_net_USDT_ETH"}
         )
 
+    def test_message_handlers_run_without_injected_lang_code(self):
+        # aiogram never injects a ``lang_code`` handler argument: the
+        # amount/address steps used to declare one and died with a
+        # TypeError before their bodies ran. They must resolve the
+        # language themselves (like checks/invoices do).
+        from aiogram.dispatcher.event.handler import CallableObject
+
+        from src.handlers.user import crypto_withdraw
+
+        for handler in (
+            crypto_withdraw.withdraw_amount,
+            crypto_withdraw.withdraw_address,
+            crypto_withdraw.withdraw_invalid_input,
+        ):
+            self.assertNotIn("lang_code", CallableObject(callback=handler).params)
+
+    def test_withdraw_amount_resolves_stored_language(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=USER_ID, language_code="de"),
+            text="not-a-number",
+            answer=mock.AsyncMock(),
+        )
+        state = SimpleNamespace(
+            get_data=mock.AsyncMock(return_value={"coin": "USDT", "network": "TRON"}),
+            update_data=mock.AsyncMock(),
+            set_state=mock.AsyncMock(),
+        )
+        stored = SimpleNamespace(lang_code="ru", currency="RUB")
+        with mock.patch.object(
+            crypto_withdraw.DExecute,
+            "select_user_all_info",
+            mock.AsyncMock(return_value=stored),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_amount(message, state))
+        # Stored Russian wins over the unsupported Telegram locale.
+        self.assertIn("Некорректная сумма", message.answer.await_args.args[0])
+        state.set_state.assert_not_awaited()
+
     def test_admin_hotwallet_command_registered(self):
         from src.handlers.user.admin import router
 

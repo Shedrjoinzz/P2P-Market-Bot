@@ -17,6 +17,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from src.database.dbase import DExecute
+from src.database.model import normalize_lang_code
 from src.filters.filter import coin_price_in_fiat, fmt_money_2dp
 from src.handlers.keyboards.inline_keyboards import (
     withdraw_coins_keyboard,
@@ -39,6 +40,17 @@ _CONFIRM = "withdraw_confirm"
 
 def _text(key, lang_code, **fmt):
     return _messages["message"][lang_code][key].format(**fmt)
+
+
+async def _lang_code(user_id, fallback=None) -> str:
+    """User's stored language, normalized; never the raw Telegram
+    language_code (aiogram does not inject a ``lang_code`` handler
+    argument, and unsupported locales would KeyError the catalogs).
+    """
+    user = await DExecute.select_user_all_info(user_id)
+    if user is not None and user.lang_code in _messages["message"]:
+        return user.lang_code
+    return normalize_lang_code(fallback)
 
 
 def _fmt(amount: Decimal) -> str:
@@ -77,7 +89,9 @@ def _open_transaction_markup(lang_code, url):
 
 @router.callback_query(F.data.startswith("withdraw_"))
 async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
-    lang_code = callback.from_user.language_code
+    lang_code = await _lang_code(
+        callback.from_user.id, callback.from_user.language_code
+    )
     if not WITHDRAWALS_ENABLED:
         await callback.answer(_text("withdraw_disabled", lang_code), show_alert=True)
         return
@@ -186,7 +200,10 @@ def _back_markup():
 
 
 @router.message(StateFilter(Withdraw.amount))
-async def withdraw_amount(message: types.Message, state: FSMContext, lang_code: str):
+async def withdraw_amount(message: types.Message, state: FSMContext):
+    lang_code = await _lang_code(
+        message.from_user.id, getattr(message.from_user, "language_code", None)
+    )
     raw = (message.text or "").strip().replace(",", ".")
     data = await state.get_data()
     coin, network = data.get("coin"), data.get("network")
@@ -218,7 +235,10 @@ async def withdraw_amount(message: types.Message, state: FSMContext, lang_code: 
 
 
 @router.message(StateFilter(Withdraw.address))
-async def withdraw_address(message: types.Message, state: FSMContext, lang_code: str):
+async def withdraw_address(message: types.Message, state: FSMContext):
+    lang_code = await _lang_code(
+        message.from_user.id, getattr(message.from_user, "language_code", None)
+    )
     data = await state.get_data()
     coin, network = data.get("coin"), data.get("network")
     amount = data.get("amount")
@@ -262,5 +282,8 @@ def _confirm_markup(lang_code: str):
 
 
 @router.message(StateFilter(Withdraw.address, Withdraw.amount))
-async def withdraw_invalid_input(message: types.Message, lang_code: str):
+async def withdraw_invalid_input(message: types.Message):
+    lang_code = await _lang_code(
+        message.from_user.id, getattr(message.from_user, "language_code", None)
+    )
     await message.answer(_text("withdraw_invalid_input", lang_code))
