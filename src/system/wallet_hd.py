@@ -539,9 +539,9 @@ class HdWallet:
             return ltc_deposit_address(self._seed, index)
         if (coin, network) == ("GRAM", "TON"):
             return ton_deposit_address(self._seed, index)
-        if (coin, network) == ("USDT", "TRON"):
+        if (coin, network) in (("USDT", "TRON"), ("TRX", "TRON")):
             return tron_deposit_address(self._seed, index)
-        if network == "ETH" and coin in ("ETH", "USDT"):
+        if network == "ETH" and coin in ("ETH", "USDT", "USDC", "XAUT"):
             return eth_deposit_address(self._seed, index)
         raise ValueError(f"unsupported deposit route: {coin} on {network}")
 

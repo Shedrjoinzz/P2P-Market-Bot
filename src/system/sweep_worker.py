@@ -29,11 +29,14 @@ from src.settings.config import (
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
     SWEEP_MIN_LTC,
+    SWEEP_MIN_TRX,
+    SWEEP_MIN_USDC,
     SWEEP_MIN_USDT,
+    SWEEP_MIN_XAUT,
 )
 from src.system import chain_signing, wallet_hd
 from src.system.deposit_monitor import (
-    USDT_ETH_CONTRACT,
+    ETH_TOKEN_CONTRACTS,
     USDT_TRON_CONTRACT,
     _get_json,
     _tron_headers,
@@ -57,12 +60,17 @@ _ETH_TRANSFER_GAS = 21000
 # -- pure balance parsers (unit-tested) -----------------------------------------
 
 
+def _tron_token_balance(account: dict, contract: str) -> int:
+    """Raw TRC-20 balance from a TronGrid account payload."""
+    for entry in account.get("trc20", []):
+        if contract in entry:
+            return int(entry[contract])
+    return 0
+
+
 def _tron_usdt_balance(account: dict) -> int:
     """Raw USDT (6dp) balance from a TronGrid account payload."""
-    for entry in account.get("trc20", []):
-        if USDT_TRON_CONTRACT in entry:
-            return int(entry[USDT_TRON_CONTRACT])
-    return 0
+    return _tron_token_balance(account, USDT_TRON_CONTRACT)
 
 
 def _btc_utxo_total(utxos: list) -> int:
@@ -98,7 +106,13 @@ async def _ltc_candidate(session, wallet, row):
     return await _utxo_candidate(session, wallet, row, "LTC", SWEEP_MIN_LTC)
 
 
-async def _tron_candidate(session, wallet, row):
+async def _tron_candidates(session, wallet, row):
+    """(USDT candidate, native TRX candidate) for one Tron address.
+
+    The TRX sweep is queued after token sweeps (see discovery) so the
+    fee currency is still there when USDT moves; its amount leaves
+    the TRX fee reserve in place.
+    """
     _, _, _, address, idx = row
     account = await _get_json(
         session,
@@ -106,54 +120,80 @@ async def _tron_candidate(session, wallet, row):
         headers=_tron_headers(),
     )
     if account is None:
-        return None
-    if int(account.get("balance") or 0) < _TRON_MIN_TRX_SUN:
-        return None  # no TRX for the transfer fee; sweep would just fail
-    raw = _tron_usdt_balance(account)
-    if Decimal(raw) < SWEEP_MIN_USDT * 10**6:
-        return None
-    return (
-        "USDT",
-        "TRON",
-        address,
-        idx,
-        row[0],
-        Decimal(raw) / Decimal(10**6),
-        wallet.main_address("USDT", "TRON"),
-    )
-
-
-async def _eth_candidates(session, wallet, row):
-    """(USDT candidate, ETH candidate) for one Ethereum address row."""
-    _, _, _, address, idx = row
-    balance_hex = await _rpc(session, "eth_getBalance", [address, "latest"])
-    eth_balance = int(balance_hex, 16)
+        return None, None
+    balance_sun = int(account.get("balance") or 0)
     usdt_candidate = None
-    eth_candidate = None
-    usdt_hex = await _rpc(
-        session,
-        "eth_call",
-        [
-            {
-                "to": USDT_ETH_CONTRACT,
-                "data": "0x70a08231" + address[2:].lower().rjust(64, "0"),
-            },
-            "latest",
-        ],
-    )
-    usdt_raw = int(usdt_hex, 16)
-    if Decimal(usdt_raw) >= SWEEP_MIN_USDT * 10**6:
-        # Needs ETH left for gas; checked again precisely at broadcast.
-        if eth_balance > 0:
+    trx_candidate = None
+    if balance_sun >= _TRON_MIN_TRX_SUN:
+        raw = _tron_usdt_balance(account)
+        if Decimal(raw) >= SWEEP_MIN_USDT * 10**6:
             usdt_candidate = (
                 "USDT",
-                "ETH",
+                "TRON",
                 address,
                 idx,
                 row[0],
-                Decimal(usdt_raw) / Decimal(10**6),
-                wallet.main_address("USDT", "ETH"),
+                Decimal(raw) / Decimal(10**6),
+                wallet.main_address("USDT", "TRON"),
             )
+    sweepable_sun = balance_sun - _TRON_MIN_TRX_SUN
+    if Decimal(sweepable_sun) >= SWEEP_MIN_TRX * 10**6:
+        trx_candidate = (
+            "TRX",
+            "TRON",
+            address,
+            idx,
+            row[0],
+            Decimal(sweepable_sun) / Decimal(10**6),
+            wallet.main_address("TRX", "TRON"),
+        )
+    return usdt_candidate, trx_candidate
+
+
+_SWEEP_MIN_ETH_TOKENS = {
+    "USDT": SWEEP_MIN_USDT,
+    "USDC": SWEEP_MIN_USDC,
+    "XAUT": SWEEP_MIN_XAUT,
+}
+
+
+async def _eth_candidates(session, wallet, row):
+    """(ERC-20 token candidates, ETH candidate) for one Ethereum address.
+
+    All registered ETH tokens use 6 decimals (USDT/USDC/XAUT).
+    """
+    _, _, _, address, idx = row
+    balance_hex = await _rpc(session, "eth_getBalance", [address, "latest"])
+    eth_balance = int(balance_hex, 16)
+    token_candidates = []
+    eth_candidate = None
+    if eth_balance > 0:
+        # Token sweeps need ETH left for gas; checked again at broadcast.
+        for coin, contract in ETH_TOKEN_CONTRACTS.items():
+            raw_hex = await _rpc(
+                session,
+                "eth_call",
+                [
+                    {
+                        "to": contract,
+                        "data": "0x70a08231" + address[2:].lower().rjust(64, "0"),
+                    },
+                    "latest",
+                ],
+            )
+            raw = int(raw_hex, 16)
+            if Decimal(raw) / Decimal(10**6) >= _SWEEP_MIN_ETH_TOKENS[coin]:
+                token_candidates.append(
+                    (
+                        coin,
+                        "ETH",
+                        address,
+                        idx,
+                        row[0],
+                        Decimal(raw) / Decimal(10**6),
+                        wallet.main_address(coin, "ETH"),
+                    )
+                )
     if Decimal(eth_balance) >= SWEEP_MIN_ETH * 10**18:
         eth_candidate = (
             "ETH",
@@ -164,14 +204,14 @@ async def _eth_candidates(session, wallet, row):
             Decimal(eth_balance) / Decimal(10**18),
             wallet.main_address("ETH", "ETH"),
         )
-    return usdt_candidate, eth_candidate
+    return token_candidates, eth_candidate
 
 
 async def _discover_and_create(session, wallet):
     rows = await DExecute.select_deposit_addresses_for_sweep()
     seen = set()
     candidates = []
-    eth_native = []
+    native_candidates = []
     for row in rows:
         _id_user, _coin, network, address, _idx = row
         if (network, address) in seen:
@@ -187,18 +227,19 @@ async def _discover_and_create(session, wallet):
                 if cand:
                     candidates.append(cand)
             elif network == "TRON":
-                cand = await _tron_candidate(session, wallet, row)
-                if cand:
-                    candidates.append(cand)
-            elif network == "ETH":
-                usdt_cand, eth_cand = await _eth_candidates(session, wallet, row)
+                usdt_cand, trx_cand = await _tron_candidates(session, wallet, row)
                 if usdt_cand:
                     candidates.append(usdt_cand)
+                if trx_cand:
+                    native_candidates.append(trx_cand)
+            elif network == "ETH":
+                token_cands, eth_cand = await _eth_candidates(session, wallet, row)
+                candidates.extend(token_cands)
                 if eth_cand:
-                    eth_native.append(eth_cand)
+                    native_candidates.append(eth_cand)
         except Exception:
             logger.debug("sweep discovery failed for %s", address, exc_info=True)
-    for cand in candidates + eth_native:
+    for cand in candidates + native_candidates:
         coin, network, address, idx, id_user, amount, dest = cand
         sweep_id = await DExecute.create_sweep(
             coin, network, address, idx, id_user, dest, amount
@@ -248,6 +289,51 @@ async def _broadcast_btc(session, wallet, s):
 
 async def _broadcast_ltc(session, wallet, s):
     return await _broadcast_utxo(session, wallet, s, "LTC")
+
+
+async def _broadcast_tron_native(session, wallet, s):
+    """Sweep native TRX, leaving the fee reserve at the source."""
+    priv = wallet.user_privkey("TRON", s.from_index)
+    account = await _get_json(
+        session,
+        f"https://api.trongrid.io/v1/accounts/{s.from_address}",
+        headers=_tron_headers(),
+    )
+    if account is None:
+        raise chain_signing.InsufficientFunds("TronGrid account lookup failed")
+    amount_sun = int(account.get("balance") or 0) - _TRON_MIN_TRX_SUN
+    if amount_sun <= 0:
+        raise chain_signing.InsufficientFunds("source TRX below fee reserve")
+    created = await _post_json(
+        session,
+        "https://api.trongrid.io/wallet/createtransaction",
+        {
+            "owner_address": chain_signing.tron_hex_address(s.from_address),
+            "to_address": chain_signing.tron_hex_address(s.to_address),
+            "amount": amount_sun,
+            "visible": False,
+        },
+        headers=_tron_headers(),
+    )
+    tx = created.get("transaction") or {}
+    if not tx.get("raw_data_hex"):
+        raise ChainApiError(
+            f"TronGrid createtransaction failed: {created.get('result')}"
+        )
+    signature = chain_signing.tron_sign(priv, tx["raw_data_hex"])
+    broadcast = await _post_json(
+        session,
+        "https://api.trongrid.io/wallet/broadcasttransaction",
+        {
+            "raw_data_hex": tx["raw_data_hex"],
+            "txID": tx["txID"],
+            "signature": [signature],
+        },
+        headers=_tron_headers(),
+    )
+    if not (broadcast.get("result") or {}).get("result"):
+        raise ChainApiError(f"Tron broadcast rejected: {broadcast}")
+    return tx["txID"]
 
 
 async def _broadcast_tron(session, wallet, s):
@@ -325,13 +411,18 @@ async def _broadcast_eth(session, wallet, s):
             b"",
             chain_id,
         )
-    else:  # USDT on Ethereum
+    else:  # ERC-20 token on Ethereum
+        contract = ETH_TOKEN_CONTRACTS.get(s.coin)
+        if contract is None:
+            raise chain_signing.InsufficientFunds(
+                f"no ERC-20 sweep path for {s.coin}/ETH"
+            )
         balance_hex = await _rpc(
             session,
             "eth_call",
             [
                 {
-                    "to": USDT_ETH_CONTRACT,
+                    "to": contract,
                     "data": "0x70a08231" + source[2:].lower().rjust(64, "0"),
                 },
                 "latest",
@@ -339,7 +430,9 @@ async def _broadcast_eth(session, wallet, s):
         )
         amount_raw = int(balance_hex, 16)
         if amount_raw <= 0:
-            raise chain_signing.InsufficientFunds("source USDT-ETH balance is zero")
+            raise chain_signing.InsufficientFunds(
+                f"source {s.coin}-ETH balance is zero"
+            )
         data = chain_signing.eth_transfer_data(s.to_address, amount_raw)
         try:
             gas_limit = int(
@@ -349,7 +442,7 @@ async def _broadcast_eth(session, wallet, s):
                     [
                         {
                             "from": source,
-                            "to": USDT_ETH_CONTRACT,
+                            "to": contract,
                             "data": "0x" + data.hex(),
                         }
                     ],
@@ -361,7 +454,7 @@ async def _broadcast_eth(session, wallet, s):
         if eth_balance < gas_limit * gas_price:
             raise chain_signing.InsufficientFunds("source ETH below gas reserve")
         raw, txid = chain_signing.build_eth_tx(
-            priv, nonce, gas_price, gas_limit, USDT_ETH_CONTRACT, 0, data, chain_id
+            priv, nonce, gas_price, gas_limit, contract, 0, data, chain_id
         )
     sent = await _rpc(session, "eth_sendRawTransaction", ["0x" + raw.hex()])
     return sent or txid
@@ -374,7 +467,9 @@ async def _broadcast(session, wallet, s):
         return await _broadcast_ltc(session, wallet, s)
     if (s.coin, s.network) == ("USDT", "TRON"):
         return await _broadcast_tron(session, wallet, s)
-    if s.network == "ETH" and s.coin in ("ETH", "USDT"):
+    if (s.coin, s.network) == ("TRX", "TRON"):
+        return await _broadcast_tron_native(session, wallet, s)
+    if s.network == "ETH" and s.coin in ("ETH", "USDT", "USDC", "XAUT"):
         return await _broadcast_eth(session, wallet, s)
     raise chain_signing.InsufficientFunds(f"no sweep path for {s.coin}/{s.network}")
 

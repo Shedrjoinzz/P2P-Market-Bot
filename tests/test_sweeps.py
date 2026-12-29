@@ -14,6 +14,8 @@ import unittest
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
@@ -24,12 +26,19 @@ from src.settings.config import (
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
     SWEEP_MIN_LTC,
+    SWEEP_MIN_TRX,
+    SWEEP_MIN_USDC,
     SWEEP_MIN_USDT,
+    SWEEP_MIN_XAUT,
     SWEEPS_ENABLED,
 )
-from src.system import chain_signing, wallet_hd
+from src.system import chain_signing, sweep_worker, wallet_hd
 from src.system.deposit_monitor import USDT_TRON_CONTRACT
-from src.system.sweep_worker import _btc_utxo_total, _tron_usdt_balance
+from src.system.sweep_worker import (
+    _btc_utxo_total,
+    _tron_token_balance,
+    _tron_usdt_balance,
+)
 from tests.dbsupport import AsyncDbTestCase
 
 MNEMONIC = " ".join(["abandon"] * 11 + ["about"])
@@ -198,6 +207,8 @@ class BalanceParserTests(unittest.TestCase):
         self.assertEqual(_tron_usdt_balance(account), 25_000_000)
         self.assertEqual(_tron_usdt_balance({"balance": 1}), 0)
         self.assertEqual(_tron_usdt_balance({"trc20": []}), 0)
+        self.assertEqual(_tron_token_balance(account, USDT_TRON_CONTRACT), 25_000_000)
+        self.assertEqual(_tron_token_balance(account, "TUnknownContract"), 0)
 
     def test_btc_utxo_total(self):
         self.assertEqual(
@@ -213,7 +224,93 @@ class SweepConfigTests(unittest.TestCase):
         self.assertEqual(SWEEP_MIN_USDT, Decimal("50"))
         self.assertEqual(SWEEP_MIN_ETH, Decimal("0.02"))
         self.assertEqual(SWEEP_MIN_LTC, Decimal("0.1"))
+        self.assertEqual(SWEEP_MIN_TRX, Decimal("10"))
+        self.assertEqual(SWEEP_MIN_USDC, Decimal("50"))
+        self.assertEqual(SWEEP_MIN_XAUT, Decimal("0.01"))
         self.assertGreater(SWEEP_INTERVAL_SECONDS, 0)
+
+
+class TronEthCandidateTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.wallet = wallet_hd.HdWallet(MNEMONIC)
+
+    async def test_tron_candidates_leave_fee_reserve_for_native_sweep(self):
+        addr = self.wallet.address("TRX", "TRON", 0)
+        account = {
+            "balance": 40_000_000,  # 40 TRX
+            "trc20": [{USDT_TRON_CONTRACT: "60000000"}],  # 60 USDT
+        }
+        row = (42, "TRX", "TRON", addr, 0)
+        with mock.patch.object(
+            sweep_worker, "_get_json", mock.AsyncMock(return_value=account)
+        ):
+            usdt_cand, trx_cand = await sweep_worker._tron_candidates(
+                None, self.wallet, row
+            )
+        self.assertEqual(usdt_cand[0], "USDT")
+        self.assertEqual(usdt_cand[5], Decimal("60"))
+        self.assertEqual(trx_cand[0], "TRX")
+        # 40 TRX on-chain minus the 15 TRX fee reserve.
+        self.assertEqual(trx_cand[5], Decimal("25"))
+        self.assertEqual(trx_cand[6], self.wallet.main_address("TRX", "TRON"))
+
+    async def test_tron_native_broadcast_sends_balance_minus_reserve(self):
+        addr = self.wallet.address("TRX", "TRON", 0)
+        dest = self.wallet.main_address("TRX", "TRON")
+        sweep = SimpleNamespace(
+            coin="TRX",
+            network="TRON",
+            from_address=addr,
+            from_index=0,
+            to_address=dest,
+        )
+        calls = []
+
+        async def fake_post(session, url, payload, headers=None):
+            calls.append((url, payload))
+            if "createtransaction" in url:
+                return {
+                    "result": {"result": True},
+                    "transaction": {"raw_data_hex": "abcd", "txID": "txtrx"},
+                }
+            return {"result": {"result": True}}
+
+        with (
+            mock.patch.object(
+                sweep_worker,
+                "_get_json",
+                mock.AsyncMock(return_value={"balance": 40_000_000}),
+            ),
+            mock.patch.object(sweep_worker, "_post_json", fake_post),
+        ):
+            txid = await sweep_worker._broadcast_tron_native(None, self.wallet, sweep)
+        self.assertEqual(txid, "txtrx")
+        self.assertEqual(calls[0][1]["amount"], 25_000_000)
+
+    async def test_eth_candidates_include_registered_tokens(self):
+        addr = self.wallet.address("ETH", "ETH", 0)
+        balances = {
+            sweep_worker.ETH_TOKEN_CONTRACTS["USDT"]: 60_000_000,
+            sweep_worker.ETH_TOKEN_CONTRACTS["USDC"]: 10_000_000,
+            sweep_worker.ETH_TOKEN_CONTRACTS["XAUT"]: 20_000,
+        }
+
+        async def fake_rpc(session, method, params):
+            if method == "eth_getBalance":
+                return hex(10**18)
+            return hex(balances[params[0]["to"]])
+
+        row = (42, "ETH", "ETH", addr, 0)
+        with mock.patch.object(sweep_worker, "_rpc", fake_rpc):
+            token_cands, eth_cand = await sweep_worker._eth_candidates(
+                None, self.wallet, row
+            )
+        # USDC (10) is below its 50 minimum; USDT and XAUT qualify.
+        self.assertEqual([c[0] for c in token_cands], ["USDT", "XAUT"])
+        self.assertEqual(token_cands[0][5], Decimal("60"))
+        self.assertEqual(token_cands[1][5], Decimal("0.02"))
+        self.assertEqual(eth_cand[0], "ETH")
+        self.assertEqual(eth_cand[5], Decimal("1"))
 
 
 class SweepRepoTests(AsyncDbTestCase):

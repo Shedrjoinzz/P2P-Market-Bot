@@ -36,6 +36,11 @@ def withdraw_networks_keyboard(coin: str, lang_code: str):
 async def crypto_deposit(lang_code):
     inline_markup = _MarkupBuilder()
     for cryptocurrency in await DExecute.select_listing_crypto():
+        # Only coins with a real deposit route belong in the picker;
+        # listed coins without one (e.g. BNB/SOL/DOGE today) would
+        # otherwise dead-end on the "contact support" message.
+        if not coin_registry.deposit_networks(str(cryptocurrency).upper()):
+            continue
         in1 = InlineKeyboardButton(
             text=str(cryptocurrency), callback_data=f"deposit_{cryptocurrency}"
         )

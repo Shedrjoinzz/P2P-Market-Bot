@@ -177,6 +177,9 @@ SWEEP_MIN_BTC: Decimal = Decimal(os.getenv("SWEEP_MIN_BTC", "0.001"))
 SWEEP_MIN_USDT: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT", "50"))
 SWEEP_MIN_ETH: Decimal = Decimal(os.getenv("SWEEP_MIN_ETH", "0.02"))
 SWEEP_MIN_LTC: Decimal = Decimal(os.getenv("SWEEP_MIN_LTC", "0.1"))
+SWEEP_MIN_TRX: Decimal = Decimal(os.getenv("SWEEP_MIN_TRX", "10"))
+SWEEP_MIN_USDC: Decimal = Decimal(os.getenv("SWEEP_MIN_USDC", "50"))
+SWEEP_MIN_XAUT: Decimal = Decimal(os.getenv("SWEEP_MIN_XAUT", "0.01"))
 SWEEP_INTERVAL_SECONDS: int = int(os.getenv("SWEEP_INTERVAL_SECONDS", "3600"))
 
 

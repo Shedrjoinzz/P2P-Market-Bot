@@ -5,6 +5,7 @@ exactly-once crediting, chain API payload parsers.
 import os
 import sys
 import unittest
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,6 +14,7 @@ os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 
 from src.database.dbase import DExecute
+from src.database.model import Models
 from src.system import deposit_monitor as monitor
 from src.system import wallet_hd
 from tests.dbsupport import AsyncDbTestCase
@@ -118,8 +120,11 @@ class WalletDerivationTests(unittest.TestCase):
         wallet = wallet_hd.HdWallet(TEST_MNEMONIC)
         self.assertEqual(wallet.address("BTC", "BTC", 0), BTC_IDX0)
         self.assertEqual(wallet.address("USDT", "TRON", 0), TRON_IDX0)
+        self.assertEqual(wallet.address("TRX", "TRON", 0), TRON_IDX0)
         self.assertEqual(wallet.address("ETH", "ETH", 0), ETH_IDX0)
         self.assertEqual(wallet.address("USDT", "ETH", 0), ETH_IDX0)
+        self.assertEqual(wallet.address("USDC", "ETH", 0), ETH_IDX0)
+        self.assertEqual(wallet.address("XAUT", "ETH", 0), ETH_IDX0)
         self.assertEqual(wallet.address("LTC", "LTC", 0), LTC_IDX0)
         self.assertEqual(wallet.address("GRAM", "TON", 0), GRAM_IDX0)
         saved = wallet_hd._wallet
@@ -159,6 +164,8 @@ class DepositFlowTests(AsyncDbTestCase):
         self.assertEqual(await DExecute.get_deposit_address(42, "BTC"), btc42)
         tron42 = await DExecute.get_deposit_address(42, "USDT", "TRON")
         self.assertEqual(tron42, TRON_IDX0)  # first TRON index (separate chain)
+        # TRX shares the user's Tron address with USDT-on-TRON.
+        self.assertEqual(await DExecute.get_deposit_address(42, "TRX"), TRON_IDX0)
         # USDT without a network is ambiguous now -> None (picker shown).
         self.assertIsNone(await DExecute.get_deposit_address(42, "USDT"))
         # ETH coin and USDT-on-ETH share the user's Ethereum address.
@@ -166,6 +173,9 @@ class DepositFlowTests(AsyncDbTestCase):
         usdt_eth42 = await DExecute.get_deposit_address(42, "USDT", "ETH")
         self.assertEqual(eth42, ETH_IDX0)
         self.assertEqual(usdt_eth42, ETH_IDX0)
+        # USDC/XAUT on Ethereum share the same address too.
+        self.assertEqual(await DExecute.get_deposit_address(42, "USDC"), ETH_IDX0)
+        self.assertEqual(await DExecute.get_deposit_address(42, "XAUT"), ETH_IDX0)
         # LTC and GRAM get their own per-chain indices.
         self.assertEqual(await DExecute.get_deposit_address(42, "LTC"), LTC_IDX0)
         self.assertEqual(await DExecute.get_deposit_address(42, "GRAM"), GRAM_IDX0)
@@ -208,6 +218,21 @@ class DepositFlowTests(AsyncDbTestCase):
     async def test_disabled_wallet_returns_none(self):
         wallet_hd._wallet = None
         self.assertIsNone(await DExecute.get_deposit_address(42, "BTC"))
+
+    async def test_deposit_picker_lists_only_routed_coins(self):
+        from src.handlers.keyboards.inline_keyboards import crypto_deposit
+
+        for coin in ("TRX", "USDC", "BNB", "SOL", "DOGE"):
+            await self._insert(
+                Models.Listing, name=coin, date=date(2024, 1, 1), status=True
+            )
+        markup = await crypto_deposit("en")
+        callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
+        self.assertIn("deposit_TRX", callbacks)
+        self.assertIn("deposit_USDC", callbacks)
+        self.assertNotIn("deposit_BNB", callbacks)
+        self.assertNotIn("deposit_SOL", callbacks)
+        self.assertNotIn("deposit_DOGE", callbacks)
 
 
 class ParserTests(unittest.TestCase):
@@ -273,6 +298,52 @@ class ParserTests(unittest.TestCase):
         }
         got = monitor.parse_tron_incoming(payload, TRON_IDX0)
         self.assertEqual(got, [("tx1", Decimal("1.5"), None)])
+
+    def test_parse_tron_native_incoming(self):
+        hex_addr = monitor._tron_to_hex(TRON_IDX0)
+
+        def transfer(tx_id, owner, to, amount, ctype="TransferContract"):
+            return {
+                "txID": tx_id,
+                "raw_data": {
+                    "contract": [
+                        {
+                            "type": ctype,
+                            "parameter": {
+                                "value": {
+                                    "owner_address": owner,
+                                    "to_address": to,
+                                    "amount": amount,
+                                }
+                            },
+                        }
+                    ]
+                },
+            }
+
+        payload = {
+            "data": [
+                transfer("native1", "TSomeoneElse", TRON_IDX0, 2500000),
+                transfer("native2", "TSomeoneElse", hex_addr, 1000000),
+                # Outgoing sweep from the monitored address: not a deposit.
+                transfer("native3", TRON_IDX0, "TSomeoneElse", 5000000),
+                transfer(
+                    "native4",
+                    "TSomeoneElse",
+                    TRON_IDX0,
+                    9000000,
+                    ctype="TriggerSmartContract",
+                ),
+            ]
+        }
+        got = monitor.parse_tron_native_incoming(payload, TRON_IDX0)
+        self.assertEqual(
+            got,
+            [
+                ("native1", Decimal("2.5"), None),
+                ("native2", Decimal("1"), None),
+            ],
+        )
 
     def test_parse_ltc_incoming(self):
         txs = [
@@ -602,7 +673,23 @@ class EthMonitorTests(AsyncDbTestCase):
                     "token": {"address_hash": monitor.USDT_ETH_CONTRACT},
                     "to": {"hash": ETH_IDX0},
                     "block_number": 950,
-                }
+                },
+                {
+                    "tx_hash": "0xusdc",
+                    "log_index": 2,
+                    "total": {"value": "3500000", "decimals": "6"},
+                    "token": {"address_hash": monitor.USDC_ETH_CONTRACT},
+                    "to": {"hash": ETH_IDX0},
+                    "block_number": 960,
+                },
+                {
+                    "tx_hash": "0xxaut",
+                    "log_index": 3,
+                    "total": {"value": "1500000", "decimals": "6"},
+                    "token": {"address_hash": monitor.XAUT_ETH_CONTRACT},
+                    "to": {"hash": ETH_IDX0},
+                    "block_number": 970,
+                },
             ]
         }
 
@@ -620,9 +707,81 @@ class EthMonitorTests(AsyncDbTestCase):
 
         eth_balance = await DExecute.select_one_balance_user(42, "ETH")
         usdt_balance = await DExecute.select_one_balance_user(42, "USDT")
+        usdc_balance = await DExecute.select_one_balance_user(42, "USDC")
+        xaut_balance = await DExecute.select_one_balance_user(42, "XAUT")
         self.assertEqual(Decimal(str(eth_balance)), Decimal("1.5"))
         self.assertEqual(Decimal(str(usdt_balance)), Decimal("2.5"))
-        # User notified about both credits.
+        self.assertEqual(Decimal(str(usdc_balance)), Decimal("3.5"))
+        self.assertEqual(Decimal(str(xaut_balance)), Decimal("1.5"))
+        # User notified about every credit.
+        self.assertEqual(fake_bot.send_message.await_count, 4)
+
+
+class TronMonitorTests(AsyncDbTestCase):
+    async def test_process_tron_credits_usdt_and_native_trx(self):
+        from types import SimpleNamespace
+        from unittest import mock as umock
+
+        saved = wallet_hd._wallet
+        wallet_hd._wallet = wallet_hd.HdWallet(TEST_MNEMONIC)
+        self.addCleanup(setattr, wallet_hd, "_wallet", saved)
+        addr = await DExecute.get_deposit_address(42, "TRX")
+        self.assertEqual(addr, TRON_IDX0)
+
+        trc20_payload = {
+            "data": [
+                {
+                    "txID": "txusdt",
+                    "token_info": {
+                        "address": monitor.USDT_TRON_CONTRACT,
+                        "decimals": 6,
+                    },
+                    "to": TRON_IDX0,
+                    "value": "1500000",
+                }
+            ]
+        }
+        native_payload = {
+            "data": [
+                {
+                    "txID": "txtrx",
+                    "raw_data": {
+                        "contract": [
+                            {
+                                "type": "TransferContract",
+                                "parameter": {
+                                    "value": {
+                                        "owner_address": "TSomeoneElse",
+                                        "to_address": TRON_IDX0,
+                                        "amount": 2500000,
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+
+        async def fake_get_json(session, url, headers=None):
+            if "transactions/trc20" in url:
+                return trc20_payload
+            return native_payload
+
+        fake_bot = SimpleNamespace(send_message=umock.AsyncMock())
+        with (
+            umock.patch.object(monitor, "_get_json", fake_get_json),
+            umock.patch.object(
+                monitor, "_tron_block_number", umock.AsyncMock(return_value=100)
+            ),
+            umock.patch.object(monitor, "bot", fake_bot),
+        ):
+            await monitor._process_tron(None, 42, TRON_IDX0, 1000)
+
+        usdt_balance = await DExecute.select_one_balance_user(42, "USDT")
+        trx_balance = await DExecute.select_one_balance_user(42, "TRX")
+        self.assertEqual(Decimal(str(usdt_balance)), Decimal("1.5"))
+        self.assertEqual(Decimal(str(trx_balance)), Decimal("2.5"))
         self.assertEqual(fake_bot.send_message.await_count, 2)
 
 

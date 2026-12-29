@@ -55,6 +55,7 @@ _TRON_HEAD_URL = "https://api.trongrid.io/wallet/getnowblock"
 _TRON_TXS_URL = "https://api.trongrid.io/v1/accounts/{address}/transactions/trc20"
 _TRON_TX_INFO_URL = "https://api.trongrid.io/wallet/gettransactioninfobyid"
 USDT_TRON_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+_TRON_NATIVE_TXS_URL = "https://api.trongrid.io/v1/accounts/{address}/transactions"
 _ETH_BLOCKSCOUT_URL = "https://eth.blockscout.com/api/v2"
 _LTC_TIP_URL = "https://litecoinspace.org/api/blocks/tip/height"
 _LTC_TXS_URL = "https://litecoinspace.org/api/address/{address}/txs"
@@ -62,6 +63,16 @@ _TON_TXS_URL = (
     "https://toncenter.com/api/v3/transactions?account={address}&limit=50&sort=desc"
 )
 USDT_ETH_CONTRACT = "0xdAC17F958D2ee523a220620699459007C13D8313"
+USDC_ETH_CONTRACT = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+XAUT_ETH_CONTRACT = "0x68749665FF8D2d112Fa859AA293F07A622782F38"
+# ERC-20 tokens credited by the Ethereum monitor, coin -> contract.
+# A new token on a supported chain joins by adding its verified
+# contract here (plus a deposit route in coin_registry).
+ETH_TOKEN_CONTRACTS = {
+    "USDT": USDT_ETH_CONTRACT,
+    "USDC": USDC_ETH_CONTRACT,
+    "XAUT": XAUT_ETH_CONTRACT,
+}
 
 
 # -- pure parsers (unit-tested, no I/O) -----------------------------------
@@ -139,6 +150,49 @@ def parse_tron_incoming(payload, address):
             continue
         out.append(
             (transfer.get("txID") or transfer.get("transaction_id"), amount, None)
+        )
+    return out
+
+
+def parse_tron_native_incoming(payload, address):
+    """[(txid, amount_trx, None)] incoming native TRX transfers.
+
+    TronGrid's account-transactions feed carries TransferContract
+    entries (amount in sun, 6 decimals); `to_address` may be base58
+    or hex. Outgoing transfers from the monitored address (sweeps)
+    are excluded so they never credit as deposits.
+    """
+    address_hex = _tron_to_hex(address)
+    out = []
+    for tx in (payload or {}).get("data", []):
+        contracts = (tx.get("raw_data") or {}).get("contract") or []
+        if not contracts:
+            continue
+        contract = contracts[0]
+        if contract.get("type") != "TransferContract":
+            continue
+        value = (contract.get("parameter") or {}).get("value") or {}
+        if not _tron_same_address(value.get("to_address"), address, address_hex):
+            continue
+        if _tron_same_address(value.get("owner_address"), address, address_hex):
+            continue
+        results = tx.get("ret") or []
+        if results and any(
+            r.get("contractRet") not in (None, "SUCCESS") for r in results
+        ):
+            continue
+        try:
+            amount_raw = int(value.get("amount") or 0)
+        except (TypeError, ValueError):
+            continue
+        if amount_raw <= 0:
+            continue
+        out.append(
+            (
+                tx.get("txID") or tx.get("transaction_id"),
+                Decimal(amount_raw) / (Decimal(10) ** 6),
+                None,
+            )
         )
     return out
 
@@ -477,24 +531,37 @@ async def _process_ton(session, id_user, address):
 
 
 async def _process_tron(session, id_user, address, head_number):
+    """Credit USDT (TRC-20) and native TRX arriving at one Tron address."""
+
+    async def credit_if_ready(txid, coin, amount):
+        if not txid:
+            return
+        row_id = await DExecute.record_deposit_tx(
+            txid, "TRON", coin, address, id_user, amount
+        )
+        if row_id is None or head_number is None:
+            return
+        block_number = await _tron_block_number(session, txid)
+        if block_number is None:
+            return  # not included in a block yet
+        if head_number - block_number >= DEPOSIT_CONFIRMATIONS_TRON:
+            await _credit_and_notify(row_id)
+
     payload = await _get_json(
         session,
         _TRON_TXS_URL.format(address=address) + "?only_confirmed=false&limit=50",
         headers=_tron_headers(),
     )
     for txid, amount, _block in parse_tron_incoming(payload, address):
-        if not txid:
-            continue
-        row_id = await DExecute.record_deposit_tx(
-            txid, "TRON", "USDT", address, id_user, amount
-        )
-        if row_id is None or head_number is None:
-            continue
-        block_number = await _tron_block_number(session, txid)
-        if block_number is None:
-            continue  # not included in a block yet
-        if head_number - block_number >= DEPOSIT_CONFIRMATIONS_TRON:
-            await _credit_and_notify(row_id)
+        await credit_if_ready(txid, "USDT", amount)
+
+    native_payload = await _get_json(
+        session,
+        _TRON_NATIVE_TXS_URL.format(address=address) + "?only_confirmed=false&limit=50",
+        headers=_tron_headers(),
+    )
+    for txid, amount, _block in parse_tron_native_incoming(native_payload, address):
+        await credit_if_ready(txid, "TRX", amount)
 
 
 async def _process_eth(session, id_user, address, head_number):
@@ -517,21 +584,20 @@ async def _process_eth(session, id_user, address, head_number):
     transfers = await _get_json(
         session, base + "/token-transfers?page_size=50&type=ERC-20"
     )
-    for txid, amount, block in parse_erc20_incoming(
-        transfers, address, USDT_ETH_CONTRACT
-    ):
-        if not txid:
-            continue
-        row_id = await DExecute.record_deposit_tx(
-            txid, "ETH", "USDT", address, id_user, amount
-        )
-        if (
-            row_id is not None
-            and block is not None
-            and head_number is not None
-            and head_number - block >= DEPOSIT_CONFIRMATIONS_ETH
-        ):
-            await _credit_and_notify(row_id)
+    for coin, contract in ETH_TOKEN_CONTRACTS.items():
+        for txid, amount, block in parse_erc20_incoming(transfers, address, contract):
+            if not txid:
+                continue
+            row_id = await DExecute.record_deposit_tx(
+                txid, "ETH", coin, address, id_user, amount
+            )
+            if (
+                row_id is not None
+                and block is not None
+                and head_number is not None
+                and head_number - block >= DEPOSIT_CONFIRMATIONS_ETH
+            ):
+                await _credit_and_notify(row_id)
 
 
 async def _cycle(session):
