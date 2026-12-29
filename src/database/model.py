@@ -37,6 +37,7 @@ class UserInfo(NamedTuple):
     lang_code: str | None
     timezone: str | None = None
     p2p_username: str | None = None
+    last_seen: datetime | None = None
 
 
 class BanInfo(NamedTuple):
@@ -293,6 +294,10 @@ class Models:
         # Moment the user accepted the terms during onboarding
         # (NULL for accounts registered before onboarding existed).
         terms_accepted_at = Column(DateTime(timezone=True), nullable=True)
+        # Last allowed interaction (message/callback) for this user.
+        # NULL until the first activity after migration 0018; the
+        # public profile omits the last-seen line while it is NULL.
+        last_seen = Column(DateTime(timezone=True), nullable=True)
 
     class UserBlacklist(Base):
         """One trader blocking another in P2P Market."""

@@ -124,6 +124,26 @@ class P2PProfileRepoTests(AsyncDbTestCase):
             await DExecute.set_p2p_username(999999, "trader_two"), "missing"
         )
 
+    async def test_touch_user_last_seen_throttled_and_missing(self):
+        await _insert_user(self, USER)
+        self.assertIsNone((await DExecute.select_user_all_info(USER)).last_seen)
+
+        first = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        self.assertTrue(await DExecute.touch_user_last_seen(USER, first))
+        stored = (await DExecute.select_user_all_info(USER)).last_seen
+        self.assertIsNotNone(stored)
+
+        # Inside the 5-minute write throttle the stamp is left alone.
+        self.assertFalse(
+            await DExecute.touch_user_last_seen(USER, first + timedelta(minutes=1))
+        )
+        self.assertTrue(
+            await DExecute.touch_user_last_seen(USER, first + timedelta(minutes=6))
+        )
+        self.assertFalse(
+            await DExecute.touch_user_last_seen(999999, first + timedelta(hours=1))
+        )
+
     async def test_blacklist_statuses_and_list(self):
         await _insert_user(self, USER)
         await _insert_user(self, OTHER)
@@ -344,6 +364,7 @@ class PublicProfileTests(AsyncDbTestCase):
             lastname="User",
             positive_reviews=15,
             negative_reviews=0,
+            last_seen=datetime.now(timezone.utc) - timedelta(days=730),
         )
         now = datetime.now(timezone.utc)
         await _insert_order(
@@ -374,6 +395,7 @@ class PublicProfileTests(AsyncDbTestCase):
         self.assertIn("Other User", text)
         self.assertNotIn("@user980002", text.splitlines()[0])
         self.assertIn("1 January 2024", text)
+        self.assertIn("Last active 2 yr ago", text)
         self.assertIn("1 deals · 50% completed · $72", text)
         callbacks = _callbacks(markup)
         self.assertIn(f"pubProfilePeriod_all_{OTHER}_5", callbacks)
@@ -410,3 +432,22 @@ class PublicProfileTests(AsyncDbTestCase):
         ads_call = FakeCall(f"pubProfileAds_{OTHER}")
         await profile_h.pub_profile_ads(ads_call)
         self.assertIn("no active ads", ads_call.answers[-1][0].lower())
+
+    async def test_last_seen_relative_buckets(self):
+        from src.handlers.user.p2p_profile import _last_seen_line
+
+        now = datetime(2026, 1, 31, 12, 0, tzinfo=timezone.utc)
+        cases = [
+            (timedelta(seconds=30), "Last active just now."),
+            (timedelta(minutes=5), "Last active 5 min ago."),
+            (timedelta(hours=3), "Last active 3 h ago."),
+            (timedelta(days=4), "Last active 4 d ago."),
+            (timedelta(days=60), "Last active 2 mo ago."),
+            (timedelta(days=730), "Last active 2 yr ago."),
+        ]
+        for delta, expected in cases:
+            user = SimpleNamespace(last_seen=now - delta)
+            self.assertEqual(_last_seen_line(user, "en", now=now), expected)
+        self.assertIsNone(
+            _last_seen_line(SimpleNamespace(last_seen=None), "en", now=now)
+        )

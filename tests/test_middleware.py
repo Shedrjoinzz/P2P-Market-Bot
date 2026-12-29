@@ -72,11 +72,17 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
                 "is_user_ban",
                 mock.AsyncMock(return_value=BanInfo(42, "spam", None)),
             ),
+            mock.patch.object(
+                anti_spam.DExecute,
+                "touch_user_last_seen",
+                mock.AsyncMock(return_value=True),
+            ),
         ]
         for patcher in patches:
             patcher.start()
             self.addCleanup(patcher.stop)
         self.is_ban = anti_spam.is_ban_user
+        self.touch_last_seen = anti_spam.DExecute.touch_user_last_seen
 
     # -- callbacks -------------------------------------------------------
     async def test_callback_banned_user_is_swallowed(self):
@@ -190,6 +196,36 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
         result = await self.mw_msg(self.handler, message, {})
         self.assertIsNone(result)
         self.handler.assert_not_awaited()
+
+    # -- last_seen activity stamp -----------------------------------------
+
+    async def test_allowed_updates_touch_last_seen(self):
+        result = await self.mw_cb(self.handler, fake_call(data="menu"), {})
+        self.assertEqual(result, "handled")
+        self.touch_last_seen.assert_awaited_once_with(42)
+
+        self.touch_last_seen.reset_mock()
+        result = await self.mw_msg(self.handler, fake_message(), {})
+        self.assertEqual(result, "handled")
+        self.touch_last_seen.assert_awaited_once_with(42)
+
+    async def test_banned_and_throttled_updates_do_not_touch_last_seen(self):
+        self.is_ban.return_value = True
+        self.assertIsNone(await self.mw_cb(self.handler, fake_call(), {}))
+        self.touch_last_seen.assert_not_awaited()
+
+        self.is_ban.return_value = False
+        await self.mw_cb(self.handler, fake_call(), {})  # consumes bucket
+        self.touch_last_seen.assert_awaited_once_with(42)
+        self.handler.reset_mock()
+        self.assertIsNone(await self.mw_cb(self.handler, fake_call(), {}))
+        self.touch_last_seen.assert_awaited_once_with(42)
+
+    async def test_last_seen_failure_still_handles_update(self):
+        self.touch_last_seen.side_effect = RuntimeError("db down")
+        result = await self.mw_msg(self.handler, fake_message(), {})
+        self.assertEqual(result, "handled")
+        self.handler.assert_awaited_once()
 
 
 if __name__ == "__main__":

@@ -106,6 +106,7 @@ class UsersRepo:
                             fallback=default_timezone_for_lang(user.lang_code),
                         ),
                         getattr(user, "p2p_username", None),
+                        getattr(user, "last_seen", None),
                     )
             finally:
                 await session.aclose()
@@ -177,6 +178,7 @@ class UsersRepo:
                         args[10] if len(args) > 10 else None,
                         fallback=default_timezone_for_lang(lang_code),
                     ),
+                    last_seen=datetime.now(timezone.utc),
                 )
                 if len(args) > 9:
                     values["terms_accepted_at"] = args[9]
@@ -514,6 +516,50 @@ class UsersRepo:
                 changed = result.rowcount == 1
                 await session.commit()
                 return changed
+            finally:
+                await session.aclose()
+
+    async def touch_user_last_seen(
+        id_user: int, seen_at=None, min_interval_seconds: int = 300
+    ) -> bool:
+        """Record one allowed user interaction in ``users.last_seen``.
+
+        Called by ThrottlingMiddleware for updates that passed the ban
+        and throttle checks. Writes are throttled in the database layer:
+        a fresh timestamp (< min_interval_seconds old) is left alone so
+        rapid navigation does not turn every tap into an UPDATE.
+        Returns True only when the row was actually updated (False for
+        unknown users and throttled touches).
+        """
+        now = seen_at or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users.last_seen).where(
+                        Models.Users.id_user == id_user
+                    )
+                )
+                row = result.first()
+                if row is None:
+                    return False
+                current = row[0]
+                if current is not None:
+                    if current.tzinfo is None:
+                        current = current.replace(tzinfo=timezone.utc)
+                    if min_interval_seconds > 0 and now - current < timedelta(
+                        seconds=min_interval_seconds
+                    ):
+                        return False
+                await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(last_seen=now)
+                )
+                await session.commit()
+                return True
             finally:
                 await session.aclose()
 

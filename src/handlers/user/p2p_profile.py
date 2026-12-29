@@ -11,7 +11,7 @@ pairs cannot create orders.
 
 import html
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from aiogram import F, types
@@ -531,6 +531,46 @@ def _registered_line(user, lang_code):
     return _text("public_profile_registered", lang_code, date=date_text)
 
 
+def _activity_moment(value):
+    """Normalise a stored last_seen value to an aware datetime."""
+    if isinstance(value, datetime):
+        return _aware(value)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    return None
+
+
+def _last_seen_line(user, lang_code, now=None):
+    """Relative "last active ... ago" line for the public profile.
+
+    Returns None while ``last_seen`` is unknown (legacy accounts that
+    have not interacted since migration 0018); the profile then simply
+    omits the line instead of presenting the registration date as
+    activity.
+    """
+    seen_at = _activity_moment(getattr(user, "last_seen", None))
+    if seen_at is None:
+        return None
+    current = _aware(now) if isinstance(now, datetime) else datetime.now(timezone.utc)
+    seconds = max(0.0, (current - seen_at).total_seconds())
+    if seconds < 60:
+        return _text("public_profile_last_seen_now", lang_code)
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return _text("public_profile_last_seen_minutes", lang_code, value=minutes)
+    hours = minutes // 60
+    if hours < 24:
+        return _text("public_profile_last_seen_hours", lang_code, value=hours)
+    days = hours // 24
+    if days < 30:
+        return _text("public_profile_last_seen_days", lang_code, value=days)
+    if days < 365:
+        return _text(
+            "public_profile_last_seen_months", lang_code, value=max(1, days // 30)
+        )
+    return _text("public_profile_last_seen_years", lang_code, value=max(1, days // 365))
+
+
 async def _usd_volume_text(stats) -> str:
     """Trade volume converted to USD for the ad-card style stats line."""
     per_usd = None
@@ -574,6 +614,9 @@ async def _public_profile_text(user, lang_code, period) -> str:
     registered = _registered_line(user, lang_code)
     if registered:
         lines.append(registered)
+    last_seen = _last_seen_line(user, lang_code)
+    if last_seen:
+        lines.append(last_seen)
     lines.append(
         _text("profile_stats_title", lang_code, period=_text(period_key, lang_code))
     )
