@@ -37,6 +37,9 @@ async def select_create_advertisement_cryptocurrency(lang_code, _type):
         text=_messages["button"][lang_code]["cancel_state"],
         callback_data="Advertisement_cancel",
     )
+    # Cancel always gets its own full-width row below the 4-column
+    # coin grid, however many coins are listed.
+    inline_markup.row_width = 1
     inline_markup.add(in2)
     return inline_markup.build()
 

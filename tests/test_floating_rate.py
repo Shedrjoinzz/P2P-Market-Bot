@@ -133,6 +133,51 @@ class FloatingKeyboardTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(all(len(row) == 1 for row in rows[1:]))
 
+    async def test_coin_picker_four_per_row_cancel_below(self):
+        from unittest import mock
+
+        from src.handlers.keyboards import advertisement_keyboards
+        from src.handlers.keyboards.advertisement_keyboards import (
+            select_create_advertisement_cryptocurrency,
+        )
+
+        coins = [
+            "BTC",
+            "USDT",
+            "LTC",
+            "GRAM",
+            "ETH",
+            "TRX",
+            "SOL",
+            "BNB",
+            "USDC",
+            "DOGE",
+            "XAUT",
+        ]
+        with mock.patch.object(
+            advertisement_keyboards.DExecute,
+            "select_listing_crypto",
+            mock.AsyncMock(return_value=coins),
+        ):
+            markup = await select_create_advertisement_cryptocurrency("ru", "sell")
+        rows = [[b.text for b in row] for row in markup.inline_keyboard]
+        self.assertEqual(rows, [coins[0:4], coins[4:8], coins[8:11], ["Отмена"]])
+        self.assertEqual(
+            markup.inline_keyboard[-1][0].callback_data, "Advertisement_cancel"
+        )
+
+        # A thirteenth listed coin fills the third grid row; Cancel
+        # still gets its own row below the grid.
+        coins13 = coins + ["TON", "ADA"]
+        with mock.patch.object(
+            advertisement_keyboards.DExecute,
+            "select_listing_crypto",
+            mock.AsyncMock(return_value=coins13),
+        ):
+            markup = await select_create_advertisement_cryptocurrency("ru", "sell")
+        self.assertEqual([len(row) for row in markup.inline_keyboard], [4, 4, 4, 1, 1])
+        self.assertEqual(markup.inline_keyboard[-1][0].text, "Отмена")
+
 
 class FloatingRateDbTests(AsyncDbTestCase):
     async def asyncSetUp(self):
