@@ -26,7 +26,9 @@ confirmations for it.
 """
 
 import asyncio
+import base64
 import logging
+import time
 from datetime import date
 from decimal import Decimal
 
@@ -53,6 +55,7 @@ from src.system.deposit_monitor import (
     _btc_tip_height,
     _get_json,
     _ltc_tip_height,
+    _ton_headers,
     _tron_block_number,
     _tron_head_number,
     _tron_headers,
@@ -261,6 +264,69 @@ async def _broadcast_tron_native(session, wallet, w, on_prepared=None, on_fee=No
     return tx["txID"]
 
 
+async def _ton_seqno_and_balance(session, hot):
+    """(seqno, balance_nano|None) of the V4R2 hot wallet.
+
+    Toncenter v2 runGetMethod reads seqno on deployed wallets; an
+    undeployed wallet cannot execute it and is recognised via the
+    v3 account status instead (seqno 0 -> deploy on first send).
+    """
+    data = await _get_json(
+        session,
+        f"https://toncenter.com/api/v2/runGetMethod?address={hot}&method=seqno",
+        headers=_ton_headers(),
+    )
+    seqno = None
+    try:
+        seqno = int(data["result"]["stack"][0][1], 16)
+    except (TypeError, KeyError, IndexError, ValueError):
+        seqno = None
+    balance = None
+    status = None
+    info = await _get_json(
+        session,
+        f"https://toncenter.com/api/v3/accounts?account={hot}",
+        headers=_ton_headers(),
+    )
+    if isinstance(info, list):
+        info = info[0] if info else None
+    if isinstance(info, dict):
+        status = info.get("status")
+        try:
+            balance = int(info.get("balance") or 0)
+        except (TypeError, ValueError):
+            balance = None
+    if seqno is None:
+        if status != "uninitialized":
+            raise ChainApiError(f"could not read TON seqno: {data!r}")
+        seqno = 0
+    return seqno, balance
+
+
+async def _broadcast_ton(session, wallet, w, on_prepared=None, on_fee=None):
+    # Native GRAM from the V4R2 hot wallet (chain_signing builder).
+    # on_fee unused: _outcome_ton records the mined tx fee from the
+    # Toncenter tx info, like the other chains' outcome paths.
+    hot = wallet.hot_address("GRAM", "TON")
+    seed = wallet.ton_hot_privkey()
+    seqno, balance = await _ton_seqno_and_balance(session, hot)
+    amount_nano = int(w.amount * 10**9)
+    if balance is not None and balance < amount_nano + 20_000_000:
+        raise chain_signing.InsufficientFunds("hot TON balance too low")
+    boc, msg_hash = chain_signing.build_ton_wallet_transfer(
+        seed, hot, w.address, amount_nano, seqno, int(time.time()) + 300
+    )
+    if on_prepared is not None:
+        await on_prepared(msg_hash)
+    await _post_json(
+        session,
+        "https://toncenter.com/api/v3/sendBoc",
+        {"boc": base64.b64encode(boc).decode()},
+        headers=_ton_headers(),
+    )
+    return msg_hash
+
+
 async def _broadcast_eth(session, wallet, w, on_prepared=None, on_fee=None):
     hot = wallet.hot_address("ETH", "ETH")
     priv = wallet.hot_privkey("ETH")
@@ -331,6 +397,8 @@ async def _broadcast(session, wallet, w, on_prepared=None, on_fee=None):
         return await _broadcast_tron(session, wallet, w, on_prepared, on_fee)
     if (w.coin, w.network) == ("TRX", "TRON"):
         return await _broadcast_tron_native(session, wallet, w, on_prepared, on_fee)
+    if (w.coin, w.network) == ("GRAM", "TON"):
+        return await _broadcast_ton(session, wallet, w, on_prepared, on_fee)
     if w.network == "ETH" and (w.coin == "ETH" or w.coin in ETH_TOKEN_CONTRACTS):
         return await _broadcast_eth(session, wallet, w, on_prepared, on_fee)
     raise ChainApiError(f"no broadcast path for {w.coin}/{w.network}")
@@ -433,7 +501,50 @@ async def _outcome_eth(session, w):
     )
 
 
-async def _outcome(session, w):
+def _ton_hash_matches(candidate, expected_hex):
+    if not candidate:
+        return False
+    text = str(candidate).strip()
+    if text.lower() == expected_hex.lower():
+        return True
+    try:
+        decoded = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except Exception:
+        return False
+    return decoded.hex() == expected_hex.lower()
+
+
+async def _outcome_ton(session, w, wallet):
+    """Track the external (V4R2) message by hash on the hot account:
+    found + not aborted -> completed (fee from total_fees), aborted
+    -> failed (contract rejected: seqno untouched, refund), absent
+    -> still pending."""
+    if wallet is None:
+        return "pending"
+    hot = wallet.hot_address("GRAM", "TON")
+    data = await _get_json(
+        session,
+        f"https://toncenter.com/api/v3/transactions?account={hot}&limit=20&sort=desc",
+        headers=_ton_headers(),
+    )
+    txs = data.get("transactions") or [] if isinstance(data, dict) else []
+    for tx in txs:
+        msg = tx.get("in_msg") or {}
+        if not _ton_hash_matches(msg.get("hash"), w.txid or ""):
+            continue
+        if (tx.get("description") or {}).get("aborted"):
+            return "failed"
+        try:
+            fee_nano = int(tx.get("total_fees") or 0)
+        except (TypeError, ValueError):
+            fee_nano = 0
+        if fee_nano:
+            await _record_network_fee(w, Decimal(fee_nano) / Decimal(10**9), "GRAM")
+        return "completed"
+    return "pending"
+
+
+async def _outcome(session, w, wallet=None):
     if w.network == "BTC":
         return await _outcome_btc(session, w)
     if w.network == "LTC":
@@ -442,6 +553,8 @@ async def _outcome(session, w):
         return await _outcome_tron(session, w)
     if w.network == "ETH":
         return await _outcome_eth(session, w)
+    if w.network == "TON":
+        return await _outcome_ton(session, w, wallet)
     return "pending"
 
 
@@ -518,7 +631,7 @@ async def _process_processing(session, wallet, w):
         # broadcast mark (crash between send and mark). Re-sending
         # could pay out twice -- only track this transaction now.
         await DExecute.mark_withdrawal_broadcast(w.id, w.txid)
-        await _process_broadcast(session, w)
+        await _process_broadcast(session, w, wallet)
         return
 
     async def _record_txid(txid):
@@ -558,9 +671,9 @@ async def _process_processing(session, wallet, w):
         )
 
 
-async def _process_broadcast(session, w):
+async def _process_broadcast(session, w, wallet=None):
     try:
-        outcome = await _outcome(session, w)
+        outcome = await _outcome(session, w, wallet)
     except Exception as exc:
         logger.debug("withdrawal %s outcome check failed: %r", w.id, exc)
         return
@@ -591,7 +704,7 @@ async def _cycle(session):
             if w.status == "processing":
                 await _process_processing(session, wallet, w)
             elif w.status == "broadcast":
-                await _process_broadcast(session, w)
+                await _process_broadcast(session, w, wallet)
         except Exception:
             logger.error("withdrawal %s processing crashed", w.id, exc_info=True)
 

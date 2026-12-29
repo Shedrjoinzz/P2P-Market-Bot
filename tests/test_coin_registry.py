@@ -31,8 +31,8 @@ class CoinRegistryTests(unittest.TestCase):
         self.assertIs(wallet_hd.DEPOSIT_ROUTES, coin_registry.DEPOSIT_ROUTES)
 
     def test_withdraw_routes_cover_deposit_routes(self):
-        # Deposit-only coins (GRAM/TRX/USDC/XAUT) have no broadcast
-        # path yet; every other deposit route must be withdrawable.
+        # Every deposit route is withdrawable; DEPOSIT_ONLY_COINS
+        # (currently empty) would list routes without a broadcast path.
         for coin, networks in coin_registry.DEPOSIT_ROUTES.items():
             for network in networks:
                 if coin in coin_registry.DEPOSIT_ONLY_COINS:
@@ -42,7 +42,7 @@ class CoinRegistryTests(unittest.TestCase):
         self.assertEqual(coin_registry.withdraw_networks("USDT"), ("TRON", "ETH"))
         self.assertEqual(coin_registry.withdraw_networks("BTC"), ("BTC",))
         self.assertEqual(coin_registry.withdraw_networks("LTC"), ("LTC",))
-        self.assertEqual(coin_registry.withdraw_networks("GRAM"), ())
+        self.assertEqual(coin_registry.withdraw_networks("GRAM"), ("TON",))
         self.assertFalse(coin_registry.withdrawable("BTC", "ETH"))
         # Wallet screens show withdrawable routes plus deposit-only routes.
         self.assertIn(("GRAM", "TON"), coin_registry.WALLET_ROUTES)

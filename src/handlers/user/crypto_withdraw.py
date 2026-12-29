@@ -326,7 +326,14 @@ async def withdraw_amount(message: types.Message, state: FSMContext):
         or (minimum is not None and amount < minimum)
         or not _fits_decimals(amount, WITHDRAW_DECIMALS.get((coin, network)))
     ):
-        await message.answer(_text("withdraw_invalid_amount", lang_code))
+        await message.answer(
+            _text(
+                "withdraw_invalid_amount",
+                lang_code,
+                min=_fmt(minimum) if minimum is not None else "?",
+                coin=coin or "?",
+            )
+        )
         return
     max_per_tx = WITHDRAW_MAX_PER_TX.get(coin)
     if max_per_tx is not None and amount > max_per_tx:

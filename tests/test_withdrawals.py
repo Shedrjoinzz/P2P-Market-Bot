@@ -317,6 +317,83 @@ class TronSigningTests(unittest.TestCase):
         self.assertEqual(len(hex_addr), 42)
 
 
+class TonTransferTests(unittest.TestCase):
+    """GRAM/TON V4R2 builder checked against tonsdk's independent
+    WalletV4ContractR2 implementation (expected root hashes were
+    produced by tonsdk for the same fixed inputs)."""
+
+    _SEED = bytes.fromhex(
+        "3ed71d9d5e57ca699c03f3c2eac6b4328c00bd6d53d31ddbca0c4c9d58da6a6c"
+    )
+    _FROM = "UQBgH_09kE3RiGVVsWj84CeNQdlel3xPiVkXQ4HhyECGoczN"
+    _DEST = "UQDoZkmnwRDz4m4Y0NUCrkgI22GGPH9f2kWEKa4sJ6ZfU8IK"
+
+    def test_v4r2_code_cell_hash(self):
+        from src.system import chain_signing, wallet_hd
+
+        code = chain_signing._ton_parse_boc(
+            bytes.fromhex(chain_signing._TON_V4R2_CODE_BOC_HEX)
+        )[0]
+        self.assertEqual(
+            chain_signing._ton_depth_hash(code)[1], wallet_hd._TON_V4R2_CODE_HASH
+        )
+
+    def test_transfer_matches_tonsdk_vectors(self):
+        from src.system import chain_signing, wallet_hd
+
+        self.assertEqual(wallet_hd._ton_address(self._SEED), self._FROM)
+        _boc, h5 = chain_signing.build_ton_wallet_transfer(
+            self._SEED, self._FROM, self._DEST, 1_500_000_000, 5, 2_000_000_000
+        )
+        self.assertEqual(
+            h5, "5a49386928f2bb7d6d75755d766f7f1172434cf20aa67f783a8dca7fe25c5431"
+        )
+        _boc, h0 = chain_signing.build_ton_wallet_transfer(
+            self._SEED, self._FROM, self._DEST, 1_500_000_000, 0, 2_000_000_000
+        )
+        self.assertEqual(
+            h0, "df780f6177788f05d362eb6a6f1941ebde21456605eb40623057fca0922dd412"
+        )
+
+    def test_transfer_signature_verifies(self):
+        # Independent check: pull the signature out of the BOC and
+        # verify [S]B == R + [H(R||A||M)]A with pure Ed25519 math
+        # (this is exactly what the wallet contract checks on-chain).
+        import hashlib
+
+        from src.system import chain_signing, wallet_hd
+
+        boc, _hash = chain_signing.build_ton_wallet_transfer(
+            self._SEED, self._FROM, self._DEST, 1_500_000_000, 5, 2_000_000_000
+        )
+        root = chain_signing._ton_parse_boc(boc)[0]
+        sig = bytes(chain_signing._ton_padded_bytes(root.bits[277:789]))
+        signing = chain_signing._TonCell()
+        signing.bits = list(root.bits[789:])
+        signing.refs = root.refs
+        _depth, message = chain_signing._ton_depth_hash(signing)
+        pub = wallet_hd.ed25519_pubkey(self._SEED)
+
+        def decode_point(enc):
+            y = int.from_bytes(enc, "little") & ((1 << 255) - 1)
+            x = wallet_hd._ed25519_recover_x(y)
+            if (x & 1) != (enc[31] >> 7):
+                x = wallet_hd._ED25519_Q - x
+            return (x, y)
+
+        s_value = int.from_bytes(sig[32:], "little")
+        k = (
+            int.from_bytes(hashlib.sha512(sig[:32] + pub + message).digest(), "little")
+            % chain_signing._ED25519_L
+        )
+        lhs = wallet_hd._ed_point_mul(wallet_hd._ED25519_B, s_value)
+        rhs = wallet_hd._ed_point_add(
+            decode_point(sig[:32]),
+            wallet_hd._ed_point_mul(decode_point(pub), k),
+        )
+        self.assertEqual(lhs, rhs)
+
+
 class FeeConfigTests(unittest.TestCase):
     def test_fee_config(self):
         self.assertEqual(WITHDRAW_FEES[("BTC", "BTC")], Decimal("0.0001"))
@@ -324,7 +401,8 @@ class FeeConfigTests(unittest.TestCase):
         self.assertEqual(WITHDRAW_FEES[("ETH", "ETH")], Decimal("0.00042"))
         self.assertEqual(WITHDRAW_FEES[("USDT", "ETH")], Decimal("1.0"))
         self.assertEqual(WITHDRAW_FEES[("LTC", "LTC")], Decimal("0.001"))
-        self.assertNotIn(("GRAM", "TON"), WITHDRAW_FEES)  # deposit-only
+        self.assertEqual(WITHDRAW_FEES[("GRAM", "TON")], Decimal("0.05"))
+        self.assertEqual(WITHDRAW_MIN["GRAM"], Decimal("1"))
         self.assertGreater(WITHDRAW_MIN["BTC"], WITHDRAW_FEES[("BTC", "BTC")])
         self.assertEqual(WITHDRAW_MIN["USDT"], Decimal("1"))
         self.assertEqual(WITHDRAW_MIN["ETH"], Decimal("0.002"))
@@ -349,8 +427,8 @@ class FeeConfigTests(unittest.TestCase):
         self.assertTrue(coin_registry.withdrawable("TRX", "TRON"))
         self.assertTrue(coin_registry.withdrawable("USDC", "ETH"))
         self.assertTrue(coin_registry.withdrawable("XAUT", "ETH"))
-        self.assertFalse(coin_registry.withdrawable("GRAM", "TON"))
-        self.assertEqual(coin_registry.DEPOSIT_ONLY_COINS, frozenset({"GRAM"}))
+        self.assertTrue(coin_registry.withdrawable("GRAM", "TON"))
+        self.assertEqual(coin_registry.DEPOSIT_ONLY_COINS, frozenset())
 
 
 class WithdrawalRepoTests(AsyncDbTestCase):
@@ -614,7 +692,7 @@ class UiWiringTests(unittest.TestCase):
             mock.patch.object(
                 DExecute,
                 "select_listing_crypto",
-                mock.AsyncMock(return_value=["BTC", "USDT", "TRX", "GRAM"]),
+                mock.AsyncMock(return_value=["BTC", "USDT", "TRX", "GRAM", "BNB"]),
             ),
             mock.patch.object(
                 DExecute,
@@ -634,13 +712,15 @@ class UiWiringTests(unittest.TestCase):
                 "withdraw_coin_USDT",
                 "withdraw_coin_TRX",
                 "withdraw_coin_GRAM",
+                "withdraw_coin_BNB",
                 "withdraw_coin_LTC",
                 "withdraw_coin_USDC",
                 "withdraw_coin_XAUT",
             },
             callbacks,
         )
-        self.assertEqual(texts["withdraw_coin_GRAM"], "🔒 GRAM")
+        self.assertEqual(texts["withdraw_coin_BNB"], "🔒 BNB")
+        self.assertEqual(texts["withdraw_coin_GRAM"], "GRAM")
         self.assertEqual(texts["withdraw_coin_USDT"], "USDT · 12.5")
         self.assertEqual(texts["withdraw_coin_TRX"], "TRX")  # zero: no mark
         self.assertEqual(buttons[-1].callback_data, "wallet")  # Back row
@@ -900,7 +980,7 @@ class UiWiringTests(unittest.TestCase):
         from src.handlers.user import crypto_withdraw
 
         order = []
-        callback, state = self._entry_fakes("withdraw_coin_GRAM", order)
+        callback, state = self._entry_fakes("withdraw_coin_BNB", order)
         stored = SimpleNamespace(lang_code="ru", currency="RUB")
         with (
             mock.patch.object(crypto_withdraw, "WITHDRAWALS_ENABLED", True),
@@ -918,7 +998,7 @@ class UiWiringTests(unittest.TestCase):
             asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
         callback.answer.assert_awaited_once()
         self.assertTrue(callback.answer.await_args.kwargs.get("show_alert"))
-        self.assertIn("GRAM", callback.answer.await_args.args[0])
+        self.assertIn("BNB", callback.answer.await_args.args[0])
         callback.message.edit_text.assert_not_awaited()
         state.update_data.assert_not_awaited()
 
@@ -1187,6 +1267,98 @@ class UiWiringTests(unittest.TestCase):
         self.assertTrue(prepared.await_args.args[0].startswith("0x"))
         fee.assert_awaited_once()
         self.assertEqual(fee.await_args.args[1], "ETH")
+
+    def test_broadcast_gram_ton(self):
+        import asyncio
+        import base64
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        wallet = SimpleNamespace(
+            hot_address=lambda coin, network: "UQBgH_09kE3RiGVVsWj84CeNQdlel3xPiVkXQ4HhyECGoczN",
+            ton_hot_privkey=lambda: bytes(range(32)),
+        )
+        w = SimpleNamespace(
+            coin="GRAM",
+            network="TON",
+            amount=Decimal("2.5"),
+            address="UQDoZkmnwRDz4m4Y0NUCrkgI22GGPH9f2kWEKa4sJ6ZfU8IK",
+        )
+        posts = []
+
+        async def _get(session, url, headers=None):
+            if "runGetMethod" in url:
+                return {"ok": True, "result": {"stack": [["num", "0x5"]]}}
+            return [{"balance": "100000000000", "status": "active"}]
+
+        async def _post(session, url, payload, headers=None):
+            posts.append((url, payload))
+            return {"@type": "ok"}
+
+        prepared = mock.AsyncMock()
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock(side_effect=_post)),
+        ):
+            txid = asyncio.run(worker._broadcast(None, wallet, w, on_prepared=prepared))
+        self.assertTrue(posts and posts[0][0].endswith("/sendBoc"))
+        boc = base64.b64decode(posts[0][1]["boc"])
+        self.assertTrue(boc.startswith(b"\xb5\xee\x9c\x72"))
+        prepared.assert_awaited_once_with(txid)
+        self.assertEqual(len(txid), 64)
+
+    def test_outcome_ton_completed_pending_failed(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        wallet = SimpleNamespace(hot_address=lambda coin, network: "UQHot")
+        w = SimpleNamespace(id=1, coin="GRAM", network="TON", txid="ab" * 32)
+
+        async def _run(payload):
+            with (
+                mock.patch.object(
+                    worker, "_get_json", mock.AsyncMock(return_value=payload)
+                ),
+                mock.patch.object(
+                    worker, "_record_network_fee", mock.AsyncMock()
+                ) as record_fee,
+            ):
+                outcome = await worker._outcome_ton(None, w, wallet)
+            return outcome, record_fee
+
+        found = {
+            "transactions": [
+                {
+                    "in_msg": {"hash": "AB" * 32},
+                    "total_fees": "15000000",
+                    "description": {},
+                }
+            ]
+        }
+        outcome, record_fee = asyncio.run(_run(found))
+        self.assertEqual(outcome, "completed")
+        record_fee.assert_awaited_once()
+        self.assertEqual(record_fee.await_args.args[1], Decimal("0.015"))
+        self.assertEqual(record_fee.await_args.args[2], "GRAM")
+
+        outcome, _record_fee = asyncio.run(_run({"transactions": []}))
+        self.assertEqual(outcome, "pending")
+
+        aborted = {
+            "transactions": [
+                {
+                    "in_msg": {"hash": "ab" * 32},
+                    "description": {"aborted": True},
+                }
+            ]
+        }
+        outcome, _record_fee = asyncio.run(_run(aborted))
+        self.assertEqual(outcome, "failed")
 
     def test_env_bool_flag_spellings(self):
         import os
