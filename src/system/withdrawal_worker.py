@@ -211,6 +211,56 @@ async def _broadcast_tron(session, wallet, w, on_prepared=None, on_fee=None):
     return tx["txID"]
 
 
+async def _broadcast_tron_native(session, wallet, w, on_prepared=None, on_fee=None):
+    # Native TRX transfer (same shape as the sweep worker's TRX
+    # consolidation). on_fee unused: _outcome_tron records the mined
+    # tx fee from TronGrid tx info, like the USDT-TRC20 path.
+    hot = wallet.hot_address("TRX", "TRON")
+    priv = wallet.hot_privkey("TRON")
+    account = await _get_json(
+        session,
+        f"https://api.trongrid.io/v1/accounts/{hot}",
+        headers=_tron_headers(),
+    )
+    if account is None:
+        raise ChainApiError("TronGrid account lookup failed")
+    amount_sun = int(w.amount * 10 ** WITHDRAW_DECIMALS[("TRX", "TRON")])
+    if int(account.get("balance") or 0) < amount_sun + _TRON_MIN_TRX_SUN:
+        raise chain_signing.InsufficientFunds("hot TRON TRX balance too low")
+    created = await _post_json(
+        session,
+        "https://api.trongrid.io/wallet/createtransaction",
+        {
+            "owner_address": chain_signing.tron_hex_address(hot),
+            "to_address": chain_signing.tron_hex_address(w.address),
+            "amount": amount_sun,
+            "visible": False,
+        },
+        headers=_tron_headers(),
+    )
+    tx = created.get("transaction") or {}
+    if not tx.get("raw_data_hex"):
+        raise ChainApiError(
+            f"TronGrid createtransaction failed: {created.get('result')}"
+        )
+    signature = chain_signing.tron_sign(priv, tx["raw_data_hex"])
+    if on_prepared is not None:
+        await on_prepared(tx["txID"])
+    broadcast = await _post_json(
+        session,
+        "https://api.trongrid.io/wallet/broadcasttransaction",
+        {
+            "raw_data_hex": tx["raw_data_hex"],
+            "txID": tx["txID"],
+            "signature": [signature],
+        },
+        headers=_tron_headers(),
+    )
+    if not (broadcast.get("result") or {}).get("result"):
+        raise ChainApiError(f"Tron broadcast rejected: {broadcast}")
+    return tx["txID"]
+
+
 async def _broadcast_eth(session, wallet, w, on_prepared=None, on_fee=None):
     hot = wallet.hot_address("ETH", "ETH")
     priv = wallet.hot_privkey("ETH")
@@ -279,7 +329,9 @@ async def _broadcast(session, wallet, w, on_prepared=None, on_fee=None):
         return await _broadcast_ltc(session, wallet, w, on_prepared, on_fee)
     if (w.coin, w.network) == ("USDT", "TRON"):
         return await _broadcast_tron(session, wallet, w, on_prepared, on_fee)
-    if w.network == "ETH" and w.coin in ("ETH", "USDT"):
+    if (w.coin, w.network) == ("TRX", "TRON"):
+        return await _broadcast_tron_native(session, wallet, w, on_prepared, on_fee)
+    if w.network == "ETH" and (w.coin == "ETH" or w.coin in ETH_TOKEN_CONTRACTS):
         return await _broadcast_eth(session, wallet, w, on_prepared, on_fee)
     raise ChainApiError(f"no broadcast path for {w.coin}/{w.network}")
 

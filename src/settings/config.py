@@ -153,12 +153,18 @@ WITHDRAW_FEES: dict = {
     ("ETH", "ETH"): Decimal("0.00042"),
     ("USDT", "ETH"): Decimal("1.0"),
     ("LTC", "LTC"): Decimal("0.001"),
+    ("TRX", "TRON"): Decimal("2"),
+    ("USDC", "ETH"): Decimal("1"),
+    ("XAUT", "ETH"): Decimal("0.001"),
 }
 WITHDRAW_MIN: dict = {
     "BTC": Decimal("0.0003"),
     "USDT": Decimal("1"),
     "ETH": Decimal("0.002"),
     "LTC": Decimal("0.01"),
+    "TRX": Decimal("10"),
+    "USDC": Decimal("10"),
+    "XAUT": Decimal("0.01"),
 }
 
 # Smallest units the withdraw flow accepts per route. Amounts with
@@ -173,6 +179,9 @@ WITHDRAW_DECIMALS: dict = {
     ("USDT", "TRON"): 6,
     ("USDT", "ETH"): 6,
     ("ETH", "ETH"): 8,
+    ("TRX", "TRON"): 6,
+    ("USDC", "ETH"): 6,
+    ("XAUT", "ETH"): 6,
 }
 
 

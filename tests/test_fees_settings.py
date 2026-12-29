@@ -112,6 +112,9 @@ class FeesSettingsTests(AsyncDbTestCase):
                 "fees_wallet_coin_LTC",
                 "fees_wallet_coin_USDT",
                 "fees_wallet_coin_ETH",
+                "fees_wallet_coin_TRX",
+                "fees_wallet_coin_USDC",
+                "fees_wallet_coin_XAUT",
                 "fees_menu",
             ],
         )

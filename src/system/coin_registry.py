@@ -27,7 +27,7 @@ DEPOSIT_ROUTES: dict[str, tuple[str, ...]] = {
 # Deposit routes that have no instant-withdrawal broadcast path yet.
 # Balances can be deposited/traded internally; withdrawals for these
 # coins are handled manually until a broadcast path is added.
-DEPOSIT_ONLY_COINS = frozenset({"GRAM", "TRX", "USDC", "XAUT"})
+DEPOSIT_ONLY_COINS = frozenset({"GRAM"})
 
 # Every (coin, network) pair users can withdraw to (instant payouts
 # from the hot wallet). GRAM is deposit-only for now: no broadcast
@@ -38,6 +38,9 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("USDT", "TRON"),
     ("USDT", "ETH"),
     ("ETH", "ETH"),
+    ("TRX", "TRON"),
+    ("USDC", "ETH"),
+    ("XAUT", "ETH"),
 )
 
 # (coin, network) pairs shown on the admin hot/main wallet screens:
@@ -51,7 +54,7 @@ WALLET_ROUTES: tuple[tuple[str, str], ...] = ROUTES + (
 )
 
 # Coins offered in the withdraw picker, in display order.
-WITHDRAW_COINS: tuple[str, ...] = ("BTC", "USDT", "ETH", "LTC")
+WITHDRAW_COINS: tuple[str, ...] = ("BTC", "USDT", "ETH", "LTC", "TRX", "USDC", "XAUT")
 
 _ROUTE_LABELS: dict[tuple[str, str], str] = {
     ("BTC", "BTC"): "Bitcoin",

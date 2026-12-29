@@ -330,6 +330,27 @@ class FeeConfigTests(unittest.TestCase):
         self.assertEqual(WITHDRAW_MIN["ETH"], Decimal("0.002"))
         self.assertEqual(WITHDRAW_MIN["LTC"], Decimal("0.01"))
         self.assertGreater(WITHDRAW_MIN["LTC"], WITHDRAW_FEES[("LTC", "LTC")])
+        self.assertEqual(WITHDRAW_FEES[("TRX", "TRON")], Decimal("2"))
+        self.assertEqual(WITHDRAW_FEES[("USDC", "ETH")], Decimal("1"))
+        self.assertEqual(WITHDRAW_FEES[("XAUT", "ETH")], Decimal("0.001"))
+        self.assertEqual(WITHDRAW_MIN["TRX"], Decimal("10"))
+        self.assertEqual(WITHDRAW_MIN["USDC"], Decimal("10"))
+        self.assertEqual(WITHDRAW_MIN["XAUT"], Decimal("0.01"))
+
+    def test_every_withdraw_route_is_configured(self):
+        from src.settings.config import WITHDRAW_DECIMALS
+        from src.system import coin_registry
+
+        for coin, network in coin_registry.ROUTES:
+            self.assertIn((coin, network), WITHDRAW_FEES)
+            self.assertIn((coin, network), WITHDRAW_DECIMALS)
+            self.assertIn(coin, WITHDRAW_MIN)
+            self.assertIn(coin, coin_registry.WITHDRAW_COINS)
+        self.assertTrue(coin_registry.withdrawable("TRX", "TRON"))
+        self.assertTrue(coin_registry.withdrawable("USDC", "ETH"))
+        self.assertTrue(coin_registry.withdrawable("XAUT", "ETH"))
+        self.assertFalse(coin_registry.withdrawable("GRAM", "TON"))
+        self.assertEqual(coin_registry.DEPOSIT_ONLY_COINS, frozenset({"GRAM"}))
 
 
 class WithdrawalRepoTests(AsyncDbTestCase):
@@ -580,32 +601,57 @@ class WithdrawalRepoTests(AsyncDbTestCase):
 
 class UiWiringTests(unittest.TestCase):
     def test_withdraw_keyboards(self):
+        import asyncio
+        from unittest import mock
+
+        from src.database.dbase import DExecute
         from src.handlers.keyboards.inline_keyboards import (
             withdraw_coins_keyboard,
             withdraw_networks_keyboard,
         )
 
-        callbacks = {
-            b.callback_data
-            for row in withdraw_coins_keyboard("en").inline_keyboard
-            for b in row
-        }
-        self.assertEqual(
-            callbacks,
+        with (
+            mock.patch.object(
+                DExecute,
+                "select_listing_crypto",
+                mock.AsyncMock(return_value=["BTC", "USDT", "TRX", "GRAM"]),
+            ),
+            mock.patch.object(
+                DExecute,
+                "select_all_balances",
+                mock.AsyncMock(return_value=[("USDT", "12.5"), ("TRX", "0")]),
+            ),
+        ):
+            markup = asyncio.run(withdraw_coins_keyboard("en", user_id=7))
+        buttons = [b for row in markup.inline_keyboard for b in row]
+        callbacks = {b.callback_data for b in buttons}
+        texts = {b.callback_data: b.text for b in buttons}
+        # every listed coin shows up; withdrawable coins missing from
+        # the listing are appended; route-less coins get a lock
+        self.assertLessEqual(
             {
                 "withdraw_coin_BTC",
                 "withdraw_coin_USDT",
-                "withdraw_coin_ETH",
+                "withdraw_coin_TRX",
+                "withdraw_coin_GRAM",
                 "withdraw_coin_LTC",
+                "withdraw_coin_USDC",
+                "withdraw_coin_XAUT",
             },
+            callbacks,
         )
+        self.assertEqual(texts["withdraw_coin_GRAM"], "🔒 GRAM")
+        self.assertEqual(texts["withdraw_coin_USDT"], "USDT · 12.5")
+        self.assertEqual(texts["withdraw_coin_TRX"], "TRX")  # zero: no mark
+        self.assertEqual(buttons[-1].callback_data, "wallet")  # Back row
         net_callbacks = {
             b.callback_data
             for row in withdraw_networks_keyboard("USDT", "en").inline_keyboard
             for b in row
         }
         self.assertEqual(
-            net_callbacks, {"withdraw_net_USDT_TRON", "withdraw_net_USDT_ETH"}
+            net_callbacks,
+            {"withdraw_net_USDT_TRON", "withdraw_net_USDT_ETH", "withdraw_"},
         )
 
     def test_message_handlers_run_without_injected_lang_code(self):
@@ -784,7 +830,7 @@ class UiWiringTests(unittest.TestCase):
 
     def test_withdraw_entry_answers_before_any_work(self):
         # Telegram spins the pressed button until callback.answer();
-        # navigation branches must answer before DB/FSM/edit work.
+        # the picker branch must answer before DB/FSM/edit work.
         import asyncio
         from types import SimpleNamespace
         from unittest import mock
@@ -806,13 +852,20 @@ class UiWiringTests(unittest.TestCase):
                 "select_user_all_info",
                 mock.AsyncMock(side_effect=_select),
             ),
+            mock.patch.object(
+                crypto_withdraw,
+                "withdraw_coins_keyboard",
+                mock.AsyncMock(return_value=object()),
+            ),
         ):
             asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
         self.assertEqual(order[0], "answer")
         self.assertLess(order.index("answer"), order.index("update_data"))
         self.assertLess(order.index("answer"), order.index("edit"))
 
-    def test_withdraw_coin_entry_answers_first(self):
+    def test_withdraw_coin_entry_checks_balance_then_answers(self):
+        # Coin selection pre-checks the balance (cheapest route):
+        # sufficient -> answer, then the amount/network screen.
         import asyncio
         from types import SimpleNamespace
         from unittest import mock
@@ -829,10 +882,105 @@ class UiWiringTests(unittest.TestCase):
                 "select_user_all_info",
                 mock.AsyncMock(return_value=stored),
             ),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_one_balance_user",
+                mock.AsyncMock(return_value=Decimal("100")),
+            ),
         ):
             asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
-        self.assertEqual(order[0], "answer")
-        self.assertIn("edit", order)
+        self.assertLess(order.index("answer"), order.index("edit"))
+        self.assertLess(order.index("answer"), order.index("update_data"))
+
+    def test_withdraw_coin_unavailable_alerts(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        order = []
+        callback, state = self._entry_fakes("withdraw_coin_GRAM", order)
+        stored = SimpleNamespace(lang_code="ru", currency="RUB")
+        with (
+            mock.patch.object(crypto_withdraw, "WITHDRAWALS_ENABLED", True),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_one_balance_user",
+                mock.AsyncMock(return_value=Decimal("100")),
+            ),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
+        callback.answer.assert_awaited_once()
+        self.assertTrue(callback.answer.await_args.kwargs.get("show_alert"))
+        self.assertIn("GRAM", callback.answer.await_args.args[0])
+        callback.message.edit_text.assert_not_awaited()
+        state.update_data.assert_not_awaited()
+
+    def test_withdraw_coin_insufficient_balance_alerts(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        order = []
+        callback, state = self._entry_fakes("withdraw_coin_TRX", order)
+        stored = SimpleNamespace(lang_code="ru", currency="RUB")
+        with (
+            mock.patch.object(crypto_withdraw, "WITHDRAWALS_ENABLED", True),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_one_balance_user",
+                mock.AsyncMock(return_value=Decimal("5")),
+            ),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
+        callback.answer.assert_awaited_once()
+        self.assertTrue(callback.answer.await_args.kwargs.get("show_alert"))
+        # TRX minimum 10 + flat fee 2 = 12 needed right at selection.
+        self.assertIn("12", callback.answer.await_args.args[0])
+        callback.message.edit_text.assert_not_awaited()
+
+    def test_withdraw_net_insufficient_for_route_alerts(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        order = []
+        callback, state = self._entry_fakes("withdraw_net_USDT_ETH", order)
+        stored = SimpleNamespace(lang_code="en", currency="USD")
+        with (
+            mock.patch.object(crypto_withdraw, "WITHDRAWALS_ENABLED", True),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_one_balance_user",
+                mock.AsyncMock(return_value=Decimal("1.5")),
+            ),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_entry(callback, state))
+        callback.answer.assert_awaited_once()
+        self.assertTrue(callback.answer.await_args.kwargs.get("show_alert"))
+        # USDT minimum 1 + ETH-route fee 1 = 2 needed for this route.
+        self.assertIn("2", callback.answer.await_args.args[0])
+        callback.message.edit_text.assert_not_awaited()
 
     def test_withdraw_entry_disabled_alerts_without_edit(self):
         import asyncio
@@ -923,6 +1071,122 @@ class UiWiringTests(unittest.TestCase):
         self.assertIn(("callback_query", "withdraw_entry"), found)
         self.assertIn(("message", "withdraw_amount"), found)
         self.assertIn(("message", "withdraw_address"), found)
+
+    def test_withdraw_amount_command_escapes_flow(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.handlers.user import crypto_withdraw
+
+        message = SimpleNamespace(
+            text="/start",
+            from_user=SimpleNamespace(id=USER_ID, language_code="en"),
+            answer=mock.AsyncMock(),
+        )
+        state = SimpleNamespace(
+            get_data=mock.AsyncMock(return_value={"coin": "USDT", "network": "TRON"}),
+            clear=mock.AsyncMock(),
+            update_data=mock.AsyncMock(),
+            set_state=mock.AsyncMock(),
+        )
+        stored = SimpleNamespace(lang_code="en", currency="USD")
+        with (
+            mock.patch.object(
+                crypto_withdraw.DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=stored),
+            ),
+            mock.patch.object(
+                crypto_withdraw,
+                "withdraw_coins_keyboard",
+                mock.AsyncMock(return_value=object()),
+            ),
+        ):
+            asyncio.run(crypto_withdraw.withdraw_amount(message, state))
+        state.clear.assert_awaited_once()
+        state.get_data.assert_not_awaited()
+        message.answer.assert_awaited_once()
+
+    def test_broadcast_tron_native_trx(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        tron_addr = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH"
+        wallet = SimpleNamespace(
+            hot_address=lambda coin, network: tron_addr,
+            hot_privkey=lambda network: 12345,
+        )
+        w = SimpleNamespace(
+            coin="TRX", network="TRON", amount=Decimal("50"), address=tron_addr
+        )
+        created = {"transaction": {"raw_data_hex": "ab" * 32, "txID": "native-trx-tx"}}
+        posts = []
+
+        async def _post(session, url, payload, headers=None):
+            posts.append((url, payload))
+            if url.endswith("createtransaction"):
+                return created
+            return {"result": {"result": True}}
+
+        prepared = mock.AsyncMock()
+        with (
+            mock.patch.object(
+                worker,
+                "_get_json",
+                mock.AsyncMock(return_value={"balance": 100_000_000_000}),
+            ),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock(side_effect=_post)),
+        ):
+            txid = asyncio.run(worker._broadcast(None, wallet, w, on_prepared=prepared))
+        self.assertEqual(txid, "native-trx-tx")
+        prepared.assert_awaited_once_with("native-trx-tx")
+        self.assertTrue(posts[0][0].endswith("createtransaction"))
+        self.assertEqual(posts[0][1]["amount"], 50_000_000)
+
+    def test_broadcast_usdc_erc20(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        wallet = SimpleNamespace(
+            hot_address=lambda coin, network: "0x" + "11" * 20,
+            hot_privkey=lambda network: 1,
+        )
+        w = SimpleNamespace(
+            coin="USDC",
+            network="ETH",
+            amount=Decimal("25"),
+            address="0x" + "22" * 20,
+        )
+
+        async def _rpc(session, method, params):
+            return {
+                "eth_getTransactionCount": "0x5",
+                "eth_gasPrice": "0x3b9aca00",
+                "eth_chainId": "0x1",
+                "eth_getBalance": "0x3635c9adc5dea00000",
+                "eth_call": "0x" + format(10**12, "064x"),
+                "eth_estimateGas": "0xb4b0",
+                "eth_sendRawTransaction": "0x" + "cd" * 32,
+            }[method]
+
+        prepared = mock.AsyncMock()
+        fee = mock.AsyncMock()
+        with mock.patch.object(worker, "_rpc", mock.AsyncMock(side_effect=_rpc)):
+            txid = asyncio.run(
+                worker._broadcast(None, wallet, w, on_prepared=prepared, on_fee=fee)
+            )
+        self.assertEqual(txid, "0x" + "cd" * 32)  # node's hash wins
+        prepared.assert_awaited_once()  # local hash recorded pre-send
+        self.assertTrue(prepared.await_args.args[0].startswith("0x"))
+        fee.assert_awaited_once()
+        self.assertEqual(fee.await_args.args[1], "ETH")
 
     def test_env_bool_flag_spellings(self):
         import os

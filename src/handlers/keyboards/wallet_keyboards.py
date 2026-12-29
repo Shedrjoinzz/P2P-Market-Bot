@@ -12,12 +12,44 @@ def withdraw_network_label(coin: str, network: str) -> str:
     return coin_registry.withdraw_label(coin, network)
 
 
-def withdraw_coins_keyboard(lang_code: str):
-    builder = _MarkupBuilder()
+def _balance_label(balance) -> str:
+    return format(Decimal(str(balance)).normalize(), "f")
+
+
+async def withdraw_coins_keyboard(lang_code: str, user_id=None):
+    """Every listed coin, like the deposit picker: locked (no instant
+    withdrawal route, e.g. GRAM) coins get a 🔒, withdrawable ones
+    show the user's positive balance. Withdrawable coins missing
+    from the listing still appear so listing drift cannot hide an
+    enabled route. Back returns to the wallet screen."""
+    listing = [
+        str(coin).upper() for coin in (await DExecute.select_listing_crypto() or [])
+    ]
+    coins = listing or list(coin_registry.WITHDRAW_COINS)
     for coin in coin_registry.WITHDRAW_COINS:
+        if coin not in coins:
+            coins.append(coin)
+    balances = {}
+    if user_id is not None:
+        balances = {
+            str(coin).upper(): balance
+            for coin, balance in (await DExecute.select_all_balances(user_id) or [])
+        }
+    builder = _MarkupBuilder()
+    for coin in coins:
+        locked = not coin_registry.withdraw_networks(coin)
+        text = f"🔒 {coin}" if locked else coin
+        balance = balances.get(coin)
+        if not locked and balance and Decimal(str(balance)) > 0:
+            text = f"{coin} · {_balance_label(balance)}"
         builder.add(
-            InlineKeyboardButton(text=coin, callback_data=f"withdraw_coin_{coin}")
+            InlineKeyboardButton(text=text, callback_data=f"withdraw_coin_{coin}")
         )
+    builder.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["back"], callback_data="wallet"
+        )
+    )
     return builder.build()
 
 
@@ -30,6 +62,11 @@ def withdraw_networks_keyboard(coin: str, lang_code: str):
                 callback_data=f"withdraw_net_{coin}_{network}",
             )
         )
+    builder.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["back"], callback_data="withdraw_"
+        )
+    )
     return builder.build()
 
 
