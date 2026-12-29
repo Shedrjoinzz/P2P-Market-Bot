@@ -36,13 +36,19 @@ def _coin_display_name(symbol) -> str:
 
 
 def _fmt_price(value) -> str:
-    """Grouped price: 3900027.5 -> '3 900 028', 64.4077 -> '64.4077'."""
+    """Grouped price keeping decimals: 3900027.5 -> '3 900 027.5',
+    64.4077 -> '64.4077'. Rates are never rounded to whole units, so
+    cheap coins in any fiat currency keep their precision."""
     if value is None:
         return "—"
-    dec = Decimal(str(value))
-    if abs(dec) >= 1000:
-        return f"{dec:,.0f}".replace(",", " ")
-    return _fmt_number(dec)
+    text = _fmt_number(value)
+    sign = ""
+    if text.startswith("-"):
+        sign, text = "-", text[1:]
+    int_part, dot, frac_part = text.partition(".")
+    if int_part.isdigit() and len(int_part) > 3:
+        int_part = f"{int(int_part):,}".replace(",", " ")
+    return f"{sign}{int_part}{dot}{frac_part}"
 
 
 def _price_with_currency(value, currency) -> str:
@@ -114,13 +120,9 @@ async def market_menu(lang_code, id_user):
     )
     inline_markup.add(in1, in2)
     inline_markup.add(in3)
-
-    if _count:
-        inline_markup.add(my_offers)
-
-    if _count == 0:
-        inline_markup.add(in4)
-
+    # "My ads" is always in the menu (with active/total counts); the
+    # list screen itself carries the create-advertisement button.
+    inline_markup.add(my_offers)
     inline_markup.add(in5)
     inline_markup.add(in6)
     inline_markup.add(in7)
@@ -384,9 +386,9 @@ async def offers_for_deal(
         )
 
     for offer in page_items:
-        name = (seller_names or {}).get(
-            getattr(offer, "id_user", None)
-        ) or f"#{offer.id}"
+        name = (
+            (seller_names or {}).get(getattr(offer, "id_user", None)) or f"#{offer.id}"
+        ).lstrip("@")
         callback = (
             f"viewOffer_{offer.id}_{payment_id}_{side}_{sort}_{page}"
             if payment_id

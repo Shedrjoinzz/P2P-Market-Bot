@@ -449,6 +449,9 @@ class Models:
         type_add = Column(Text)
         limit_deals_min = Column(Numeric(24, 8))
         limit_deals_max = Column(Numeric(24, 8))
+        # Free-form deal terms written by the ad creator, shown as a
+        # collapsible quote on the ad card (NULL when not provided).
+        terms = Column(Text)
 
     class Payments(Base):
         __tablename__ = "payments_sell_method"

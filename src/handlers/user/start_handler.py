@@ -1,5 +1,7 @@
 import logging
+import re
 from datetime import datetime
+from types import SimpleNamespace
 
 from aiogram import types
 from aiogram.filters import Command
@@ -174,6 +176,47 @@ async def start_handler(message: types.Message, state: FSMContext):
             bot, message.chat.id, message.from_user.id, sent.message_id
         )
         return sent
+
+    profile_match = re.match(r"^u(\d+)(?:o(\d+))?$", payload)
+    if profile_match:
+        from src.handlers.user.p2p_profile import show_public_profile
+
+        offer_ref = profile_match.group(2)
+        sent = await show_public_profile(
+            message,
+            message.from_user.id,
+            int(profile_match.group(1)),
+            int(offer_ref) if offer_ref else None,
+        )
+        if sent is not None:
+            await state.set_state(None)
+            await nav_tracker.activate(
+                bot, message.chat.id, message.from_user.id, sent.message_id
+            )
+            return sent
+
+    offer_match = re.match(r"^O(\d+)$", payload)
+    if offer_match:
+        offer = await DExecute.select_offer(int(offer_match.group(1)))
+        if (
+            offer is not None
+            and offer.advertisement
+            and offer.id_user != message.from_user.id
+        ):
+            from src.handlers.user.deals import _render_offer_card
+
+            await state.set_state(None)
+            await _render_offer_card(
+                SimpleNamespace(message=message),
+                state,
+                offer,
+                user.lang_code,
+                None,
+            )
+            await nav_tracker.activate(
+                bot, message.chat.id, message.from_user.id, message.message_id
+            )
+            return message
 
     if "market" in list_start_message:
         return await message.answer(

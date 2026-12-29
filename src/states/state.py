@@ -29,6 +29,7 @@ class AdvertisementState(StatesGroup):
     limit_deals = State()  # list deals limit
     payment_method = State()
     amount_time = State()
+    terms = State()
     date = State()
     advertisement = State()
     status = State()

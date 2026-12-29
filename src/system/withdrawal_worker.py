@@ -22,12 +22,15 @@ Failure policy:
 import asyncio
 import logging
 from datetime import date
+from decimal import Decimal
 
 import aiohttp
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from loader import bot
 from src.database.dbase import DExecute
+from src.filters.filter import coin_price_in_fiat, fmt_money_2dp
 from src.settings.config import (
     DEPOSIT_CONFIRMATIONS_BTC,
     DEPOSIT_CONFIRMATIONS_ETH,
@@ -47,6 +50,7 @@ from src.system.deposit_monitor import (
     _tron_head_number,
     _tron_headers,
 )
+from src.system.explorer_links import address_link, network_name, tx_url
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -344,16 +348,47 @@ async def _outcome(session, w):
 # -- notifications ----------------------------------------------------------
 
 
-async def _notify(w, key, **fmt):
+async def _notify(w, key, url=None, **fmt):
     try:
         user = await DExecute.select_user_all_info(w.id_user)
         lang_code = user.lang_code if user is not None else "en"
         text = _messages["message"][lang_code][key].format(**fmt)
-        await bot.send_message(w.id_user, text)
+        markup = None
+        if url:
+            markup = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text=_messages["button"][lang_code][
+                                "open_transaction_button"
+                            ],
+                            url=url,
+                        )
+                    ]
+                ]
+            )
+        await bot.send_message(w.id_user, text, reply_markup=markup)
     except TelegramAPIError as exc:
         logger.debug("Could not notify about withdrawal %s: %s", w.id, exc)
     except Exception:
         logger.debug("Withdrawal notification failed", exc_info=True)
+
+
+async def _amount_fiat_phrase(w) -> str:
+    """'15.59 GRAM (1,306.32 RUB)' in the user's local currency."""
+    base = f"{_fmt_amount(w.amount)} {w.coin}"
+    user = await DExecute.select_user_all_info(w.id_user)
+    if user is None:
+        return base
+    currency = str(getattr(user, "currency", None) or "USD").upper()
+    rates = {
+        symbol: price
+        for symbol, price in (await DExecute.select_all_crypto_rates() or [])
+    }
+    price = coin_price_in_fiat(w.coin, currency, rates)
+    if price is None:
+        return base
+    return f"{base} ({fmt_money_2dp(Decimal(str(w.amount)) * price)} {currency})"
 
 
 def _fmt_amount(amount):
@@ -392,12 +427,17 @@ async def _process_processing(session, wallet, w):
             )
         return
     if await DExecute.mark_withdrawal_broadcast(w.id, txid):
+        user = await DExecute.select_user_all_info(w.id_user)
+        lang_code = user.lang_code if user is not None else "en"
+        link = tx_url(w.network, txid)
         await _notify(
             w,
             "withdraw_broadcast",
-            amount=_fmt_amount(w.amount),
-            coin=w.coin,
-            txid=txid,
+            url=link,
+            amount_fiat=await _amount_fiat_phrase(w),
+            tx_url=link or "",
+            address_link=address_link(w.network, w.address),
+            network_name=network_name(w.network, lang_code),
         )
 
 
@@ -409,11 +449,14 @@ async def _process_broadcast(session, w):
         return
     if outcome == "completed":
         if await DExecute.complete_withdrawal(w.id):
+            user = await DExecute.select_user_all_info(w.id_user)
+            lang_code = user.lang_code if user is not None else "en"
             await _notify(
                 w,
                 "withdraw_completed",
-                amount=_fmt_amount(w.amount),
-                coin=w.coin,
+                url=tx_url(w.network, getattr(w, "txid", None)),
+                amount_fiat=await _amount_fiat_phrase(w),
+                network_name=network_name(w.network, lang_code),
             )
     elif outcome == "failed":
         await _fail_and_notify(w, "on-chain execution failed")

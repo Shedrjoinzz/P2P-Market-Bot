@@ -41,7 +41,8 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(mkb._coin_display_name("DOGE"), "DOGE")
 
     def test_price_grouping(self):
-        self.assertEqual(mkb._fmt_price(Decimal("3900027.5")), "3 900 028")
+        self.assertEqual(mkb._fmt_price(Decimal("3900027.5")), "3 900 027.5")
+        self.assertEqual(mkb._fmt_price(Decimal("1234.56")), "1 234.56")
         self.assertEqual(mkb._fmt_price(Decimal("64.4077")), "64.4077")
         self.assertEqual(mkb._price_with_currency(Decimal("64.4"), "RUB"), "64.4₽")
         self.assertEqual(mkb._price_with_currency(Decimal("64.4"), "USD"), "$64.4")
@@ -250,6 +251,8 @@ class MessageTemplateTests(unittest.TestCase):
             "ad_card_info_sell",
             "ad_card_info_buy",
             "ad_card_stats",
+            "ad_card_fast_minute",
+            "ad_card_fast_minutes",
             "ad_card_payment_time",
             "price_deviation_warning",
             "p2p_offer_reviews",
@@ -280,22 +283,30 @@ class MessageTemplateTests(unittest.TestCase):
     def test_templates_format_in_russian(self):
         messages = _messages["message"]["ru"]
         card = messages["ad_card_info_sell"].format(
-            offer_id=2755520,
-            seller="risks",
+            offer_ref='<a href="https://t.me/bot?start=O2755520">#O2755520</a>',
+            seller_link='<a href="https://t.me/bot?start=u42o2755520">risks</a>',
             crypto="GRAM",
             currency="RUB",
-            stats=messages["ad_card_stats"].format(total=33, percent=100),
+            stats=messages["ad_card_stats"].format(
+                deals=33, percent="100", volume="51"
+            ),
+            fast_line="",
             rate="80",
+            usd_segment=" · $0.9764",
             count="104",
             min_fiat="2 000",
             max_fiat="8 341.26",
             min_crypto="25",
             max_crypto="104",
-            payment_lines="• Сбербанк ****1234",
+            payment_line="Сбербанк",
             time_line=messages["ad_card_payment_time"].format(minutes=15),
+            terms_block="",
         )
-        self.assertIn("risks продаёт GRAM за RUB", card)
-        self.assertIn("33 отзывов", card)
+        self.assertIn(">risks</a> продаёт GRAM за RUB", card)
+        self.assertIn("33 сделок · 100% выполнено · $51", card)
+        self.assertIn("Цена за 1 GRAM</b>: 80 RUB · $0.9764", card)
+        self.assertIn("Способ оплаты</b>: Сбербанк", card)
+        self.assertNotIn("*", card.split("Способ оплаты")[1].splitlines()[0])
         self.assertIn("Срок оплаты", card)
 
         warning = messages["price_deviation_warning"].format(
@@ -303,6 +314,150 @@ class MessageTemplateTests(unittest.TestCase):
         )
         self.assertIn("38.26%", warning)
         self.assertIn("57.86 RUB", warning)
+
+    def test_card_helpers(self):
+        from types import SimpleNamespace
+
+        from src.handlers.user.deals import (
+            _fast_line,
+            _fiat_per_usd,
+            _terms_block,
+        )
+
+        messages = _messages["message"]["ru"]
+        offer = SimpleNamespace(terms="комм покупка Not")
+        block = _terms_block(messages, offer)
+        self.assertIn("<b>Условия сделки</b>:", block)
+        self.assertIn("<blockquote expandable>комм покупка Not</blockquote>", block)
+        self.assertEqual(_terms_block(messages, SimpleNamespace()), "")
+
+        self.assertIn("в течение минуты", _fast_line(messages, 30))
+        self.assertIn("в течение 5 мин", _fast_line(messages, 300))
+        self.assertEqual(_fast_line(messages, 7200), "")
+        self.assertEqual(_fast_line(messages, None), "")
+
+        rates = {"USDTRUB": Decimal("92")}
+        self.assertEqual(_fiat_per_usd("RUB", rates), Decimal("92"))
+        self.assertEqual(_fiat_per_usd("USD", rates), Decimal("1"))
+        self.assertIsNone(_fiat_per_usd("EUR", rates))
+
+
+class AmountEntryScreenTests(unittest.TestCase):
+    def _example_offer(self, **kw):
+        base = dict(
+            id=7,
+            id_user=555,
+            crypto="GRAM",
+            currency="RUB",
+            type_add="sell",
+            crypto_rates=Decimal("83"),
+            count=Decimal("1000"),
+            limit_deals_min=Decimal("3000"),
+            limit_deals_max=Decimal("46589.79"),
+        )
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    def test_fmt_grouped(self):
+        from src.handlers.user.deals import _fmt_grouped
+
+        self.assertEqual(_fmt_grouped(Decimal("46589.79")), "46 589.79")
+        self.assertEqual(_fmt_grouped(Decimal("3000")), "3 000")
+        self.assertEqual(_fmt_grouped(Decimal("83")), "83")
+        self.assertEqual(_fmt_grouped(Decimal("0.5")), "0.5")
+        self.assertEqual(_fmt_grouped(Decimal("-1234.5")), "-1 234.5")
+
+    def test_offer_amount_bounds_use_effective_max(self):
+        from src.handlers.user.deals import _offer_amount_bounds
+
+        min_fiat, max_fiat, min_crypto, max_crypto = _offer_amount_bounds(
+            self._example_offer()
+        )
+        self.assertEqual(min_fiat, Decimal("3000"))
+        self.assertEqual(max_fiat, Decimal("46589.79"))
+        self.assertTrue(str(min_crypto).startswith("36.14457"))
+        self.assertTrue(str(max_crypto).startswith("561.3227"))
+
+    def test_prompt_fiat_matches_cryptobot_layout(self):
+        from src.handlers.user.deals import _amount_prompt_text
+
+        messages = _messages["message"]["ru"]
+        offer = self._example_offer()
+        text = _amount_prompt_text(messages, offer, "fiat")
+        self.assertIn("Пришлите сумму <b>RUB</b>, которую вы хотите купить.", text)
+        self.assertIn("Цена за 🪙 1 GRAM: 🪙 83 RUB", text)
+        self.assertIn("Минимум: 🪙 3 000 RUB", text)
+        self.assertIn("Максимум: 🪙 46 589.79 RUB", text)
+
+        # Buy-side offer: the visitor sells instead.
+        sell_text = _amount_prompt_text(
+            messages, self._example_offer(type_add="buy"), "fiat"
+        )
+        self.assertIn("хотите продать.", sell_text)
+
+    def test_prompt_crypto_layout(self):
+        from src.handlers.user.deals import _amount_prompt_text
+
+        messages = _messages["message"]["ru"]
+        text = _amount_prompt_text(messages, self._example_offer(), "crypto")
+        self.assertIn("Пришлите сумму <b>GRAM</b>, которую вы хотите купить.", text)
+        self.assertIn("Минимум: 🪙 36.14457", text)
+        self.assertIn(" GRAM", text)
+        self.assertIn("Максимум: 🪙 561.3227", text)
+
+    def test_prompt_templates_format_in_all_locales(self):
+        for loc, messages in _messages["message"].items():
+            for key in ("deal_amount_prompt_fiat", "deal_amount_prompt_crypto"):
+                rendered = messages[key].format(
+                    currency="RUB",
+                    crypto="GRAM",
+                    action=messages["amount_action_buy"],
+                    rate="83",
+                    min="3 000",
+                    max="46 589.79",
+                )
+                self.assertIn("GRAM", rendered, f"{loc}:{key}")
+
+
+class AmountEntryKeyboardTests(unittest.TestCase):
+    def _example_offer(self):
+        return SimpleNamespace(
+            id=7,
+            crypto="GRAM",
+            currency="RUB",
+            type_add="sell",
+            crypto_rates=Decimal("83"),
+            count=Decimal("1000"),
+            limit_deals_min=Decimal("3000"),
+            limit_deals_max=Decimal("46589.79"),
+        )
+
+    def test_fiat_mode_keyboard(self):
+        from src.handlers.user.deals import _amount_entry_keyboard
+
+        markup = _amount_entry_keyboard(
+            "en", self._example_offer(), "fiat", "viewOffer_7_3_buy_price_asc_1"
+        )
+        flat = [b for row in markup.inline_keyboard for b in row]
+        self.assertEqual(
+            [b.callback_data for b in flat],
+            ["amountModeCrypto", "amountMax", "viewOffer_7_3_buy_price_asc_1"],
+        )
+        self.assertEqual(flat[0].text, "Enter in GRAM")
+        self.assertEqual(flat[1].text, "Max 46 589.79 RUB")
+        self.assertEqual(flat[2].text, "<- Back to offer")
+
+    def test_crypto_mode_keyboard_swaps_toggle_and_max(self):
+        from src.handlers.user.deals import _amount_entry_keyboard
+
+        markup = _amount_entry_keyboard(
+            "en", self._example_offer(), "crypto", "viewOffer_7"
+        )
+        flat = [b for row in markup.inline_keyboard for b in row]
+        self.assertEqual(flat[0].callback_data, "amountModeFiat")
+        self.assertEqual(flat[0].text, "Enter in RUB")
+        self.assertEqual(flat[1].callback_data, "amountMax")
+        self.assertTrue(flat[1].text.startswith("Max 561.3227"))
 
 
 class AmountEntryScreenTests(unittest.TestCase):

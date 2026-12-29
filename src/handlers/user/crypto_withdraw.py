@@ -17,6 +17,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from src.database.dbase import DExecute
+from src.filters.filter import coin_price_in_fiat, fmt_money_2dp
 from src.handlers.keyboards.inline_keyboards import (
     withdraw_coins_keyboard,
     withdraw_networks_keyboard,
@@ -24,6 +25,7 @@ from src.handlers.keyboards.inline_keyboards import (
 from src.settings.config import WITHDRAW_FEES, WITHDRAW_MIN, WITHDRAWALS_ENABLED
 from src.states.state import Withdraw
 from src.system import chain_signing, coin_registry
+from src.system.explorer_links import address_link, address_url, network_name
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,36 @@ def _text(key, lang_code, **fmt):
 
 def _fmt(amount: Decimal) -> str:
     return format(amount.normalize(), "f")
+
+
+async def _amount_fiat_phrase(user_id, coin, amount) -> str:
+    """'15.59 GRAM (1,306.32 RUB)' in the user's local currency."""
+    amount = Decimal(str(amount))
+    base = f"{_fmt(amount)} {coin}"
+    user = await DExecute.select_user_all_info(user_id)
+    if user is None:
+        return base
+    currency = str(getattr(user, "currency", None) or "USD").upper()
+    rates = {
+        symbol: price
+        for symbol, price in (await DExecute.select_all_crypto_rates() or [])
+    }
+    price = coin_price_in_fiat(coin, currency, rates)
+    if price is None:
+        return base
+    return f"{base} ({fmt_money_2dp(amount * price)} {currency})"
+
+
+def _open_transaction_markup(lang_code, url):
+    if not url:
+        return None
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=_messages["button"][lang_code]["open_transaction_button"], url=url
+    )
+    return builder.as_markup()
 
 
 @router.callback_query(F.data.startswith("withdraw_"))
@@ -80,10 +112,15 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
             _text(
                 "withdraw_created",
                 lang_code,
-                amount=_fmt(amount),
-                coin=coin,
-                total=_fmt(amount + fee),
-            )
+                amount_fiat=await _amount_fiat_phrase(
+                    callback.from_user.id, coin, amount
+                ),
+                address_link=address_link(network, address),
+                network_name=network_name(network, lang_code),
+            ),
+            reply_markup=_open_transaction_markup(
+                lang_code, address_url(network, address)
+            ),
         )
         await callback.answer()
         return

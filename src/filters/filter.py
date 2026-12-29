@@ -171,3 +171,34 @@ def crypto_rate_from_map(crypto, currency, rates_map):
     ):
         return rates_map.get(crypto + currency.replace("USD", "USDT"))
     return 0
+
+
+def coin_price_in_fiat(crypto, currency, rates_map):
+    """Price of 1 coin in a fiat currency from a pre-fetched rates map.
+
+    Direct pairs win (coinRUB, coinUSDT for USD, USDT<other fiat>);
+    otherwise the USD price is converted through the USDT/fiat pair,
+    so every listed coin can be valued in any supported local
+    currency. Returns a Decimal or None when no route exists.
+    """
+    currency = str(currency or "").upper()
+    crypto = str(crypto or "").upper()
+    if not currency or not crypto:
+        return None
+    rates_map = rates_map or {}
+    if currency == "USD" and crypto == "USDT":
+        return decimal.Decimal("1")
+    direct = crypto_rate_from_map(crypto, currency, rates_map)
+    if direct:
+        return decimal.Decimal(str(direct))
+    usd_price = crypto_rate_from_map(crypto, "USD", rates_map)
+    usdt_fiat = rates_map.get("USDT" + currency)
+    if usd_price and usdt_fiat:
+        return decimal.Decimal(str(usd_price)) * decimal.Decimal(str(usdt_fiat))
+    return None
+
+
+def fmt_money_2dp(value) -> str:
+    """Money with 2 decimals and comma grouping: 1326.2 -> '1,326.20'."""
+    dec = decimal.Decimal(str(value)).quantize(decimal.Decimal("0.01"))
+    return f"{dec:,.2f}"

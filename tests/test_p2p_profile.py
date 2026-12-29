@@ -331,3 +331,82 @@ class P2PProfileHandlerTests(AsyncDbTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PublicProfileTests(AsyncDbTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await _insert_user(self, USER, name="Viewer", lastname="One")
+        await _insert_user(
+            self,
+            OTHER,
+            name="Other",
+            lastname="User",
+            positive_reviews=15,
+            negative_reviews=0,
+        )
+        now = datetime.now(timezone.utc)
+        await _insert_order(
+            self,
+            "completed",
+            now - timedelta(days=2),
+            now - timedelta(days=2) + timedelta(seconds=30),
+            "72",
+        )
+        await _insert_order(
+            self, "cancelled", now - timedelta(days=1), now - timedelta(days=1), "10"
+        )
+        await _insert_order(
+            self,
+            "completed",
+            now - timedelta(days=40),
+            now - timedelta(days=40) + timedelta(minutes=10),
+            "28",
+        )
+
+    async def test_show_public_profile_30_days(self):
+        from src.handlers.user.p2p_profile import show_public_profile
+
+        message = FakeMessage(user_id=USER)
+        sent = await show_public_profile(message, USER, OTHER, 5)
+        self.assertIsNotNone(sent)
+        text, markup = message.answers[-1]
+        self.assertIn("Other User", text)
+        self.assertNotIn("@user980002", text.splitlines()[0])
+        self.assertIn("1 January 2024", text)
+        self.assertIn("1 deals · 50% completed · $72", text)
+        callbacks = _callbacks(markup)
+        self.assertIn(f"pubProfilePeriod_all_{OTHER}_5", callbacks)
+        self.assertIn(f"pubProfileBlock_{OTHER}_5_30", callbacks)
+        self.assertIn("viewOffer_5", callbacks)
+        self.assertIn("No ads", _labels(markup))
+
+    async def test_period_switch_and_toggle_block(self):
+        from src.handlers.user import p2p_profile as profile_h
+
+        state = FakeState()
+        call = FakeCall(f"pubProfilePeriod_all_{OTHER}_0")
+        await profile_h.pub_profile_period(call, state)
+        text, _markup = call.message.edits[-1]
+        self.assertIn("2 deals · 66.67% completed · $100", text)
+
+        block_call = FakeCall(f"pubProfileBlock_{OTHER}_0_all")
+        await profile_h.pub_profile_block(block_call, state)
+        self.assertEqual(await DExecute.select_user_blacklist(USER), [OTHER])
+        self.assertIn("Unblock user", _labels(block_call.message.edits[-1][1]))
+
+        again = FakeCall(f"pubProfileBlock_{OTHER}_0_all")
+        await profile_h.pub_profile_block(again, state)
+        self.assertEqual(await DExecute.select_user_blacklist(USER), [])
+        self.assertIn("Block user", _labels(again.message.edits[-1][1]))
+
+    async def test_reviews_and_ads_alerts(self):
+        from src.handlers.user import p2p_profile as profile_h
+
+        reviews_call = FakeCall(f"pubProfileReviews_{OTHER}")
+        await profile_h.pub_profile_reviews(reviews_call)
+        self.assertIn("15 reviews · 100% positive", reviews_call.answers[-1][0])
+
+        ads_call = FakeCall(f"pubProfileAds_{OTHER}")
+        await profile_h.pub_profile_ads(ads_call)
+        self.assertIn("no active ads", ads_call.answers[-1][0].lower())

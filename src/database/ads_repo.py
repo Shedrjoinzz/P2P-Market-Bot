@@ -92,6 +92,7 @@ class AdsRepo:
         type_add: str,
         limit_deals: list,
         idempotency_key: str | None = None,
+        terms: str | None = None,
     ) -> bool:
         """Create an advertisement, escrowing the seller's crypto for sell ads.
 
@@ -112,6 +113,9 @@ class AdsRepo:
         Returns True only if the advertisement row was committed (or the
         idempotent replay of an already-committed creation).
         """
+        terms_text = str(terms).strip()[:1000] if terms else None
+        if terms_text == "":
+            terms_text = None
         count_dec = _to_decimal(count)
         rate_dec = _to_decimal(crypto_rates)
         try:
@@ -206,6 +210,7 @@ class AdsRepo:
                         type_add=type_add,
                         limit_deals_min=limit_min_dec,
                         limit_deals_max=limit_max_dec,
+                        terms=terms_text,
                     )
                     .returning(Models.Advertisement.id)
                 )
