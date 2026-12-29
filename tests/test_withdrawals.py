@@ -924,6 +924,21 @@ class UiWiringTests(unittest.TestCase):
         self.assertIn(("message", "withdraw_amount"), found)
         self.assertIn(("message", "withdraw_address"), found)
 
+    def test_env_bool_flag_spellings(self):
+        import os
+        from unittest import mock
+
+        from src.settings import config
+
+        for raw in ("true", "True", " TRUE ", "1", "yes", "on"):
+            with mock.patch.dict(os.environ, {"WITHDRAWALS_ENABLED": raw}):
+                self.assertTrue(config._env_bool("WITHDRAWALS_ENABLED"), raw)
+        for raw in ("false", "0", "no", "off", "", "enabled"):
+            with mock.patch.dict(os.environ, {"WITHDRAWALS_ENABLED": raw}):
+                self.assertFalse(config._env_bool("WITHDRAWALS_ENABLED"), raw)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(config._env_bool("WITHDRAWALS_ENABLED"))
+
     def test_admin_hotwallet_command_registered(self):
         from src.handlers.user.admin import router
 

@@ -130,14 +130,21 @@ DEPOSIT_CONFIRMATIONS_LTC = 12
 # least this many seconds old before it credits.
 DEPOSIT_MIN_AGE_TON_SECONDS = 60
 
+
+def _env_bool(name: str) -> bool:
+    """Feature flags: accept true/1/yes/on (any case); unset or anything
+    else means off. Writing =1 must not silently keep a feature
+    disabled (the withdraw button's "temporarily unavailable" modal
+    was exactly that trap)."""
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 # Instant withdrawals from the hot wallet (see withdrawal_worker).
 # Disabled by default: enable only after funding the hot addresses
 # (see /hotwallet) -- every withdrawal pays a FLAT fee on top of the
 # amount (charged to the user's balance); the actual network fee is
 # paid from the hot wallet and the difference is house P&L.
-WITHDRAWALS_ENABLED: bool = (
-    os.getenv("WITHDRAWALS_ENABLED", "").strip().lower() == "true"
-)
+WITHDRAWALS_ENABLED: bool = _env_bool("WITHDRAWALS_ENABLED")
 
 
 WITHDRAW_FEES: dict = {
@@ -209,7 +216,7 @@ DEAL_ACCEPT_TIMEOUT_MINUTES: int = int(os.getenv("DEAL_ACCEPT_TIMEOUT_MINUTES", 
 # hold at least the per-coin minimum AND be able to pay its own
 # network fee (BTC/ETH-native self-fund; USDT needs TRX on Tron or
 # ETH on Ethereum at the source address).
-SWEEPS_ENABLED: bool = os.getenv("SWEEPS_ENABLED", "").strip().lower() == "true"
+SWEEPS_ENABLED: bool = _env_bool("SWEEPS_ENABLED")
 SWEEP_MIN_BTC: Decimal = Decimal(os.getenv("SWEEP_MIN_BTC", "0.001"))
 SWEEP_MIN_USDT: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT", "50"))
 SWEEP_MIN_ETH: Decimal = Decimal(os.getenv("SWEEP_MIN_ETH", "0.02"))

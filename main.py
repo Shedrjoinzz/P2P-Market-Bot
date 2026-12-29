@@ -41,6 +41,18 @@ async def on_startup():
             _withdrawals_task = asyncio.create_task(while_withdrawals(True))
         if SWEEPS_ENABLED:
             _sweeps_task = asyncio.create_task(while_sweeps(True))
+    if not WITHDRAWALS_ENABLED:
+        logger.warning(
+            "WITHDRAWALS_ENABLED is off: the withdraw button replies "
+            "'temporarily unavailable' and the withdrawal worker is not "
+            "running. Set WITHDRAWALS_ENABLED=true in .env to enable."
+        )
+    elif not wallet_hd.deposits_enabled():
+        logger.warning(
+            "WITHDRAWALS_ENABLED=true but HD_WALLET_SEED is not set: "
+            "withdrawal worker not started (requests would be accepted "
+            "but never broadcast)"
+        )
     await set_default_commands(bot, _messages.get("commands", {}))
 
 
