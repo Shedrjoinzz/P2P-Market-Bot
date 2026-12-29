@@ -105,7 +105,7 @@ _UTXO_API_BASE = {
 }
 
 
-async def _broadcast_utxo(session, wallet, w, network, on_prepared=None):
+async def _broadcast_utxo(session, wallet, w, network, on_prepared=None, on_fee=None):
     base = _UTXO_API_BASE[network]
     hot = wallet.hot_address(w.coin, network)
     priv = wallet.hot_privkey(network)
@@ -131,18 +131,24 @@ async def _broadcast_utxo(session, wallet, w, network, on_prepared=None):
             raise ChainApiError(
                 f"{network} broadcast HTTP {response.status}: {body[:200]}"
             )
-        return body.strip() or built["txid"]
+        sent_txid = body.strip() or built["txid"]
+    if on_fee is not None:
+        # Exact: the builder's fee for the transaction as sent.
+        await on_fee(Decimal(built["fee_sat"]) / Decimal(10**8), network)
+    return sent_txid
 
 
-async def _broadcast_btc(session, wallet, w, on_prepared=None):
-    return await _broadcast_utxo(session, wallet, w, "BTC", on_prepared)
+async def _broadcast_btc(session, wallet, w, on_prepared=None, on_fee=None):
+    return await _broadcast_utxo(session, wallet, w, "BTC", on_prepared, on_fee)
 
 
-async def _broadcast_ltc(session, wallet, w, on_prepared=None):
-    return await _broadcast_utxo(session, wallet, w, "LTC", on_prepared)
+async def _broadcast_ltc(session, wallet, w, on_prepared=None, on_fee=None):
+    return await _broadcast_utxo(session, wallet, w, "LTC", on_prepared, on_fee)
 
 
-async def _broadcast_tron(session, wallet, w, on_prepared=None):
+async def _broadcast_tron(session, wallet, w, on_prepared=None, on_fee=None):
+    # on_fee unused here: the actual Tron fee is only known from the
+    # mined tx info, which _outcome_tron records.
     hot = wallet.hot_address("USDT", "TRON")
     priv = wallet.hot_privkey("TRON")
     account = await _get_json(
@@ -205,7 +211,7 @@ async def _broadcast_tron(session, wallet, w, on_prepared=None):
     return tx["txID"]
 
 
-async def _broadcast_eth(session, wallet, w, on_prepared=None):
+async def _broadcast_eth(session, wallet, w, on_prepared=None, on_fee=None):
     hot = wallet.hot_address("ETH", "ETH")
     priv = wallet.hot_privkey("ETH")
     nonce = int(await _rpc(session, "eth_getTransactionCount", [hot, "pending"]), 16)
@@ -259,19 +265,37 @@ async def _broadcast_eth(session, wallet, w, on_prepared=None):
     if on_prepared is not None:
         await on_prepared(txid)
     sent = await _rpc(session, "eth_sendRawTransaction", ["0x" + raw.hex()])
+    if on_fee is not None:
+        # Broadcast-time estimate; _outcome_eth refines it from the
+        # mined receipt (gasUsed x effectiveGasPrice).
+        await on_fee(Decimal(gas_limit * gas_price) / Decimal(10**18), "ETH")
     return sent or txid
 
 
-async def _broadcast(session, wallet, w, on_prepared=None):
+async def _broadcast(session, wallet, w, on_prepared=None, on_fee=None):
     if (w.coin, w.network) == ("BTC", "BTC"):
-        return await _broadcast_btc(session, wallet, w, on_prepared)
+        return await _broadcast_btc(session, wallet, w, on_prepared, on_fee)
     if (w.coin, w.network) == ("LTC", "LTC"):
-        return await _broadcast_ltc(session, wallet, w, on_prepared)
+        return await _broadcast_ltc(session, wallet, w, on_prepared, on_fee)
     if (w.coin, w.network) == ("USDT", "TRON"):
-        return await _broadcast_tron(session, wallet, w, on_prepared)
+        return await _broadcast_tron(session, wallet, w, on_prepared, on_fee)
     if w.network == "ETH" and w.coin in ("ETH", "USDT"):
-        return await _broadcast_eth(session, wallet, w, on_prepared)
+        return await _broadcast_eth(session, wallet, w, on_prepared, on_fee)
     raise ChainApiError(f"no broadcast path for {w.coin}/{w.network}")
+
+
+async def _record_network_fee(w, amount, fee_coin):
+    """Persist the measured chain fee (monitoring only).
+
+    Best-effort by design: a DB hiccup here must never fail a payout
+    that already reached the network.
+    """
+    try:
+        await DExecute.set_withdrawal_network_fee(w.id, amount, fee_coin)
+    except Exception:
+        logger.warning(
+            "could not record network fee for withdrawal %s", w.id, exc_info=True
+        )
 
 
 # -- confirmations -------------------------------------------------------------
@@ -314,6 +338,12 @@ async def _outcome_tron(session, w):
         {"value": w.txid},
         headers=_tron_headers(),
     )
+    fee_raw = info.get("fee")
+    if fee_raw is not None:
+        try:
+            await _record_network_fee(w, Decimal(int(fee_raw)) / Decimal(10**6), "TRX")
+        except (TypeError, ValueError):
+            pass
     ret = (info.get("ret") or [{}])[0].get("contractRet")
     if ret and ret != "SUCCESS":
         return "failed"
@@ -330,6 +360,15 @@ async def _outcome_eth(session, w):
     receipt = await _rpc(session, "eth_getTransactionReceipt", [w.txid])
     if not receipt:
         return "pending"
+    gas_used = receipt.get("gasUsed")
+    gas_price = receipt.get("effectiveGasPrice") or receipt.get("gasPrice")
+    if gas_used is not None and gas_price is not None:
+        try:
+            fee_wei = int(gas_used, 16) * int(gas_price, 16)
+        except (TypeError, ValueError):
+            fee_wei = 0
+        if fee_wei:
+            await _record_network_fee(w, Decimal(fee_wei) / Decimal(10**18), "ETH")
     if receipt.get("status") == "0x0":
         return "failed"
     block = receipt.get("blockNumber")
@@ -434,8 +473,13 @@ async def _process_processing(session, wallet, w):
         if not await DExecute.record_withdrawal_txid(w.id, txid):
             raise ChainApiError(f"withdrawal {w.id}: could not persist txid")
 
+    async def _record_fee(amount, fee_coin):
+        await _record_network_fee(w, amount, fee_coin)
+
     try:
-        txid = await _broadcast(session, wallet, w, on_prepared=_record_txid)
+        txid = await _broadcast(
+            session, wallet, w, on_prepared=_record_txid, on_fee=_record_fee
+        )
     except chain_signing.InsufficientFunds as exc:
         await _fail_and_notify(w, f"insufficient hot funds: {exc}")
         return

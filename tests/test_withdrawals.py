@@ -423,7 +423,7 @@ class WithdrawalRepoTests(AsyncDbTestCase):
         )
         seen = {}
 
-        async def fake_broadcast(session, wallet, w, on_prepared=None):
+        async def fake_broadcast(session, wallet, w, on_prepared=None, on_fee=None):
             await on_prepared("prepared-tx")
             rows = await DExecute.select_pending_withdrawals()
             seen["txid_at_send"] = rows[0].txid
@@ -468,6 +468,104 @@ class WithdrawalRepoTests(AsyncDbTestCase):
         broadcast.assert_not_awaited()
         # Recovery marked it broadcast and tracked it to completion.
         self.assertEqual(await DExecute.select_pending_withdrawals(), [])
+
+    async def test_network_fee_recording_and_stats(self):
+        from src.database.dbase import DExecute
+
+        await self._seed()
+        wid = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("5"), Decimal("0.1")
+        )
+        self.assertTrue(await DExecute.record_withdrawal_txid(wid, "tx-1"))
+        self.assertTrue(await DExecute.mark_withdrawal_broadcast(wid, "tx-1"))
+        self.assertTrue(
+            await DExecute.set_withdrawal_network_fee(wid, Decimal("2.5"), "TRX")
+        )
+        self.assertTrue(await DExecute.complete_withdrawal(wid))
+        # A failed-after-broadcast row: charged fee refunded, but the
+        # chain fee was still spent and must show in the stats.
+        wid2 = await DExecute.create_withdrawal(
+            USER_ID, "USDT", "TRON", TRON_DEST, Decimal("7"), Decimal("0.1")
+        )
+        self.assertTrue(
+            await DExecute.set_withdrawal_network_fee(wid2, Decimal("0.5"), "TRX")
+        )
+        await DExecute.fail_withdrawal(wid2)
+
+        stats = await DExecute.select_withdrawal_fee_stats()
+        by_status = {row.status: row for row in stats}
+        self.assertEqual(set(by_status), {"completed", "failed"})
+        done = by_status["completed"]
+        self.assertEqual(
+            (done.coin, done.network, done.fee_coin), ("USDT", "TRON", "TRX")
+        )
+        self.assertEqual(done.count, 1)
+        self.assertEqual(done.amount_sum, Decimal("5.00000000"))
+        self.assertEqual(done.charged_sum, Decimal("0.10000000"))
+        self.assertEqual(done.network_sum, Decimal("2.50000000"))
+        self.assertEqual(by_status["failed"].network_sum, Decimal("0.50000000"))
+
+    def test_outcome_eth_records_actual_gas(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        receipt = {
+            "status": "0x1",
+            "blockNumber": hex(90),
+            "gasUsed": hex(21000),
+            "effectiveGasPrice": hex(100),
+        }
+        w = SimpleNamespace(id=7, txid="0xabc", coin="USDT", network="ETH")
+        with (
+            mock.patch.object(
+                worker, "_rpc", mock.AsyncMock(side_effect=[receipt, hex(256)])
+            ),
+            mock.patch.object(
+                worker.DExecute,
+                "set_withdrawal_network_fee",
+                mock.AsyncMock(return_value=True),
+            ) as set_fee,
+        ):
+            outcome = asyncio.run(worker._outcome_eth(None, w))
+        self.assertEqual(outcome, "completed")
+        set_fee.assert_awaited_once()
+        args = set_fee.await_args.args
+        self.assertEqual(args[0], 7)
+        self.assertEqual(args[1], Decimal(21000 * 100) / Decimal(10**18))
+        self.assertEqual(args[2], "ETH")
+
+    def test_outcome_tron_records_fee(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        info = {
+            "ret": [{"contractRet": "SUCCESS"}],
+            "blockNumber": 100,
+            "fee": 2500000,
+        }
+        w = SimpleNamespace(id=8, txid="deadbeef", coin="USDT", network="TRON")
+        with (
+            mock.patch.object(worker, "_post_json", mock.AsyncMock(return_value=info)),
+            mock.patch.object(
+                worker, "_tron_head_number", mock.AsyncMock(return_value=1000)
+            ),
+            mock.patch.object(
+                worker.DExecute,
+                "set_withdrawal_network_fee",
+                mock.AsyncMock(return_value=True),
+            ) as set_fee,
+        ):
+            outcome = asyncio.run(worker._outcome_tron(None, w))
+        self.assertEqual(outcome, "completed")
+        args = set_fee.await_args.args
+        self.assertEqual(args[1], Decimal("2.5"))
+        self.assertEqual(args[2], "TRX")
 
     async def test_insufficient_balance_creates_nothing(self):
         from src.database.dbase import DExecute

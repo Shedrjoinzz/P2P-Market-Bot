@@ -8,7 +8,7 @@ prefix so they never collide with user-facing handlers.
 
 import asyncio
 import logging
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from aiogram import F, exceptions, types
 from aiogram.filters import Command, StateFilter
@@ -21,6 +21,7 @@ from src.database.notification_settings_repo import (
     NOTIFICATION_MARKETING,
     NOTIFICATION_NEWS,
 )
+from src.filters.filter import coin_price_in_fiat, fmt_money_2dp
 from src.handlers.user.admin import (
     _disputes_view,
     _is_admin,
@@ -118,7 +119,10 @@ async def _home_view(lang_code: str):
             _btn(buttons["admin_btn_wallets"], "ap_wallets"),
         ],
         [_btn(buttons["admin_btn_broadcast"], "ap_broadcast")],
-        [_btn(buttons["admin_btn_settings"], "ap_settings")],
+        [
+            _btn(buttons["admin_btn_settings"], "ap_settings"),
+            _btn(buttons["admin_btn_withdrawals"], "ap_withdrawals"),
+        ],
     ]
     return _msgs(lang_code)["admin_panel_title"], _markup(rows)
 
@@ -217,6 +221,100 @@ async def _wallets_view(lang_code: str):
     return text, _markup([_back_row(lang_code)])
 
 
+def _fmt_num(value) -> str:
+    dec = Decimal(str(value))
+    if dec == 0:
+        return "0"
+    return format(dec.normalize(), "f")
+
+
+def _withdrawal_economics_lines(rows, rates) -> str:
+    """Per-route withdrawal economics from measured network fees.
+
+    For every (coin, network) with recorded chain fees: average
+    payout, average actual network cost, flat fee charged so far,
+    and the break-even flat fee (average network cost expressed in
+    the coin) with its percentage of the average payout -- the
+    number to compare WITHDRAW_FEES against when repricing.
+    """
+    from src.settings.config import WITHDRAW_DECIMALS
+
+    grouped: dict = {}
+    for row in rows:
+        key = (row.coin, row.network, row.fee_coin)
+        agg = grouped.setdefault(
+            key,
+            {
+                "measured": 0,
+                "network_sum": Decimal("0"),
+                "ok_count": 0,
+                "amount_sum": Decimal("0"),
+                "charged_sum": Decimal("0"),
+            },
+        )
+        agg["measured"] += int(row.count)
+        agg["network_sum"] += Decimal(str(row.network_sum))
+        if row.status in ("broadcast", "completed"):
+            agg["ok_count"] += int(row.count)
+            agg["amount_sum"] += Decimal(str(row.amount_sum))
+            agg["charged_sum"] += Decimal(str(row.charged_sum))
+
+    lines = []
+    for (coin, network, fee_coin), agg in sorted(grouped.items()):
+        measured = agg["measured"]
+        if not measured:
+            continue
+        avg_amount = (
+            agg["amount_sum"] / agg["ok_count"] if agg["ok_count"] else Decimal("0")
+        )
+        avg_network = agg["network_sum"] / measured
+        price_coin = coin_price_in_fiat(coin, "USD", rates)
+        price_fee = coin_price_in_fiat(fee_coin, "USD", rates) if fee_coin else None
+        line = (
+            f"<b>{coin}/{network}</b> n={measured} · "
+            f"avg {_fmt_num(avg_amount)} {coin}\n"
+            f"network ≈{_fmt_num(avg_network)} {fee_coin or '?'}"
+        )
+        if price_fee is not None:
+            line += f" (≈${fmt_money_2dp(avg_network * price_fee)})"
+        if price_coin and price_fee:
+            network_usd_avg = avg_network * price_fee
+            breakeven = network_usd_avg / price_coin
+            quantum = Decimal(1).scaleb(-WITHDRAW_DECIMALS.get((coin, network), 8))
+            breakeven = breakeven.quantize(quantum, rounding=ROUND_HALF_UP)
+            line += f"\nbreakeven ≈{_fmt_num(breakeven)} {coin}"
+            if avg_amount > 0:
+                pct = (breakeven / avg_amount * 100).quantize(
+                    Decimal("0.1"), rounding=ROUND_HALF_UP
+                )
+                line += f" ({_fmt_num(pct)}%)"
+            charged_usd = agg["charged_sum"] * price_coin
+            network_usd_total = agg["network_sum"] * price_fee
+            if network_usd_total > 0:
+                coverage = (charged_usd / network_usd_total * 100).quantize(
+                    Decimal("0.1"), rounding=ROUND_HALF_UP
+                )
+                line += f" · coverage {_fmt_num(coverage)}%"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+async def _withdrawals_view(lang_code: str):
+    messages = _msgs(lang_code)
+    rows = await DExecute.select_withdrawal_fee_stats()
+    if not rows:
+        text = messages["admin_withdrawals_empty"]
+    else:
+        rates = {
+            symbol: price
+            for symbol, price in (await DExecute.select_all_crypto_rates() or [])
+        }
+        text = messages["admin_withdrawals_title"].format(
+            lines=_withdrawal_economics_lines(rows, rates)
+        )
+    return text, _markup([_back_row(lang_code)])
+
+
 async def _disputes_panel_view(lang_code: str):
     text, markup = await _disputes_view(lang_code)
     rows = list(markup.inline_keyboard) if markup is not None else []
@@ -283,6 +381,16 @@ async def panel_wallets(call: types.CallbackQuery):
     if lang_code is None:
         return
     text, markup = await _wallets_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data == "ap_withdrawals")
+async def panel_withdrawals(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _withdrawals_view(lang_code)
     await _render(call, text, markup)
     await call.answer()
 

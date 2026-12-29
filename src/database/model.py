@@ -191,6 +191,23 @@ class WithdrawalInfo(NamedTuple):
     txid: str | None
     status: str | None
     date: date | None
+    network_fee: Decimal | None = None
+    network_fee_coin: str | None = None
+
+
+class WithdrawalFeeStatInfo(NamedTuple):
+    """One (coin, network, fee asset, status) aggregate row for the
+    admin withdrawal-cost view: how much was sent, how much flat fee
+    was charged, and how much the chain actually took."""
+
+    coin: str
+    network: str
+    fee_coin: str | None
+    status: str
+    count: int
+    amount_sum: Decimal
+    charged_sum: Decimal
+    network_sum: Decimal
 
 
 class CheckInfo(NamedTuple):
@@ -565,6 +582,12 @@ class Models:
         txid = Column(Text)
         status = Column(Text, nullable=False)
         date = Column(Date, nullable=False)
+        # Actual chain fee paid by the hot wallet, in the gas asset
+        # (BTC/LTC/ETH/TRX). Recorded by the worker: exact for UTXO,
+        # estimated at broadcast then refined from the receipt for
+        # ETH, from TronGrid tx info for TRON. NULL = not measured.
+        network_fee = Column(Numeric(precision=18, scale=8))
+        network_fee_coin = Column(Text)
 
     class Checks(Base):
         """Bearer payment check: prepaid crypto claimable via its link.

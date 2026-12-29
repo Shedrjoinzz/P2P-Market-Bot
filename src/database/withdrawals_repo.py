@@ -20,7 +20,7 @@ from ._common import (
     _to_decimal,
 )
 from .dbsession import create_session_pool
-from .model import Models, WithdrawalInfo
+from .model import Models, WithdrawalFeeStatInfo, WithdrawalInfo
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,8 @@ def _withdrawal_info(row) -> WithdrawalInfo:
         row.txid,
         row.status,
         row.date,
+        row.network_fee,
+        row.network_fee_coin,
     )
 
 
@@ -145,6 +147,87 @@ class WithdrawalsRepo:
                     )
                 )
                 return _to_decimal(result.scalar_one()) or Decimal("0")
+            finally:
+                await session.aclose()
+
+    @staticmethod
+    async def set_withdrawal_network_fee(
+        withdrawal_id: int, amount, fee_coin: str
+    ) -> bool:
+        """Record the actual chain fee paid for this payout.
+
+        Overwrites any earlier estimate (ETH broadcast estimate vs
+        receipt-refined value; Tron value arrives from tx info
+        after mining). Monitoring only -- never touches the amount
+        debited from the user.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                flipped = await session.execute(
+                    update(Models.Withdrawals)
+                    .where(Models.Withdrawals.id == withdrawal_id)
+                    .values(
+                        network_fee=_to_decimal(amount),
+                        network_fee_coin=fee_coin,
+                    )
+                )
+                if flipped.rowcount != 1:
+                    return False
+                await session.commit()
+                return True
+            finally:
+                await session.aclose()
+
+    @staticmethod
+    async def select_withdrawal_fee_stats() -> list:
+        """Measured-cost aggregates grouped by route, fee asset, status.
+
+        Only rows with a recorded network fee and a post-broadcast
+        status count (processing rows may still be estimates from a
+        send that never landed). The admin view turns these into
+        per-route averages and break-even flat fees.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(
+                        Models.Withdrawals.coin,
+                        Models.Withdrawals.network,
+                        Models.Withdrawals.network_fee_coin,
+                        Models.Withdrawals.status,
+                        func.count(Models.Withdrawals.id),
+                        func.coalesce(func.sum(Models.Withdrawals.amount), 0),
+                        func.coalesce(func.sum(Models.Withdrawals.fee), 0),
+                        func.coalesce(func.sum(Models.Withdrawals.network_fee), 0),
+                    )
+                    .where(
+                        Models.Withdrawals.network_fee.is_not(None),
+                        Models.Withdrawals.status.in_(
+                            ["broadcast", "completed", "failed"]
+                        ),
+                    )
+                    .group_by(
+                        Models.Withdrawals.coin,
+                        Models.Withdrawals.network,
+                        Models.Withdrawals.network_fee_coin,
+                        Models.Withdrawals.status,
+                    )
+                )
+                return [
+                    WithdrawalFeeStatInfo(
+                        coin=row[0],
+                        network=row[1],
+                        fee_coin=row[2],
+                        status=row[3],
+                        count=int(row[4]),
+                        amount_sum=_to_decimal(row[5]) or Decimal("0"),
+                        charged_sum=_to_decimal(row[6]) or Decimal("0"),
+                        network_sum=_to_decimal(row[7]) or Decimal("0"),
+                    )
+                    for row in result.all()
+                ]
             finally:
                 await session.aclose()
 
