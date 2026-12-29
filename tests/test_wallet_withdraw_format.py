@@ -17,6 +17,7 @@ os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 from src.database.dbase import DExecute
 from src.database.model import Models
 from src.filters.filter import coin_price_in_fiat, fmt_money_2dp
+from src.handlers.user.crypto_deposit import _network_words
 from src.handlers.user.wallet import build_wallet_rows
 from src.system.explorer_links import (
     address_link,
@@ -165,6 +166,54 @@ class WithdrawTemplateTests(unittest.TestCase):
         self.assertEqual(_messages["message"]["ru"]["network_ton_name"], "Тон")
         for loc, buttons in _messages["button"].items():
             self.assertIn("open_transaction_button", buttons, loc)
+
+
+class DepositAddressTemplateTests(unittest.TestCase):
+    def test_network_words(self):
+        self.assertEqual(_network_words("USDT", "TRON"), ("TRON – TRC20", "TRON"))
+        self.assertEqual(
+            _network_words("USDT", "ETH"), ("Ethereum – ERC20", "Ethereum")
+        )
+        self.assertEqual(
+            _network_words("USDC", "ETH"), ("Ethereum – ERC20", "Ethereum")
+        )
+        self.assertEqual(_network_words("TRX", "TRON"), ("TRON", "TRON"))
+        self.assertEqual(_network_words("BTC", "BTC"), ("Bitcoin", "Bitcoin"))
+        self.assertEqual(_network_words("GRAM", "TON"), ("TON (Gram)", "TON"))
+
+    def test_coin_and_network_highlighted_separately(self):
+        network_label, network_short = _network_words("USDT", "TRON")
+        rendered = _messages["message"]["ru"]["deposit_onchain_address"].format(
+            coin="USDT",
+            network=network_short,
+            network_label=network_label,
+            address="TZ9K69oG5TvM1jqA76BjwRdpoKMpqx9K6J",
+        )
+        self.assertEqual(
+            rendered,
+            "Используйте адрес ниже для пополнения баланса.\n\n"
+            "Монета: <b>USDT</b>\n"
+            "Сеть: <b>TRON – TRC20</b> ‼️\n\n"
+            "<code>TZ9K69oG5TvM1jqA76BjwRdpoKMpqx9K6J</code>\n\n"
+            "⚠️ <i>Отправляйте только <b>USDT</b> через сеть "
+            "<b>TRON</b>, иначе монеты будут утеряны.</i>",
+        )
+
+    def test_template_formats_in_all_locales(self):
+        for loc, messages in _messages["message"].items():
+            rendered = messages["deposit_onchain_address"].format(
+                coin="USDT",
+                network="TRON",
+                network_label="TRON – TRC20",
+                address="TAddress123",
+            )
+            self.assertIn("<b>USDT</b>", rendered, loc)
+            self.assertIn("<b>TRON – TRC20</b>", rendered, loc)
+            self.assertIn("<b>TRON</b>", rendered, loc)
+            self.assertIn("<code>TAddress123</code>", rendered, loc)
+            self.assertIn("‼️", rendered, loc)
+            self.assertIn("⚠️ <i>", rendered, loc)
+            self.assertTrue(rendered.endswith("</i>"), loc)
 
 
 class WalletVisibilityPreferenceTests(AsyncDbTestCase):
