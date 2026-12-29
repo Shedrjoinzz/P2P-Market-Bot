@@ -64,8 +64,12 @@ def _compute_amounts(mode, parsed_value, rate_dec):
     return value_dec / rate_dec, value_dec
 
 
-def _amount_prompt_text(messages, offer, mode):
-    """Amount-entry prompt for the chosen mode, with formatted bounds."""
+def _offer_amount_bounds(offer):
+    """Effective (min_fiat, max_fiat, min_crypto, max_crypto) for an offer.
+
+    The effective maximum is the smaller of the published volume and
+    the offer's max limit (in fiat terms), converted at the offer rate.
+    """
     try:
         count_dec = Decimal(str(offer.count or 0))
         rate_dec = Decimal(str(offer.crypto_rates or 0))
@@ -73,26 +77,40 @@ def _amount_prompt_text(messages, offer, mode):
         max_dec = Decimal(str(offer.limit_deals_max or 0))
     except Exception:
         count_dec = rate_dec = min_dec = max_dec = Decimal("0")
-    if mode == "crypto":
-        min_crypto = min_dec / rate_dec if rate_dec > 0 else Decimal("0")
-        max_crypto = (
-            count_dec
-            if max_dec <= 0 or rate_dec <= 0
-            else min(count_dec, max_dec / rate_dec)
-        )
-        return messages["enter_deal_amount_crypto"].format(
-            offer.crypto,
-            _fmt_decimal(max_crypto),
-            offer.crypto,
-            _fmt_decimal(min_crypto),
-            offer.crypto,
-        )
     volume_fiat = count_dec * rate_dec
-    effective_max = volume_fiat if max_dec <= 0 or volume_fiat < max_dec else max_dec
-    return messages["enter_deal_amount"].format(
-        offer.currency,
-        _fmt_decimal(min_dec),
-        _fmt_decimal(effective_max),
+    max_fiat = volume_fiat if max_dec <= 0 or volume_fiat < max_dec else max_dec
+    if rate_dec > 0:
+        min_crypto = min_dec / rate_dec
+        max_crypto = count_dec if max_dec <= 0 else min(count_dec, max_dec / rate_dec)
+    else:
+        min_crypto = max_crypto = Decimal("0")
+    return min_dec, max_fiat, min_crypto, max_crypto
+
+
+def _amount_prompt_text(messages, offer, mode):
+    """Amount-entry prompt: price + min/max limits for the chosen mode."""
+    min_fiat, max_fiat, min_crypto, max_crypto = _offer_amount_bounds(offer)
+    action_key = (
+        "amount_action_sell"
+        if getattr(offer, "type_add", None) == "buy"
+        else "amount_action_buy"
+    )
+    common = {
+        "crypto": offer.crypto,
+        "currency": offer.currency,
+        "action": messages[action_key],
+        "rate": _fmt_rate(offer.crypto_rates),
+    }
+    if mode == "crypto":
+        return messages["deal_amount_prompt_crypto"].format(
+            **common,
+            min=_fmt_grouped(min_crypto),
+            max=_fmt_grouped(max_crypto),
+        )
+    return messages["deal_amount_prompt_fiat"].format(
+        **common,
+        min=_fmt_grouped(min_fiat),
+        max=_fmt_grouped(max_fiat),
     )
 
 
@@ -133,6 +151,18 @@ def _fmt_rate(value) -> str:
     if abs(dec) >= 1000:
         return f"{dec:,.0f}".replace(",", " ")
     return _fmt_decimal(dec)
+
+
+def _fmt_grouped(value) -> str:
+    """Grouped amount keeping decimals: 46589.79 -> '46 589.79'."""
+    text = _fmt_decimal(value)
+    sign = ""
+    if text.startswith("-"):
+        sign, text = "-", text[1:]
+    int_part, dot, frac_part = text.partition(".")
+    if int_part.isdigit():
+        int_part = f"{int(int_part):,}".replace(",", " ")
+    return f"{sign}{int_part}{dot}{frac_part}"
 
 
 def _status_text(lang_code, status):
@@ -651,30 +681,56 @@ async def call_deal_payment(call: types.CallbackQuery, state: FSMContext):
         await state.clear()
         return await call.answer(messages["payment_not_found"], show_alert=True)
 
-    await state.set_state(DealAccept.amount_mode.state)
     async with fsm_data(state) as data:
         data["payment_id"] = payment_id
         data["idempotency_key"] = uuid.uuid4().hex
 
-    await call.message.edit_text(
-        messages["select_amount_currency"],
-        reply_markup=await ikb.amount_mode_keyboard(
-            lang_code,
-            offer.currency,
-            offer.crypto,
-            back_callback="dealBackToPayment",
-            back_text_key="back_to_payment_method",
-        ),
+    # Single amount screen (fiat by default); the currency toggle and
+    # the Max button live on it — no separate mode-selection step.
+    await _begin_amount_entry(call, state, "fiat")
+
+
+def _amount_entry_keyboard(lang_code, offer, mode, back_callback):
+    """[switch currency] [Max amount] [back to the ad] for the amount screen."""
+    buttons = _messages["button"][lang_code]
+    _, max_fiat, _, max_crypto = _offer_amount_bounds(offer)
+    if mode == "crypto":
+        toggle_text = buttons["switch_amount_button"].format(offer.currency)
+        toggle_callback = "amountModeFiat"
+        max_text = buttons["max_amount_button"].format(
+            _fmt_grouped(max_crypto), offer.crypto
+        )
+    else:
+        toggle_text = buttons["switch_amount_button"].format(offer.crypto)
+        toggle_callback = "amountModeCrypto"
+        max_text = buttons["max_amount_button"].format(
+            _fmt_grouped(max_fiat), offer.currency
+        )
+    return types.InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                types.InlineKeyboardButton(
+                    text=toggle_text, callback_data=toggle_callback
+                )
+            ],
+            [types.InlineKeyboardButton(text=max_text, callback_data="amountMax")],
+            [
+                types.InlineKeyboardButton(
+                    text=buttons["back_to_offer"], callback_data=back_callback
+                )
+            ],
+        ]
     )
 
 
 async def _begin_amount_entry(call, state, mode):
-    """Fix the amount currency (fiat/crypto) and prompt for the amount."""
+    """Show the amount screen for ``mode`` (also used as the currency toggle)."""
     user = await DExecute.select_user_all_info(call.from_user.id)
     lang_code = user.lang_code
     messages = _messages["message"][lang_code]
     async with fsm_data(state) as data:
         offer_id = data.get("offer_id")
+        view_ctx = data.get("view_ctx") or {}
     offer = await DExecute.select_offer(offer_id) if offer_id else None
     if offer is None or not offer.advertisement or offer.id_user == call.from_user.id:
         await state.clear()
@@ -684,33 +740,77 @@ async def _begin_amount_entry(call, state, mode):
         data["amount_mode"] = mode
     await state.set_state(DealAccept.amount.state)
 
-    markup = types.InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                types.InlineKeyboardButton(
-                    text=_messages["button"][lang_code]["back_to_payment_method"],
-                    callback_data="dealBackToPayment",
-                )
-            ]
-        ]
-    )
+    back_callback = f"viewOffer_{offer.id}{_offer_ctx_suffix(view_ctx)}"
     await call.message.edit_text(
-        _amount_prompt_text(messages, offer, mode), reply_markup=markup
+        _amount_prompt_text(messages, offer, mode),
+        reply_markup=_amount_entry_keyboard(lang_code, offer, mode, back_callback),
     )
 
 
 @router.callback_query(
-    F.data == "amountModeFiat", StateFilter(DealAccept.amount_mode.state)
+    F.data == "amountModeFiat",
+    StateFilter(DealAccept.amount.state, DealAccept.amount_mode.state),
 )
 async def call_amount_mode_fiat(call: types.CallbackQuery, state: FSMContext):
     await _begin_amount_entry(call, state, "fiat")
 
 
 @router.callback_query(
-    F.data == "amountModeCrypto", StateFilter(DealAccept.amount_mode.state)
+    F.data == "amountModeCrypto",
+    StateFilter(DealAccept.amount.state, DealAccept.amount_mode.state),
 )
 async def call_amount_mode_crypto(call: types.CallbackQuery, state: FSMContext):
     await _begin_amount_entry(call, state, "crypto")
+
+
+@router.callback_query(F.data == "amountMax", StateFilter(DealAccept.amount.state))
+async def call_amount_max(call: types.CallbackQuery, state: FSMContext):
+    """Create the deal at the maximum available amount in one tap."""
+    user = await DExecute.select_user_all_info(call.from_user.id)
+    lang_code = user.lang_code
+    messages = _messages["message"][lang_code]
+
+    async with fsm_data(state) as data:
+        offer_id = data.get("offer_id")
+        payment_id = data.get("payment_id")
+        idempotency_key = data.get("idempotency_key")
+
+    offer = await DExecute.select_offer(offer_id) if offer_id else None
+    if offer is None or not offer.advertisement or offer.id_user == call.from_user.id:
+        await state.clear()
+        return await call.answer(messages["error_deal_create"], show_alert=True)
+
+    min_fiat, max_fiat, _, max_crypto = _offer_amount_bounds(offer)
+    if max_crypto <= 0 or max_fiat < min_fiat:
+        return await call.answer(
+            messages["error_deal_amount_limits"].format(
+                _fmt_decimal(offer.limit_deals_min),
+                _fmt_decimal(offer.limit_deals_max),
+                offer.currency,
+            ),
+            show_alert=True,
+        )
+
+    order = await DExecute.create_order(
+        offer_id,
+        call.from_user.id,
+        max_crypto,
+        payment_id,
+        idempotency_key=idempotency_key,
+    )
+    await state.clear()
+    if order is None:
+        return await call.answer(messages["error_deal_create"], show_alert=True)
+
+    await call.answer()
+    # The offer owner must accept or reject this deal first.
+    await notify_order_event(order, _acceptor_id(order), "notify_deal_created")
+    await call.message.answer(
+        await _order_text(order, call.from_user.id, lang_code),
+        reply_markup=await ikb.order_view(
+            lang_code, order, _role(order, call.from_user.id)
+        ),
+    )
 
 
 @router.message(StateFilter(DealAccept.amount.state))
