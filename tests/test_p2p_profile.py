@@ -204,6 +204,25 @@ class P2PProfileHandlerTests(AsyncDbTestCase):
         markup = await market_menu("en", USER)
         self.assertIn("p2p_profile", _callbacks(markup))
 
+    async def test_market_menu_layout_buy_sell_share_first_row(self):
+        from src.handlers.keyboards.inline_keyboards import market_menu
+
+        markup = await market_menu("en", USER)
+        rows = [
+            [button.callback_data for button in row] for row in markup.inline_keyboard
+        ]
+        self.assertEqual(
+            rows,
+            [
+                ["buy", "sell"],
+                ["order_history"],
+                ["myOffersPage_1"],
+                ["payment_currency"],
+                ["p2p_profile"],
+                ["back_menu"],
+            ],
+        )
+
     async def test_profile_default_30_days(self):
         call = FakeCall("p2p_profile")
         await self.profile_h.p2p_profile(call, self.state)

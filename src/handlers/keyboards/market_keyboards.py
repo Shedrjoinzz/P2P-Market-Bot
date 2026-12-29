@@ -78,7 +78,9 @@ def _fmt_range(min_value, max_value) -> str:
 
 
 async def market_menu(lang_code, id_user):
-    inline_markup = _MarkupBuilder()
+    # Buy/Sell share the first row; row_width is reset to 1 below so
+    # every following button gets its own row.
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_buy"], callback_data="buy"
     )
@@ -119,6 +121,7 @@ async def market_menu(lang_code, id_user):
         text=_messages["button"][lang_code]["back"], callback_data="back_menu"
     )
     inline_markup.add(in1, in2)
+    inline_markup.row_width = 1  # everything below gets its own row
     inline_markup.add(in3)
     # "My ads" is always in the menu (with active/total counts); the
     # list screen itself carries the create-advertisement button.
@@ -217,18 +220,14 @@ async def offers(lang_code, id_user, page_id):
     start_index = (page - 1) * per_page
     end_index = start_index + per_page
 
-    crypto_rates = ""
-
     if select_advertisement:
         current_page_items = select_advertisement[start_index:end_index]
 
         for advertisement in current_page_items:
 
-            if advertisement.currency == "USD":
-                crypto_rates = f"${advertisement.crypto_rates}"
-
-            if advertisement.currency == "RUB":
-                crypto_rates = f"{advertisement.crypto_rates}₽"
+            crypto_rates = _price_with_currency(
+                advertisement.crypto_rates, advertisement.currency
+            )
             volume = await filter_decimal(advertisement.count)
 
             symbol_status_offer = "🔘"

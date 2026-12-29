@@ -174,6 +174,9 @@ class MarketLayoutTests(AsyncDbTestCase):
             if r[0].callback_data.startswith("p2pTypePayments_")
         ]
         self.assertEqual(len(pay_rows), 10)
+        # No live offers for these methods: the button says so ("• 0")
+        # instead of looking tappable into an empty list.
+        self.assertTrue(all(r[0].text.endswith("• 0") for r in pay_rows))
         callbacks = [b.callback_data for r in markup.inline_keyboard for b in r]
         self.assertIn("p2pPayPage_buy_BTC_2", callbacks)
 

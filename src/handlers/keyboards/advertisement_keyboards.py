@@ -6,7 +6,7 @@ from src.system.message_system import _messages
 
 
 async def select_create_advertisement_type(lang_code):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_buy"],
         callback_data="createAdvertisement_buy",
@@ -19,6 +19,7 @@ async def select_create_advertisement_type(lang_code):
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
     inline_markup.add(in1, in2)
+    inline_markup.row_width = 1
     inline_markup.add(in3)
     return inline_markup.build()
 
@@ -41,7 +42,7 @@ async def select_create_advertisement_cryptocurrency(lang_code, _type):
 
 
 async def select_create_advertisement_currency(lang_code, _type):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text="RUB", callback_data="selectAdvertisementCurrency_rub"
     )
@@ -53,6 +54,7 @@ async def select_create_advertisement_currency(lang_code, _type):
         callback_data="Advertisement_cancel",
     )
     inline_markup.add(in1, in2)
+    inline_markup.row_width = 1
     inline_markup.add(in3)
     return inline_markup.build()
 
@@ -134,7 +136,7 @@ async def advertisement_add_payment(lang_code):
 
 
 async def select_timer_deals(lang_code, _timer):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=3)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["time_min"].format("15"),
         callback_data="timerDeals_15",
@@ -166,6 +168,7 @@ async def select_timer_deals(lang_code, _timer):
         in3.text = f"• {in3.text} •"
 
     inline_markup.add(in1, in2, in3)
+    inline_markup.row_width = 1
     inline_markup.add(in4)
     inline_markup.add(in5)
     return inline_markup.build()
@@ -296,7 +299,7 @@ async def edit_offer_payment(lang_code, id_user, currency, payment_id, id_offer,
 
 
 async def edit_offer_time(lang_code, _timer, id_offer, page):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=3)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["time_min"].format("15"),
         callback_data=f"newTimerDeals_15",
@@ -328,6 +331,7 @@ async def edit_offer_time(lang_code, _timer, id_offer, page):
         in3.text = f"• {in3.text} •"
 
     inline_markup.add(in1, in2, in3)
+    inline_markup.row_width = 1
     inline_markup.add(in4)
     inline_markup.add(in5)
     return inline_markup.build()

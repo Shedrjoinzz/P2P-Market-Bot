@@ -496,13 +496,27 @@ class AdsRepo:
         user can actually open from that market screen: a specific fiat
         ``currency`` (the user's chosen market currency), a specific ad
         ``type_add``, and optionally excluding the user's own ads (the
-        offers list hides them). With no filters all published ads count.
+        offers list hides them). Dust remainders whose remaining volume
+        cannot satisfy their own minimum limit are excluded too — same
+        condition as the offers list — otherwise the badge advertises
+        ads that disappear at the payment-method step. With no filters
+        all published ads count.
         """
         pool = await create_session_pool()
         async with pool.begin() as session:
             stmt = (
                 select(Models.Advertisement.crypto, func.count())
                 .where(Models.Advertisement.advertisement.is_(True))
+                .where(
+                    or_(
+                        Models.Advertisement.count.is_(None),
+                        Models.Advertisement.crypto_rates.is_(None),
+                        Models.Advertisement.limit_deals_min.is_(None),
+                        Models.Advertisement.limit_deals_min <= 0,
+                        Models.Advertisement.count * Models.Advertisement.crypto_rates
+                        >= Models.Advertisement.limit_deals_min,
+                    )
+                )
                 .group_by(Models.Advertisement.crypto)
             )
             if currency is not None:

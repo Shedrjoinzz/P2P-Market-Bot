@@ -8,6 +8,7 @@ from aiogram.fsm.context import FSMContext
 
 from loader import bot, get_bot_username, router
 from src.database.dbase import DExecute
+from src.database.model import parse_payment_ids
 from src.filters.filter import filter_decimal
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.states.state import (
@@ -109,26 +110,22 @@ async def offer(call: types.CallbackQuery):
             _messages["message"][user.lang_code]["offer_not_found"], show_alert=True
         )
 
-    parsed_ids = []
-    for raw_id in offer.payment_method.split(","):
-        try:
-            parsed_ids.append(int(raw_id))
-        except ValueError:
-            parsed_ids.append(None)
-    records = await DExecute.select_payments_by_ids(
-        call.from_user.id, [pid for pid in parsed_ids if pid is not None]
-    )
+    # Ads store payment ids as a JSON array ("[3, 7]"); legacy rows are
+    # CSV. parse_payment_ids handles both — a naive split(",") turns
+    # "[3]" into "[3]" (unparseable) and blanks the whole list.
+    parsed_ids = parse_payment_ids(offer.payment_method)
+    records = await DExecute.select_payments_by_ids(call.from_user.id, parsed_ids)
 
     label_pay = ""
-    for index, payment_id in enumerate(parsed_ids):
-        if payment_id is None:
-            continue
+    shown = 0
+    for payment_id in parsed_ids:
         payment = records.get(payment_id)
         if payment is None:
             continue
+        shown += 1
         method_label = html.escape(str(payment[3] or ""))
         masked = html.escape(str((payment[4] or "")[-4:]))
-        label_pay += f"{index+1}) {method_label} *{masked}\n"
+        label_pay += f"{shown}) {method_label} *{masked}\n"
 
     key_method_time = "time_min"
     if offer.amount_time == 1:
