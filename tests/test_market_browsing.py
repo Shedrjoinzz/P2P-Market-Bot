@@ -41,11 +41,16 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(mkb._coin_display_name("DOGE"), "DOGE")
 
     def test_price_grouping(self):
-        self.assertEqual(mkb._fmt_price(Decimal("3900027.5")), "3 900 027.5")
+        self.assertEqual(mkb._fmt_price(Decimal("3900027.5")), "3 900 027.50")
         self.assertEqual(mkb._fmt_price(Decimal("1234.56")), "1 234.56")
-        self.assertEqual(mkb._fmt_price(Decimal("64.4077")), "64.4077")
-        self.assertEqual(mkb._price_with_currency(Decimal("64.4"), "RUB"), "64.4₽")
-        self.assertEqual(mkb._price_with_currency(Decimal("64.4"), "USD"), "$64.4")
+        # Fiat rates render as money: two decimals, truncated not rounded up.
+        self.assertEqual(mkb._fmt_price(Decimal("64.4077")), "64.40")
+        self.assertEqual(mkb._fmt_price(Decimal("6383.1")), "6 383.10")
+        self.assertEqual(mkb._fmt_price(Decimal("26.10926")), "26.10")
+        self.assertEqual(mkb._fmt_price(Decimal("6.94")), "6.94")
+        self.assertEqual(mkb._fmt_price(Decimal("62.40350000")), "62.40")
+        self.assertEqual(mkb._price_with_currency(Decimal("64.4"), "RUB"), "64.40₽")
+        self.assertEqual(mkb._price_with_currency(Decimal("64.4"), "USD"), "$64.40")
 
     def test_compact_money_and_range(self):
         self.assertEqual(mkb._compact_money(Decimal("500")), "500")

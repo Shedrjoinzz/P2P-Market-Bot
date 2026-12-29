@@ -59,25 +59,33 @@ async def select_create_advertisement_currency(lang_code, _type):
     return inline_markup.build()
 
 
-async def select_create_advertisement_currency_rate(lang_code, select_fixed):
+async def select_create_advertisement_currency_rate(lang_code, rate_type="fixed"):
+    rate_type = str(rate_type or "fixed").strip().lower()
     title_fixed_select = _messages["button"][lang_code]["currency_ad_rate"]
-    if select_fixed:
-        title_fixed_select = f"• {_messages['button'][lang_code]['currency_ad_rate']} •"
+    title_floating_select = _messages["button"][lang_code]["currency_ad_rate_floating"]
+    if rate_type == "floating":
+        title_floating_select = f"• {title_floating_select} •"
+    else:
+        title_fixed_select = f"• {title_fixed_select} •"
 
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=title_fixed_select, callback_data="crypto_rate_fixed"
     )
     in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["continue"], callback_data="continue"
+        text=title_floating_select, callback_data="crypto_rate_floating"
     )
     in3 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["continue"], callback_data="continue"
+    )
+    in4 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["cancel_state"],
         callback_data="Advertisement_cancel",
     )
     inline_markup.add(in1)
     inline_markup.add(in2)
     inline_markup.add(in3)
+    inline_markup.add(in4)
     return inline_markup.build()
 
 
@@ -189,26 +197,35 @@ async def create_offer_user(lang_code):
     return inline_markup.build()
 
 
-async def edit_offer_crypto_rate(lang_code, select_fixed, id_offer, page):
+async def edit_offer_crypto_rate(lang_code, rate_type, id_offer, page):
+    rate_type = str(rate_type or "fixed").strip().lower()
     title_fixed_select = _messages["button"][lang_code]["currency_ad_rate"]
-    if select_fixed:
-        title_fixed_select = f"• {_messages['button'][lang_code]['currency_ad_rate']} •"
+    title_floating_select = _messages["button"][lang_code]["currency_ad_rate_floating"]
+    if rate_type == "floating":
+        title_floating_select = f"• {title_floating_select} •"
+    else:
+        title_fixed_select = f"• {title_fixed_select} •"
 
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=title_fixed_select, callback_data=f"newCryptoRateFixed_{id_offer}_{page}"
     )
     in2 = InlineKeyboardButton(
+        text=title_floating_select,
+        callback_data=f"newCryptoRateFloating_{id_offer}_{page}",
+    )
+    in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["save_edit"],
         callback_data=f"saveEditPrice_{id_offer}_{page}",
     )
-    in3 = InlineKeyboardButton(
+    in4 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"],
         callback_data=f"BackFromEditOffer_{id_offer}_{page}",
     )
     inline_markup.add(in1)
     inline_markup.add(in2)
     inline_markup.add(in3)
+    inline_markup.add(in4)
     return inline_markup.build()
 
 

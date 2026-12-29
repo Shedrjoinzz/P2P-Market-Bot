@@ -1,12 +1,24 @@
 import logging
+from decimal import Decimal
+from types import SimpleNamespace
 
 from aiogram import F, types
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database._common import (
+    RATE_TYPE_FIXED,
+    RATE_TYPE_FLOATING,
+    _effective_offer_rate,
+    _normalize_rate_type,
+)
 from src.database.dbase import DExecute
-from src.filters.filter import parse_finite_positive_float
+from src.filters.filter import (
+    fmt_fiat_rate,
+    parse_finite_positive_float,
+    parse_rate_premium,
+)
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.states.state import EditOfferPrice, fsm_data
 from src.system.message_system import _messages
@@ -15,8 +27,73 @@ logger = logging.getLogger(__name__)
 from ..user.offers import offer as main_offer
 
 
+def _fmt_rate_with_symbol(value, currency) -> str:
+    formatted = fmt_fiat_rate(value)
+    quote = str(currency or "").strip().upper()
+    if quote == "USD":
+        return f"${formatted}"
+    if quote == "RUB":
+        return f"{formatted}₽"
+    return f"{formatted} {quote}".strip()
+
+
+def _premium_text(premium) -> str:
+    try:
+        value = Decimal(str(premium or 0))
+    except Exception:
+        value = Decimal("0")
+    sign = "+" if value > 0 else ""
+    return f"{sign}{format(value.normalize(), 'f')}%"
+
+
+async def _current_exchange_rate(crypto, currency):
+    quote = str(currency or "").strip().upper()
+    if quote == "USD" and str(crypto or "").upper() == "USDT":
+        return Decimal("1")
+    symbol = str(crypto or "") + quote.replace("USD", "USDT")
+    return await DExecute.select_one_crypto_rates(symbol)
+
+
+def _fixed_text(messages, offer, exchange, price):
+    return messages["select_currency_ad_rate_message"].format(
+        offer.currency,
+        messages[f"select_cryptocurrency_ad_type_message_{offer.type_add}"],
+        offer.crypto,
+        _fmt_rate_with_symbol(exchange, offer.currency),
+        offer.crypto,
+        _fmt_rate_with_symbol(price, offer.currency),
+    )
+
+
+def _floating_text(messages, offer, exchange, premium, price):
+    return messages["select_currency_ad_rate_floating_message"].format(
+        currency=str(offer.currency or "").upper(),
+        action=messages[f"select_cryptocurrency_ad_type_message_{offer.type_add}"],
+        crypto=offer.crypto,
+        exchange=_fmt_rate_with_symbol(exchange, offer.currency),
+        premium=_premium_text(premium),
+        price=_fmt_rate_with_symbol(price, offer.currency),
+    )
+
+
+def _effective(exchange, offer, premium):
+    return _effective_offer_rate(
+        SimpleNamespace(
+            crypto_rates=exchange,
+            crypto=offer.crypto,
+            currency=offer.currency,
+            rate_type=RATE_TYPE_FLOATING,
+            rate_premium=premium,
+        ),
+        market_rate=exchange,
+    )
+
+
 @router.callback_query(
     F.data.startswith("newCryptoRateFixed_"), StateFilter(EditOfferPrice)
+)
+@router.callback_query(
+    F.data.startswith("newCryptoRateFloating_"), StateFilter(EditOfferPrice)
 )
 @router.callback_query(F.data.startswith("offerEditPrice_"))
 async def call(call: types.CallbackQuery, state: FSMContext):
@@ -34,34 +111,14 @@ async def call(call: types.CallbackQuery, state: FSMContext):
 
     await state.set_state(EditOfferPrice.new_crypto_rate.state)
 
-    _type_add = offer.type_add
+    if call.data.startswith("newCryptoRateFloating_"):
+        requested_type = RATE_TYPE_FLOATING
+    elif call.data.startswith("newCryptoRateFixed_"):
+        requested_type = RATE_TYPE_FIXED
+    else:
+        requested_type = _normalize_rate_type(getattr(offer, "rate_type", None))
 
-    _crypto = offer.crypto
-
-    if offer.currency == "USD":
-        _crypto = offer.crypto + "USDT"
-
-    crypto_rate = 0
-
-    _crypto_rate = offer.crypto + offer.currency
-
-    if offer.currency.lower() == "usd" and offer.crypto == "USDT":
-        crypto_rate = 1
-
-    if (
-        offer.currency.lower() == "usdt"
-        and _crypto != "USDT"
-        or offer.currency.lower() == "rub"
-        or offer.currency.lower() != "usdt"
-        and _crypto == "USDT"
-    ):
-        crypto_rate = await DExecute.select_one_crypto_rates(_crypto_rate)
-
-    async with fsm_data(state) as data:
-        data["id_offer"] = offer.id
-        data["new_crypto_rate"] = crypto_rate
-        data["page"] = call.data.split("_")[2]
-
+    crypto_rate = await _current_exchange_rate(offer.crypto, offer.currency)
     if crypto_rate is None:
         await state.clear()
         return await call.answer(
@@ -69,28 +126,37 @@ async def call(call: types.CallbackQuery, state: FSMContext):
             show_alert=True,
         )
 
-    if offer.currency.lower() == "usd":
-        crypto_rate = f"${crypto_rate}"
-    if offer.currency.lower() == "rub":
-        crypto_rate = f"{crypto_rate}₽"
+    try:
+        premium = Decimal(str(getattr(offer, "rate_premium", None) or 0))
+    except Exception:
+        premium = Decimal("0")
+    effective_rate = (
+        _effective(crypto_rate, offer, premium)
+        if requested_type == RATE_TYPE_FLOATING
+        else crypto_rate
+    )
 
+    async with fsm_data(state) as data:
+        data["id_offer"] = offer.id
+        data["new_crypto_rate"] = effective_rate
+        data["rate_type"] = requested_type
+        data["new_rate_premium"] = (
+            premium if requested_type == RATE_TYPE_FLOATING else None
+        )
+        data["page"] = call.data.split("_")[2]
+
+    messages = _messages["message"][user.lang_code]
+    text = (
+        _floating_text(messages, offer, crypto_rate, premium, effective_rate)
+        if requested_type == RATE_TYPE_FLOATING
+        else _fixed_text(messages, offer, crypto_rate, crypto_rate)
+    )
     try:
         await call.message.edit_text(
-            _messages["message"][user.lang_code][
-                "select_currency_ad_rate_message"
-            ].format(
-                offer.currency,
-                _messages["message"][user.lang_code][
-                    f"select_cryptocurrency_ad_type_message_{_type_add}"
-                ],
-                offer.crypto,
-                crypto_rate,
-                offer.crypto,
-                crypto_rate,
-            ),
+            text,
             reply_markup=await ikb.edit_offer_crypto_rate(
                 user.lang_code,
-                "title_fixed_select",
+                requested_type,
                 offer.id,
                 int(call.data.split("_")[2]),
             ),
@@ -107,6 +173,7 @@ async def advertisement_user_cryptocurrency_rate_message(
     async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         page = data["page"]
+        rate_type = _normalize_rate_type(data.get("rate_type"))
 
     offer = await DExecute.select_offer(id_offer, message.from_user.id)
 
@@ -124,27 +191,28 @@ async def advertisement_user_cryptocurrency_rate_message(
     _crypto = offer.crypto
 
     user = await DExecute.select_user_all_info(message.from_user.id)
+    messages = _messages["message"][user.lang_code]
 
-    crypto_rates = _crypto + call_message.replace(
-        "USD", "USDT"
-    )  # call_message -> RUB or USD
-    crypto_rate = 1
+    crypto_rate = await _current_exchange_rate(_crypto, call_message)
     _call_message = call_message.lower()
 
-    if _call_message == "usd" and _crypto == "USDT":
-        crypto_rate = 1
-    if (
-        _call_message == "usd"
-        and _crypto != "USDT"
-        or _call_message == "rub"
-        or _call_message != "usd"
-        and _crypto == "USDT"
-    ):
-        crypto_rate = await DExecute.select_one_crypto_rates(crypto_rates)
-
     if crypto_rate is None:
+        return await message.answer(messages["error_ad_crypto_rate"])
+
+    if rate_type == RATE_TYPE_FLOATING:
+        premium = parse_rate_premium(message.text)
+        if premium is None:
+            return await message.answer(messages["error_floating_rate_premium"])
+        effective_rate = _effective(crypto_rate, offer, premium)
+        async with fsm_data(state) as data:
+            data["rate_type"] = RATE_TYPE_FLOATING
+            data["new_rate_premium"] = premium
+            data["new_crypto_rate"] = effective_rate
         return await message.answer(
-            _messages["message"][user.lang_code]["error_ad_crypto_rate"]
+            _floating_text(messages, offer, crypto_rate, premium, effective_rate),
+            reply_markup=await ikb.edit_offer_crypto_rate(
+                user.lang_code, RATE_TYPE_FLOATING, id_offer, page
+            ),
         )
 
     crypto_rate_devision = crypto_rate / 2
@@ -157,13 +225,12 @@ async def advertisement_user_cryptocurrency_rate_message(
         user_crypto_rate = parse_finite_positive_float(message.text)
         if user_crypto_rate is None:
             raise ValueError("rate must be a finite positive number")
-        if _call_message == "usd":
-            min_crypto_rate_symbol_currency = f"${min_crypto_rate:.2f}"
-            max_crypto_rate_symbol_currency = f"${max_crypto_rate:.2f}"
-
-        if _call_message == "rub":
-            min_crypto_rate_symbol_currency = f"{min_crypto_rate:.2f}₽"
-            max_crypto_rate_symbol_currency = f"{max_crypto_rate:.2f}₽"
+        min_crypto_rate_symbol_currency = _fmt_rate_with_symbol(
+            min_crypto_rate, _call_message
+        )
+        max_crypto_rate_symbol_currency = _fmt_rate_with_symbol(
+            max_crypto_rate, _call_message
+        )
 
         if user_crypto_rate < min_crypto_rate or user_crypto_rate > max_crypto_rate:
             return await message.answer(
@@ -181,28 +248,14 @@ async def advertisement_user_cryptocurrency_rate_message(
         )
 
     async with fsm_data(state) as data:
+        data["rate_type"] = RATE_TYPE_FIXED
+        data["new_rate_premium"] = None
         data["new_crypto_rate"] = user_crypto_rate
 
-    if _call_message == "usd":
-        user_crypto_rate = f"${user_crypto_rate}"
-        crypto_rate = f"${crypto_rate}"
-    if _call_message == "rub":
-        user_crypto_rate = f"{user_crypto_rate}₽"
-        crypto_rate = f"{crypto_rate}₽"
-
     await message.answer(
-        _messages["message"][user.lang_code]["select_currency_ad_rate_message"].format(
-            call_message,
-            _messages["message"][user.lang_code][
-                f"select_cryptocurrency_ad_type_message_{_type_add}"
-            ],
-            _crypto,
-            crypto_rate,
-            _crypto,
-            user_crypto_rate,
-        ),
+        _fixed_text(messages, offer, crypto_rate, user_crypto_rate),
         reply_markup=await ikb.edit_offer_crypto_rate(
-            user.lang_code, False, id_offer, page
+            user.lang_code, RATE_TYPE_FIXED, id_offer, page
         ),
     )
 
@@ -215,9 +268,15 @@ async def call_save_edit_price(call: types.CallbackQuery, state: FSMContext):
     async with fsm_data(state) as data:
         id_offer = data["id_offer"]
         new_crypto_rate = data["new_crypto_rate"]
+        rate_type = data.get("rate_type")
+        rate_premium = data.get("new_rate_premium")
 
     updated = await DExecute.update_crypto_rates_offer(
-        call.from_user.id, id_offer, new_crypto_rate
+        call.from_user.id,
+        id_offer,
+        new_crypto_rate,
+        rate_type=rate_type,
+        rate_premium=rate_premium,
     )
     await state.clear()
 

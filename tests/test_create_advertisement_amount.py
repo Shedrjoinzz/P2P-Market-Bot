@@ -260,6 +260,7 @@ class CreateOfferPublishesTests(AsyncDbTestCase):
         ads = await DExecute.select_advertisement(USER_ID)
         self.assertEqual(len(ads), 1)
         self.assertIs(ads[0].advertisement, True)
+        self.assertIs(ads[0].status, True)
         # Escrow debited exactly once for the 0.1 BTC volume.
         self.assertEqual(
             await DExecute.select_one_balance_user(USER_ID, "BTC"),

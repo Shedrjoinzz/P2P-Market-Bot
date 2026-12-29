@@ -3,26 +3,14 @@ from decimal import Decimal
 from aiogram.types import InlineKeyboardButton
 
 from src.database.dbase import DExecute
+from src.filters.filter import fmt_fiat_rate
 from src.handlers.keyboards._markup import _MarkupBuilder, nav_row, paginate
 from src.system.message_system import _messages
 
 
 def _fmt_price(value) -> str:
-    """Grouped price for payment-method buttons (see market keyboards):
-    decimals are preserved (64.4077 stays 64.4077), thousands grouped."""
-    if value is None:
-        return "—"
-    dec = Decimal(str(value))
-    if dec == 0:
-        return "0"
-    text = format(dec.normalize(), "f")
-    sign = ""
-    if text.startswith("-"):
-        sign, text = "-", text[1:]
-    int_part, dot, frac_part = text.partition(".")
-    if int_part.isdigit() and len(int_part) > 3:
-        int_part = f"{int(int_part):,}".replace(",", " ")
-    return f"{sign}{int_part}{dot}{frac_part}"
+    """Fiat rate as money for payment-method buttons (see market keyboards)."""
+    return fmt_fiat_rate(value)
 
 
 def _price_with_currency(value, currency) -> str:

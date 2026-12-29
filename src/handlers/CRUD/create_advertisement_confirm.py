@@ -2,18 +2,30 @@ import html
 import logging
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from aiogram import F, exceptions, types
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database._common import _normalize_rate_type
 from src.database.dbase import DExecute
+from src.filters.filter import fmt_fiat_rate
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
 from src.states.state import AdvertisementState, fsm_data
+
+
+def _fmt_premium(premium) -> str:
+    try:
+        value = Decimal(str(premium or 0))
+    except Exception:
+        value = Decimal("0")
+    sign = "+" if value > 0 else ""
+    return f"{sign}{format(value.normalize(), 'f')}"
 
 
 @router.callback_query(
@@ -84,11 +96,15 @@ async def _confirmation_payload(state, user):
         payment_method = data["payment_method"]
         amount_time = data["amount_time"]
         terms = data.get("terms")
+        rate_type = _normalize_rate_type(data.get("rate_type"))
+        rate_premium = data.get("rate_premium")
         data["date"] = datetime.now().date()
         # Publish immediately: the ad appears in the market right away
-        # (the owner can still deactivate it from "My offers").
+        # (the owner can still deactivate it from "My offers"). Both flags
+        # are set: `status` is the legacy twin of `advertisement`, and
+        # leaving it False made a live ad count as 0/1 in "My offers".
         data["advertisement"] = True
-        data["status"] = False
+        data["status"] = True
         if not data.get("create_idempotency_key"):
             data["create_idempotency_key"] = uuid.uuid4().hex
 
@@ -129,7 +145,7 @@ async def _confirmation_payload(state, user):
         _type_add,
         crypto,
         currency,
-        crypto_rates,
+        fmt_fiat_rate(crypto_rates),
         currency,
         count,
         crypto,
@@ -140,6 +156,10 @@ async def _confirmation_payload(state, user):
         _payment_method,
         _amount_time,
     )
+    if rate_type == "floating":
+        text += "\n" + messages["ad_card_floating_rate"].format(
+            premium=_fmt_premium(rate_premium)
+        )
     if terms:
         text += (
             f"\n\n{messages['ad_card_terms_label']}\n"
@@ -238,6 +258,8 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
         payment_method = data["payment_method"]
         amount_time = data["amount_time"]
         terms = data.get("terms")
+        rate_type = data.get("rate_type")
+        rate_premium = data.get("rate_premium")
         date = data["date"]
         advertisement = data["advertisement"]
         status = data["status"]
@@ -265,6 +287,8 @@ async def call_create_offer(call: types.CallbackQuery, state: FSMContext):
         limit_deals,
         idempotency_key=idempotency_key,
         terms=terms,
+        rate_type=rate_type,
+        rate_premium=rate_premium,
     )
     if not created:
         await state.clear()

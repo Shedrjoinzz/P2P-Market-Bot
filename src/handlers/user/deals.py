@@ -17,9 +17,10 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import bot, get_bot_username, router
+from src.database._common import _normalize_rate_type
 from src.database.dbase import DExecute
 from src.database.model import parse_payment_ids
-from src.filters.filter import parse_finite_positive_float
+from src.filters.filter import fmt_fiat_rate, parse_finite_positive_float
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.states.state import DealAccept, ReviewState, fsm_data
 from src.system.message_system import _messages
@@ -143,14 +144,18 @@ def _price_deviation(rate_value, market_value):
 
 
 def _fmt_rate(value) -> str:
-    """Grouped rate for the ad card: 6150000 -> '6 150 000'."""
+    """Fiat rate as money: 6150000 -> '6 150 000.00', 62.4035 -> '62.40'."""
+    return fmt_fiat_rate(value)
+
+
+def _fmt_premium(premium) -> str:
+    """Signed percent text without the trailing % (card template adds it)."""
     try:
-        dec = Decimal(str(value))
+        value = Decimal(str(premium or 0))
     except Exception:
-        return _fmt_decimal(value)
-    if abs(dec) >= 1000:
-        return f"{dec:,.0f}".replace(",", " ")
-    return _fmt_decimal(dec)
+        value = Decimal("0")
+    sign = "+" if value > 0 else ""
+    return f"{sign}{format(value.normalize(), 'f')}"
 
 
 def _fmt_grouped(value) -> str:
@@ -493,13 +498,18 @@ async def _render_offer_card(call, state, offer, lang_code, ctx=None):
     usd_segment = ""
     offer_per_usd = _fiat_per_usd(offer.currency, rates)
     if offer_per_usd and rate_dec > 0:
-        usd_segment = f" · ${_fmt_grouped(rate_dec / offer_per_usd)}"
+        usd_segment = f" · ${_fmt_rate(rate_dec / offer_per_usd)}"
 
     time_line = ""
     if getattr(offer, "amount_time", None):
         time_line = messages["ad_card_payment_time"].format(minutes=offer.amount_time)
     payment_line = html.escape(await _offer_payment_method_names(offer))
     terms_block = _terms_block(messages, offer)
+    if _normalize_rate_type(getattr(offer, "rate_type", None)) == "floating":
+        floating_line = messages["ad_card_floating_rate"].format(
+            premium=_fmt_premium(getattr(offer, "rate_premium", None))
+        )
+        terms_block = floating_line + terms_block
 
     bot_username = await get_bot_username(bot)
     offer_ref = f"#O{offer.id}"
@@ -520,7 +530,7 @@ async def _render_offer_card(call, state, offer, lang_code, ctx=None):
         currency=offer.currency,
         stats=stats_text,
         fast_line=fast_line,
-        rate=_fmt_grouped(rate_dec),
+        rate=_fmt_rate(rate_dec),
         usd_segment=usd_segment,
         count=_fmt_grouped(count_dec),
         min_fiat=_fmt_grouped(min_dec),

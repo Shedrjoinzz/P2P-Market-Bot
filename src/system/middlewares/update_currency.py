@@ -41,13 +41,16 @@ _CROSS_QUOTES = ("RUB", "UAH", "EUR")
 
 
 def derive_cross_rates(rates: dict, coins) -> dict:
-    """Fill missing direct fiat pairs via USDT legs.
+    """Price fiat pairs through the liquid USDT legs when available.
 
     Many coins have no direct RUB/UAH/EUR pair on Binance, only a USDT
     pair. Without derivation they are listed but unusable for ads in
     that currency (no stored rate -> "no rate" error at ad creation).
-    Cross rate = coinUSDT * USDT<quote>; direct pairs always win and
-    are never overwritten.
+    Cross rate = coinUSDT * USDT<quote>. When both USDT legs are fresh
+    they win over a direct fiat pair: thin direct pairs (notably RUB)
+    can keep printing a stale last-trade price for months, which is how
+    a coin could display an old rate long after the USDT market moved.
+    A direct pair is kept only when a cross leg is missing.
     """
     derived = dict(rates)
     for coin in coins:
@@ -56,8 +59,6 @@ def derive_cross_rates(rates: dict, coins) -> dict:
             continue
         for quote in _CROSS_QUOTES:
             symbol = f"{coin}{quote}"
-            if symbol in derived:
-                continue
             usdt_quote = rates.get(f"USDT{quote}")
             if usdt_quote is not None:
                 derived[symbol] = coin_usdt * usdt_quote

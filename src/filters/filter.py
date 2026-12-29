@@ -202,3 +202,57 @@ def fmt_money_2dp(value) -> str:
     """Money with 2 decimals and comma grouping: 1326.2 -> '1,326.20'."""
     dec = decimal.Decimal(str(value)).quantize(decimal.Decimal("0.01"))
     return f"{dec:,.2f}"
+
+
+def fmt_fiat_rate(value) -> str:
+    """Compact fiat-rate display: 6383.1 -> '6 383.10', 26.10926 -> '26.10'.
+
+    Rates of at least one minor unit are truncated (not rounded up) to
+    two decimal places and grouped with spaces, matching the market
+    buttons; whole-unit rates keep the compact integer form (80,
+    3 900 027). Sub-unit rates keep their significant precision instead
+    of collapsing to 0.00. None/invalid values render as an em dash.
+    """
+    if value is None or isinstance(value, bool):
+        return "—"
+    try:
+        dec = (
+            value if isinstance(value, decimal.Decimal) else decimal.Decimal(str(value))
+        )
+    except (decimal.InvalidOperation, ValueError, TypeError):
+        return "—"
+    if not dec.is_finite():
+        return "—"
+    if dec == 0:
+        return "0.00"
+    if abs(dec) < 1:
+        return format(dec.normalize(), "f")
+    with decimal.localcontext() as ctx:
+        ctx.prec = 50
+        quantized = dec.quantize(decimal.Decimal("0.01"), rounding=decimal.ROUND_DOWN)
+        if quantized == quantized.to_integral_value():
+            return f"{int(quantized):,}".replace(",", " ")
+    return f"{quantized:,.2f}".replace(",", " ")
+
+
+def parse_rate_premium(value):
+    """Parse a floating-rate adjustment in percent, or return None.
+
+    Accepts forms such as '+1.5', '-2', '1,5' and '1.5%'. The accepted
+    range mirrors the manual fixed-price guard: -50%..+50%.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if text.endswith("%"):
+        text = text[:-1].strip()
+    text = text.replace(",", ".")
+    try:
+        premium = decimal.Decimal(text)
+    except (decimal.InvalidOperation, ValueError, TypeError):
+        return None
+    if not premium.is_finite():
+        return None
+    if premium < decimal.Decimal("-50") or premium > decimal.Decimal("50"):
+        return None
+    return premium

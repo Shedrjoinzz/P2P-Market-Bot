@@ -178,7 +178,7 @@ class ResumeTradesTests(AsyncDbTestCase):
         self.assertTrue(call.answer.await_args.kwargs["show_alert"])
         self.assertIn("already active", call.answer.await_args.args[0])
 
-    async def test_offers_keyboard_formats_rate_without_trailing_zeros(self):
+    async def test_offers_keyboard_formats_rate_as_money(self):
         from src.handlers.keyboards import inline_keyboards as ikb
 
         await self._insert(
@@ -200,7 +200,7 @@ class ResumeTradesTests(AsyncDbTestCase):
 
         markup = await ikb.offers("en", USER, 1)
         texts = [b.text for row in markup.inline_keyboard for b in row]
-        self.assertTrue(any("64.4077₽" in text for text in texts), texts)
+        self.assertTrue(any("64.40₽" in text for text in texts), texts)
         self.assertFalse(any("64.40770000" in text for text in texts), texts)
 
     async def test_offers_keyboard_carries_current_page(self):

@@ -150,6 +150,9 @@ class OfferInfo(NamedTuple):
     type_add: str | None
     limit_deals_min: Decimal | None
     limit_deals_max: Decimal | None
+    terms: str | None = None
+    rate_type: str | None = "fixed"
+    rate_premium: Decimal | None = None
 
 
 class AmountCryptoInfo(NamedTuple):
@@ -457,6 +460,12 @@ class Models:
         # Free-form deal terms written by the ad creator, shown as a
         # collapsible quote on the ad card (NULL when not provided).
         terms = Column(Text)
+        # "fixed" keeps crypto_rates as the ad price; "floating" follows
+        # the stored exchange rate plus rate_premium percent. For floating
+        # ads crypto_rates holds the latest effective price snapshot; the
+        # authoritative deal price is recomputed when an order is created.
+        rate_type = Column(Text)
+        rate_premium = Column(Numeric(24, 8))
 
     class Payments(Base):
         __tablename__ = "payments_sell_method"

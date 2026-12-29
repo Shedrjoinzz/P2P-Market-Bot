@@ -7,9 +7,10 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import bot, get_bot_username, router
+from src.database._common import _normalize_rate_type
 from src.database.dbase import DExecute
 from src.database.model import parse_payment_ids
-from src.filters.filter import filter_decimal
+from src.filters.filter import filter_decimal, fmt_fiat_rate
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.states.state import (
     EditOfferLimit,
@@ -34,6 +35,15 @@ def _fmt_decimal(value) -> str:
         return format(quantized.normalize(), "f")
     except Exception:
         return str(value)
+
+
+def _fmt_premium(premium) -> str:
+    try:
+        value = Decimal(str(premium or 0))
+    except Exception:
+        value = Decimal("0")
+    sign = "+" if value > 0 else ""
+    return f"{sign}{format(value.normalize(), 'f')}"
 
 
 @router.callback_query(F.data.startswith("myOffersPage_"))
@@ -165,27 +175,39 @@ async def offer(call: types.CallbackQuery):
     type_add_message = _messages["button"][user.lang_code][offer.type_add]
     bot_username = await get_bot_username(bot)
 
+    messages = _messages["message"][user.lang_code]
+    text = messages["offer_info"].format(
+        offer.id,
+        offer.id,
+        type_add_message,
+        offer.crypto,
+        offer.currency,
+        fmt_fiat_rate(offer.crypto_rates),
+        offer.currency,
+        valume,
+        offer.crypto,
+        _fmt_decimal(offer.limit_deals_min),
+        offer.currency,
+        _fmt_decimal(offer.limit_deals_max),
+        offer.currency,
+        label_pay,
+        label_time,
+        label_isActive_advertisement,
+        bot_username=bot_username,
+    )
+    if _normalize_rate_type(getattr(offer, "rate_type", None)) == "floating":
+        text += "\n" + messages["ad_card_floating_rate"].format(
+            premium=_fmt_premium(getattr(offer, "rate_premium", None))
+        )
+    terms_text = getattr(offer, "terms", None)
+    if terms_text:
+        text += (
+            f"\n{messages['ad_card_terms_label']}\n"
+            f"<blockquote expandable>{html.escape(str(terms_text))}</blockquote>"
+        )
     try:
         await call.message.edit_text(
-            _messages["message"][user.lang_code]["offer_info"].format(
-                offer.id,
-                offer.id,
-                type_add_message,
-                offer.crypto,
-                offer.currency,
-                _fmt_decimal(offer.crypto_rates),
-                offer.currency,
-                valume,
-                offer.crypto,
-                _fmt_decimal(offer.limit_deals_min),
-                offer.currency,
-                _fmt_decimal(offer.limit_deals_max),
-                offer.currency,
-                label_pay,
-                label_time,
-                label_isActive_advertisement,
-                bot_username=bot_username,
-            ),
+            text,
             reply_markup=await ikb.view_offer(
                 user.lang_code, status_offer, offer.id, page
             ),

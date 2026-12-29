@@ -9,6 +9,7 @@ from loader import router
 from src.database.dbase import DExecute
 from src.filters.filter import (
     amount_balance_min_and_max,
+    fmt_fiat_rate,
     limits,
     parse_finite_positive_float,
     parse_limit_range,
@@ -17,6 +18,17 @@ from src.handlers.keyboards import inline_keyboards as ikb
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
+
+
+def _chosen_rate(data):
+    """The ad rate picked at the rate step (fixed price or floating
+    effective snapshot), used for volume/limit displays so they match
+    the price the ad will actually trade at."""
+    try:
+        rate = Decimal(str(data.get("crypto_rates")))
+    except Exception:
+        return None
+    return rate if rate > 0 else None
 
 
 def _fmt_decimal(value) -> str:
@@ -205,19 +217,21 @@ async def advertisement_amount_user_message(message: types.Message, state: FSMCo
     min_limit = None
     max_limit = None
 
+    _display_rate = _chosen_rate(data) or crypto_rate
     if _currency == "RUB":
         max_limit = 5_000_000
         min_limit = 100
-        message_amount_currency = str(float(crypto_rate) * float(message_amount)) + "₽"
-        _amount_currency = float(crypto_rate) * float(message_amount)
+        _amount_currency = float(_display_rate) * float(message_amount)
+        message_amount_currency = fmt_fiat_rate(_amount_currency) + "₽"
 
     if _currency == "USD":
         max_limit = 100_000
         min_limit = 2
-        message_amount_currency = "$" + str(float(crypto_rate) * float(message_amount))
-        _amount_currency = float(crypto_rate) * float(message_amount)
+        _amount_currency = float(_display_rate) * float(message_amount)
+        message_amount_currency = "$" + fmt_fiat_rate(_amount_currency)
         if _crypto == "USDT":
-            message_amount_currency = "$" + str(message_amount)
+            _amount_currency = float(message_amount)
+            message_amount_currency = "$" + fmt_fiat_rate(_amount_currency)
 
     await message.answer(
         _messages["message"][user.lang_code]["message_limit_ad_orders"].format(
@@ -249,6 +263,7 @@ async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext
     async with fsm_data(state) as data:
         _currency = data["currency"]
         _crypto = data["crypto"]
+        _chosen = _chosen_rate(data)
 
     crypto_rate = 1
     if (
@@ -266,6 +281,13 @@ async def advertisement_amount_user(call: types.CallbackQuery, state: FSMContext
     min_limit, max_limit, message_amount_currency, _amount_currency = await limits(
         _currency, _crypto, crypto_rate, message_amount
     )
+    if _chosen is not None and message_amount is not None:
+        _amount_currency = float(_chosen) * float(message_amount)
+        message_amount_currency = (
+            "$" + fmt_fiat_rate(_amount_currency)
+            if _currency == "USD"
+            else fmt_fiat_rate(_amount_currency) + "₽"
+        )
 
     if min_limit is None:
         await state.clear()

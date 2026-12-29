@@ -6,7 +6,7 @@ database package; DExecute in dbase.py is the public facade.
 
 import logging
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal, InvalidOperation, localcontext
 
 from sqlalchemy import insert, select, update
 
@@ -53,6 +53,70 @@ def _to_decimal(value) -> Decimal | None:
     except (InvalidOperation, ValueError, TypeError):
         return None
     return dec if dec.is_finite() else None
+
+
+RATE_TYPE_FIXED = "fixed"
+RATE_TYPE_FLOATING = "floating"
+RATE_PREMIUM_MIN_PERCENT = Decimal("-50")
+RATE_PREMIUM_MAX_PERCENT = Decimal("50")
+
+
+def _normalize_rate_type(value) -> str:
+    """Return the canonical rate mode; legacy/unknown values are fixed."""
+    if isinstance(value, str) and value.strip().lower() == RATE_TYPE_FLOATING:
+        return RATE_TYPE_FLOATING
+    return RATE_TYPE_FIXED
+
+
+def _market_rate_key(crypto, currency) -> str:
+    """CryptocurrencyRates symbol for one coin priced in a fiat currency."""
+    coin = str(crypto or "").strip().upper()
+    quote = str(currency or "").strip().upper()
+    if quote == "USD":
+        quote = "USDT"
+    return f"{coin}{quote}"
+
+
+def _floating_factor(premium) -> Decimal:
+    premium_dec = _to_decimal(premium) or Decimal("0")
+    return Decimal("1") + premium_dec / Decimal("100")
+
+
+def _effective_offer_rate(offer, rates_map=None, market_rate=None):
+    """Current fiat price of one coin under an offer.
+
+    Fixed offers return the stored ``crypto_rates``. Floating offers are
+    repriced from the latest stored exchange rate plus the owner's
+    percentage adjustment; when no usable exchange rate is available the
+    last stored effective snapshot is kept as a safe fallback.
+    """
+    stored = _to_decimal(getattr(offer, "crypto_rates", None))
+    if _normalize_rate_type(getattr(offer, "rate_type", None)) != RATE_TYPE_FLOATING:
+        return stored
+    base = _to_decimal(market_rate) if market_rate is not None else None
+    if base is None and rates_map is not None:
+        crypto = getattr(offer, "crypto", None)
+        currency = getattr(offer, "currency", None)
+        if crypto and currency:
+            if (
+                str(crypto).strip().upper() == "USDT"
+                and str(currency).strip().upper() == "USD"
+            ):
+                base = Decimal("1")
+            else:
+                try:
+                    raw = rates_map.get(_market_rate_key(crypto, currency))
+                except AttributeError:
+                    raw = None
+                base = _to_decimal(raw)
+    if base is None or base <= 0:
+        return stored
+    factor = _floating_factor(getattr(offer, "rate_premium", None))
+    if factor <= 0:
+        return stored
+    with localcontext() as ctx:
+        ctx.prec = 50
+        return (base * factor).quantize(Decimal("0.00000001"), rounding=ROUND_DOWN)
 
 
 async def _record_ledger(

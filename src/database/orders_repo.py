@@ -25,7 +25,10 @@ from ._common import (
     _acceptor_id,
     _credit_balance,
     _debit_balance_conditional,
+    _effective_offer_rate,
     _has_active_orders,
+    _market_rate_key,
+    _normalize_rate_type,
     _order_info,
     _record_ledger,
     _release_reservation,
@@ -163,7 +166,27 @@ class OrdersRepo:
                     )
                     return None
 
-                rate_dec = _to_decimal(offer.crypto_rates) or Decimal("0")
+                market_rate = None
+                if (
+                    _normalize_rate_type(getattr(offer, "rate_type", None))
+                    == "floating"
+                ):
+                    if (
+                        str(offer.crypto or "").upper() == "USDT"
+                        and str(offer.currency or "").upper() == "USD"
+                    ):
+                        market_rate = Decimal("1")
+                    else:
+                        market_res = await session.execute(
+                            select(Models.CryptocurrencyRates.price).where(
+                                Models.CryptocurrencyRates.crypto
+                                == _market_rate_key(offer.crypto, offer.currency)
+                            )
+                        )
+                        market_rate = market_res.scalar_one_or_none()
+                rate_dec = _effective_offer_rate(
+                    offer, market_rate=market_rate
+                ) or Decimal("0")
                 min_limit = _to_decimal(offer.limit_deals_min) or Decimal("0")
                 max_limit = _to_decimal(offer.limit_deals_max) or Decimal("0")
                 fiat_amount = amount_dec * rate_dec

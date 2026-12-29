@@ -19,9 +19,16 @@ from ._common import (
     ORDER_DISPUTED,
     ORDER_EXPIRED,
     ORDER_PAID,
+    RATE_PREMIUM_MAX_PERCENT,
+    RATE_PREMIUM_MIN_PERCENT,
+    RATE_TYPE_FIXED,
+    RATE_TYPE_FLOATING,
     _credit_balance,
     _debit_balance_conditional,
+    _effective_offer_rate,
     _has_active_orders,
+    _market_rate_key,
+    _normalize_rate_type,
     _order_info,
     _record_ledger,
     _release_reservation,
@@ -46,16 +53,17 @@ from .model import (
 logger = logging.getLogger(__name__)
 
 
-def _offer_has_sellable_volume(offer) -> bool:
+def _offer_has_sellable_volume(offer, rates_map=None) -> bool:
     """True when the remaining volume can still satisfy one minimum order.
 
     A partially sold ad can be left with dust whose fiat value is below
     its own minimum limit (e.g. 0.44 GRAM vs a 100 RUB minimum): no buyer
     can ever order from it, so it must disappear from the market list.
     Missing/invalid numbers keep the offer visible (legacy tolerance).
+    Floating ads are valued at their current effective rate.
     """
     count = _to_decimal(offer.count)
-    rate = _to_decimal(offer.crypto_rates)
+    rate = _effective_offer_rate(offer, rates_map)
     min_limit = _to_decimal(offer.limit_deals_min)
     if None in (count, rate, min_limit) or min_limit <= 0:
         return True
@@ -93,6 +101,8 @@ class AdsRepo:
         limit_deals: list,
         idempotency_key: str | None = None,
         terms: str | None = None,
+        rate_type: str | None = None,
+        rate_premium=None,
     ) -> bool:
         """Create an advertisement, escrowing the seller's crypto for sell ads.
 
@@ -116,6 +126,17 @@ class AdsRepo:
         terms_text = str(terms).strip()[:1000] if terms else None
         if terms_text == "":
             terms_text = None
+        normalized_rate_type = _normalize_rate_type(rate_type)
+        premium_dec = None
+        if normalized_rate_type == RATE_TYPE_FLOATING:
+            premium_dec = _to_decimal(rate_premium)
+            if premium_dec is None:
+                premium_dec = Decimal("0")
+            if (
+                premium_dec < RATE_PREMIUM_MIN_PERCENT
+                or premium_dec > RATE_PREMIUM_MAX_PERCENT
+            ):
+                return False
         count_dec = _to_decimal(count)
         rate_dec = _to_decimal(crypto_rates)
         try:
@@ -211,6 +232,8 @@ class AdsRepo:
                         limit_deals_min=limit_min_dec,
                         limit_deals_max=limit_max_dec,
                         terms=terms_text,
+                        rate_type=normalized_rate_type,
+                        rate_premium=premium_dec,
                     )
                     .returning(Models.Advertisement.id)
                 )
@@ -334,10 +357,17 @@ class AdsRepo:
                     )
                 )
                 offers = result.scalars().all()
+                rates_rows = await session.execute(
+                    select(
+                        Models.CryptocurrencyRates.crypto,
+                        Models.CryptocurrencyRates.price,
+                    )
+                )
+                rates_map = {symbol: price for symbol, price in rates_rows.all()}
                 matched = [
                     offer
                     for offer in offers
-                    if _offer_has_sellable_volume(offer)
+                    if _offer_has_sellable_volume(offer, rates_map)
                     and user_payment_ids.intersection(
                         parse_payment_ids(offer.payment_method)
                     )
@@ -390,7 +420,14 @@ class AdsRepo:
                     .scalars()
                     .all()
                 )
-                offers = [o for o in offers if _offer_has_sellable_volume(o)]
+                rates_rows = await session.execute(
+                    select(
+                        Models.CryptocurrencyRates.crypto,
+                        Models.CryptocurrencyRates.price,
+                    )
+                )
+                rates_map = {symbol: price for symbol, price in rates_rows.all()}
+                offers = [o for o in offers if _offer_has_sellable_volume(o, rates_map)]
 
                 stats = {}
                 for admin in admins:
@@ -412,8 +449,8 @@ class AdsRepo:
                         continue
                     rates = [
                         r
-                        for r in (_to_decimal(o.crypto_rates) for o in matched)
-                        if r is not None
+                        for r in (_effective_offer_rate(o, rates_map) for o in matched)
+                        if r is not None and r > 0
                     ]
                     if not rates:
                         continue
@@ -435,7 +472,7 @@ class AdsRepo:
                 rows = (
                     (
                         await session.execute(
-                            select(Models.Advertisement.crypto_rates).where(
+                            select(Models.Advertisement).where(
                                 Models.Advertisement.crypto == crypto,
                                 Models.Advertisement.currency == currency,
                                 Models.Advertisement.advertisement.is_(True),
@@ -445,8 +482,17 @@ class AdsRepo:
                     .scalars()
                     .all()
                 )
+                rates_rows = await session.execute(
+                    select(
+                        Models.CryptocurrencyRates.crypto,
+                        Models.CryptocurrencyRates.price,
+                    )
+                )
+                rates_map = {symbol: price for symbol, price in rates_rows.all()}
                 rates = [
-                    r for r in (_to_decimal(v) for v in rows) if r is not None and r > 0
+                    r
+                    for r in (_effective_offer_rate(o, rates_map) for o in rows)
+                    if r is not None and r > 0
                 ]
                 if not rates:
                     return None
@@ -545,11 +591,35 @@ class AdsRepo:
                 result = await session.execute(stmt)
                 advertisement = result.scalar_one_or_none()
                 if advertisement is not None:
+                    rate_type = _normalize_rate_type(
+                        getattr(advertisement, "rate_type", None)
+                    )
+                    effective_rate = advertisement.crypto_rates
+                    if rate_type == RATE_TYPE_FLOATING:
+                        if (
+                            str(advertisement.crypto or "").upper() == "USDT"
+                            and str(advertisement.currency or "").upper() == "USD"
+                        ):
+                            market_rate = Decimal("1")
+                        else:
+                            rate_result = await session.execute(
+                                select(Models.CryptocurrencyRates.price).where(
+                                    Models.CryptocurrencyRates.crypto
+                                    == _market_rate_key(
+                                        advertisement.crypto,
+                                        advertisement.currency,
+                                    )
+                                )
+                            )
+                            market_rate = rate_result.scalar_one_or_none()
+                        effective_rate = _effective_offer_rate(
+                            advertisement, market_rate=market_rate
+                        )
                     return OfferInfo(
                         advertisement.id,
                         advertisement.crypto,
                         advertisement.currency,
-                        advertisement.crypto_rates,
+                        effective_rate,
                         advertisement.count,
                         advertisement.payment_method,
                         advertisement.amount_time,
@@ -560,6 +630,13 @@ class AdsRepo:
                         advertisement.type_add,
                         advertisement.limit_deals_min,
                         advertisement.limit_deals_max,
+                        getattr(advertisement, "terms", None),
+                        rate_type,
+                        (
+                            getattr(advertisement, "rate_premium", None)
+                            if rate_type == RATE_TYPE_FLOATING
+                            else None
+                        ),
                     )
             finally:
                 await session.aclose()
@@ -582,7 +659,7 @@ class AdsRepo:
                         Models.Advertisement.id_user == id_user,
                         Models.Advertisement.id == id_offer,
                     )
-                    .values(advertisement=status_offer)
+                    .values(advertisement=status_offer, status=status_offer)
                 )
                 await session.commit()
             finally:
@@ -618,12 +695,31 @@ class AdsRepo:
                 await session.aclose()
 
     async def update_crypto_rates_offer(
-        id_user: int, id_offer: int, new_crypto_rate
+        id_user: int,
+        id_offer: int,
+        new_crypto_rate,
+        rate_type: str | None = None,
+        rate_premium=None,
     ) -> bool:
-        """Update the offer rate; False on invalid rate or foreign/missing offer."""
+        """Update the offer rate/mode; False on invalid input or foreign offer.
+
+        Without an explicit ``rate_type`` the offer is stored as a fixed
+        rate (the historical behaviour of this method).
+        """
         rate_dec = _to_decimal(new_crypto_rate)
         if rate_dec is None or rate_dec <= 0:
             return False
+        normalized_rate_type = _normalize_rate_type(rate_type)
+        premium_dec = None
+        if normalized_rate_type == RATE_TYPE_FLOATING:
+            premium_dec = _to_decimal(rate_premium)
+            if premium_dec is None:
+                premium_dec = Decimal("0")
+            if (
+                premium_dec < RATE_PREMIUM_MIN_PERCENT
+                or premium_dec > RATE_PREMIUM_MAX_PERCENT
+            ):
+                return False
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
@@ -633,7 +729,11 @@ class AdsRepo:
                         Models.Advertisement.id_user == id_user,
                         Models.Advertisement.id == id_offer,
                     )
-                    .values(crypto_rates=rate_dec)
+                    .values(
+                        crypto_rates=rate_dec,
+                        rate_type=normalized_rate_type,
+                        rate_premium=premium_dec,
+                    )
                 )
                 await session.commit()
                 return result.rowcount == 1
