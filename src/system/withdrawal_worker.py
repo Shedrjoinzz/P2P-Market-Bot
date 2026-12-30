@@ -134,7 +134,9 @@ async def _rpc(session, method, params, rpc_url=None):
     )
     if not isinstance(data, dict) or data.get("error") or "result" not in data:
         raise ChainApiError(f"RPC {method} failed: {data}")
-    return data["result"]
+    # Some public endpoints answer a zero quantity as bare "0x",
+    # which int(..., 16) rejects in every consumer downstream.
+    return "0x0" if data["result"] == "0x" else data["result"]
 
 
 # -- broadcasts ---------------------------------------------------------------

@@ -147,7 +147,9 @@ async def _eth_rpc(session, method, params, network="ETH", rpc_url=None):
                     and "result" in data
                     and not data.get("error")
                 ):
-                    return data["result"]
+                    # Bare "0x" for a zero quantity breaks int(..., 16)
+                    # in the balance parsers below.
+                    return "0x0" if data["result"] == "0x" else data["result"]
                 last_error = f"HTTP {response.status}: {body[:200]}"
         except Exception as exc:  # noqa: BLE001 - try the next endpoint
             last_error = repr(exc)

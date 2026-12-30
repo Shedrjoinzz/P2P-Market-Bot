@@ -340,6 +340,30 @@ class HotBalanceRpcRotationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got, "0x10")
         self.assertGreaterEqual(len(calls), 2)
 
+    async def test_eth_rpc_normalizes_bare_zero_quantity(self):
+        from src.system import hot_balances
+
+        class _Resp:
+            status = 200
+
+            async def text(self):
+                return '{"result": "0x"}'
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class _Session:
+            def post(self, url, json=None, timeout=None):
+                return _Resp()
+
+        got = await hot_balances._eth_rpc(
+            _Session(), "eth_getBalance", ["0xabc", "latest"], "ETH"
+        )
+        self.assertEqual(got, "0x0")
+
 
 class SweepsSettingsTests(AsyncDbTestCase):
     async def test_defaults_follow_env_config(self):

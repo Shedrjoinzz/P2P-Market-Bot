@@ -593,6 +593,17 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("502", str(ctx.exception))
         self.assertIn("upstream error", str(ctx.exception))
 
+    async def test_rpc_normalizes_bare_zero_quantity(self):
+        async def fake_post(session, url, payload, headers=None):
+            return {"result": "0x"}
+
+        with mock.patch.object(withdrawal_worker, "_post_json", fake_post):
+            got = await withdrawal_worker._rpc(
+                None, "eth_getBalance", ["0xabc", "latest"]
+            )
+        self.assertEqual(got, "0x0")
+        self.assertEqual(int(got, 16), 0)
+
     async def test_head_number_rotates_endpoints(self):
         calls = []
 
