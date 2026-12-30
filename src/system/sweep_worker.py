@@ -6,6 +6,9 @@ sweep row for each; (2) broadcast pending sweeps from the source
 (the user's own derived key) to the main wallet (BIP44 account 2);
 (3) track confirmations. USDT sweeps run before native sweeps from
 the same Ethereum address so the ETH is still there to pay gas.
+GRAM is the exception: TON deposits sweep straight to the HOT
+wallet (account 1) instead of the main one, because withdrawals
+are paid from there — the payout float stocks itself.
 
 Failures are row-terminal only: funds stay at the source address and
 the next discovery cycle retries once conditions allow (e.g. the
@@ -13,7 +16,9 @@ operator sent TRX dust to a Tron address that had none for fees).
 """
 
 import asyncio
+import base64
 import logging
+import time
 from datetime import date
 from decimal import Decimal
 
@@ -28,6 +33,7 @@ from src.settings.config import (
     SWEEP_INTERVAL_SECONDS,
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
+    SWEEP_MIN_GRAM,
     SWEEP_MIN_LTC,
     SWEEP_MIN_TRX,
     SWEEP_MIN_USDC,
@@ -39,8 +45,10 @@ from src.system.deposit_monitor import (
     ETH_TOKEN_CONTRACTS,
     USDT_TRON_CONTRACT,
     _get_json,
+    _ton_headers,
     _tron_headers,
 )
+from src.system.hot_balances import get_ton_balance
 from src.system.message_system import _messages
 from src.system.withdrawal_worker import (
     _TRON_FEE_LIMIT_SUN,
@@ -50,11 +58,18 @@ from src.system.withdrawal_worker import (
     _outcome,
     _post_json,
     _rpc,
+    _ton_hash_matches,
+    _ton_seqno_and_balance,
 )
 
 logger = logging.getLogger(__name__)
 
 _ETH_TRANSFER_GAS = 21000
+
+# GRAM source reserve: covers the network fee (and deploy rent
+# when the personal wallet is still uninitialized).
+_TON_SWEEP_RESERVE = Decimal("0.05")
+_TON_SWEEP_RESERVE_NANO = 50_000_000
 
 
 # -- pure balance parsers (unit-tested) -----------------------------------------
@@ -71,6 +86,18 @@ def _tron_token_balance(account: dict, contract: str) -> int:
 def _tron_usdt_balance(account: dict) -> int:
     """Raw USDT (6dp) balance from a TronGrid account payload."""
     return _tron_token_balance(account, USDT_TRON_CONTRACT)
+
+
+def _ton_sweep_amount(balance) -> Decimal | None:
+    """GRAM sweepable above the fee/deploy reserve, or None.
+
+    None when the balance is unknown or the sweepable part is
+    below SWEEP_MIN_GRAM.
+    """
+    if balance is None:
+        return None
+    amount = balance - _TON_SWEEP_RESERVE
+    return amount if amount >= SWEEP_MIN_GRAM else None
 
 
 def _btc_utxo_total(utxos: list) -> int:
@@ -207,6 +234,32 @@ async def _eth_candidates(session, wallet, row):
     return token_candidates, eth_candidate
 
 
+async def _ton_candidate(session, wallet, row):
+    """GRAM candidate: sweep to the HOT wallet, not the main one.
+
+    Withdrawals are paid from the hot wallet, so GRAM deposits are
+    consolidated straight there to keep the payout float stocked
+    without operator intervention (unlike other chains, whose
+    sweeps land on the main wallet). The source keeps a small
+    reserve to pay its own network fee (and deploy rent when the
+    personal wallet is still uninitialized).
+    """
+    _, _, _, address, idx = row
+    balance = await get_ton_balance(session, address)
+    amount = _ton_sweep_amount(balance)
+    if amount is None:
+        return None
+    return (
+        "GRAM",
+        "TON",
+        address,
+        idx,
+        row[0],
+        amount,
+        wallet.hot_address("GRAM", "TON"),
+    )
+
+
 async def _discover_and_create(session, wallet):
     rows = await DExecute.select_deposit_addresses_for_sweep()
     seen = set()
@@ -237,6 +290,10 @@ async def _discover_and_create(session, wallet):
                 candidates.extend(token_cands)
                 if eth_cand:
                     native_candidates.append(eth_cand)
+            elif network == "TON":
+                cand = await _ton_candidate(session, wallet, row)
+                if cand:
+                    candidates.append(cand)
         except Exception:
             logger.debug("sweep discovery failed for %s", address, exc_info=True)
     for cand in candidates + native_candidates:
@@ -460,6 +517,38 @@ async def _broadcast_eth(session, wallet, s):
     return sent or txid
 
 
+async def _broadcast_ton(session, wallet, s):
+    """Sweep GRAM from a user deposit wallet to the hot wallet."""
+    seqno, balance = await _ton_seqno_and_balance(session, s.from_address)
+    if balance is None:
+        # Anonymous-tier hiccup (HTTP 429): one retry after a pause.
+        await asyncio.sleep(1.2)
+        seqno, balance = await _ton_seqno_and_balance(session, s.from_address)
+    if balance is None:
+        raise ChainApiError("could not read TON source balance")
+    amount_nano = int(s.amount * 10**9)
+    if balance < amount_nano + _TON_SWEEP_RESERVE_NANO:
+        amount_nano = balance - _TON_SWEEP_RESERVE_NANO
+    if amount_nano <= 0:
+        raise chain_signing.InsufficientFunds("source GRAM below fee reserve")
+    priv = wallet.ton_user_privkey(s.from_index)
+    boc, msg_hash = chain_signing.build_ton_wallet_transfer(
+        priv,
+        s.from_address,
+        s.to_address,
+        amount_nano,
+        seqno,
+        int(time.time()) + 300,
+    )
+    await _post_json(
+        session,
+        "https://toncenter.com/api/v2/sendBoc",
+        {"boc": base64.b64encode(boc).decode()},
+        headers=_ton_headers(),
+    )
+    return msg_hash
+
+
 async def _broadcast(session, wallet, s):
     if (s.coin, s.network) == ("BTC", "BTC"):
         return await _broadcast_btc(session, wallet, s)
@@ -469,6 +558,8 @@ async def _broadcast(session, wallet, s):
         return await _broadcast_tron(session, wallet, s)
     if (s.coin, s.network) == ("TRX", "TRON"):
         return await _broadcast_tron_native(session, wallet, s)
+    if (s.coin, s.network) == ("GRAM", "TON"):
+        return await _broadcast_ton(session, wallet, s)
     if s.network == "ETH" and s.coin in ("ETH", "USDT", "USDC", "XAUT"):
         return await _broadcast_eth(session, wallet, s)
     raise chain_signing.InsufficientFunds(f"no sweep path for {s.coin}/{s.network}")
@@ -529,9 +620,36 @@ async def _process_processing(session, wallet, s):
         logger.info("sweep %s broadcast: %s %s txid=%s", s.id, s.amount, s.coin, txid)
 
 
+async def _outcome_ton_sweep(session, s):
+    """Track a GRAM sweep by message hash on the SOURCE account.
+
+    (The withdrawal outcome helper tracks the hot account and
+    records fees against withdrawal rows — neither applies here,
+    so sweeps track their own source-funded transfer.)
+    """
+    data = await _get_json(
+        session,
+        "https://toncenter.com/api/v3/transactions"
+        f"?account={s.from_address}&limit=20&sort=desc",
+        headers=_ton_headers(),
+    )
+    txs = data.get("transactions") or [] if isinstance(data, dict) else []
+    for tx in txs:
+        msg = tx.get("in_msg") or {}
+        if not _ton_hash_matches(msg.get("hash"), s.txid or ""):
+            continue
+        if (tx.get("description") or {}).get("aborted"):
+            return "failed"
+        return "completed"
+    return "pending"
+
+
 async def _process_broadcast(session, s):
     try:
-        outcome = await _outcome(session, s)
+        if (s.coin, s.network) == ("GRAM", "TON"):
+            outcome = await _outcome_ton_sweep(session, s)
+        else:
+            outcome = await _outcome(session, s)
     except Exception as exc:
         logger.debug("sweep %s outcome check failed: %r", s.id, exc)
         return

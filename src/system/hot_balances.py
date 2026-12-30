@@ -11,6 +11,7 @@ fallback when the configured API key was rejected at startup).
 import asyncio
 import logging
 from decimal import Decimal
+from urllib.parse import quote
 
 from src.settings.config import ETH_RPC_URL, WITHDRAW_DECIMALS
 from src.system.deposit_monitor import (
@@ -121,6 +122,31 @@ async def _eth_rpc(session, method, params):
         return data["result"]
 
 
+async def get_ton_balance(session, address) -> Decimal | None:
+    """GRAM balance of any TON address (v3 accounts, v2 fallback).
+
+    None means the lookup failed outright; a valid response
+    without the account is a genuine zero balance.
+    """
+    payload = await _get_json(
+        session,
+        f"https://toncenter.com/api/v3/accounts?account={quote(address)}",
+        headers=_ton_headers(),
+    )
+    native = _ton_balance_from_accounts(payload)
+    if native is not None:
+        return native
+    data = await _get_json(
+        session,
+        "https://toncenter.com/api/v2/getAddressBalance" f"?address={quote(address)}",
+        headers=_ton_headers(),
+    )
+    try:
+        return Decimal(int(data["result"])) / Decimal(10**9)
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
 async def get_hot_balance(session, wallet, network: str) -> dict | None:
     """Balance of one hot wallet, or None when it cannot be read.
 
@@ -168,25 +194,9 @@ async def get_hot_balance(session, wallet, network: str) -> dict | None:
                 decimals = WITHDRAW_DECIMALS.get((coin, "ETH"), 6)
                 extra[coin] = Decimal(int(raw, 16)) / Decimal(10**decimals)
         elif network == "TON":
-            from urllib.parse import quote
-
-            payload = await _get_json(
-                session,
-                f"https://toncenter.com/api/v3/accounts?account={quote(address)}",
-                headers=_ton_headers(),
-            )
-            native = _ton_balance_from_accounts(payload)
+            native = await get_ton_balance(session, address)
             if native is None:
-                data = await _get_json(
-                    session,
-                    "https://toncenter.com/api/v2/getAddressBalance"
-                    f"?address={quote(address)}",
-                    headers=_ton_headers(),
-                )
-                try:
-                    native = Decimal(int(data["result"])) / Decimal(10**9)
-                except (TypeError, KeyError, ValueError):
-                    return None
+                return None
             extra = {}
         else:
             return None
