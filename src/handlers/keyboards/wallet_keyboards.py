@@ -115,10 +115,10 @@ async def select_deposit_network(lang_code, coin, networks):
 async def selection_wallet(lang_code, show_zero_balances=False):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["deposit"], callback_data="deposit"
+        text=_messages["button"][lang_code]["withdraw"], callback_data="withdraw_"
     )
     in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["withdraw"], callback_data="withdraw_"
+        text=_messages["button"][lang_code]["deposit"], callback_data="deposit"
     )
     in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["checks"], callback_data="checks_menu"

@@ -96,6 +96,22 @@ class WalletRowsTests(unittest.TestCase):
         ]
         self.assertIn("wallet_active_only", all_callbacks)
 
+    def test_wallet_send_receive_buttons(self):
+        from src.handlers.keyboards.inline_keyboards import selection_wallet
+
+        markup = asyncio.run(selection_wallet("en"))
+        labels = [b.text for row in markup.inline_keyboard for b in row]
+        callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
+        self.assertEqual(labels[0], "Send ↗️")
+        self.assertEqual(callbacks[0], "withdraw_")
+        self.assertEqual(labels[1], "Receive ⬇️")
+        self.assertEqual(callbacks[1], "deposit")
+
+        ru_markup = asyncio.run(selection_wallet("ru"))
+        ru_labels = [b.text for row in ru_markup.inline_keyboard for b in row]
+        self.assertEqual(ru_labels[0], "Отправить ↗️")
+        self.assertEqual(ru_labels[1], "Получить ⬇️")
+
 
 class FiatPricingTests(unittest.TestCase):
     def test_coin_price_routes(self):
