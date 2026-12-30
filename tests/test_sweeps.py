@@ -22,6 +22,8 @@ os.environ.setdefault("BOT_TOKEN", "123456:" + "A" * 35)
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 
 from src.settings.config import (
+    SWEEP_GAS_TOPUP_BNB,
+    SWEEP_GAS_TOPUP_ETH,
     SWEEP_INTERVAL_SECONDS,
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
@@ -224,6 +226,8 @@ class SweepConfigTests(unittest.TestCase):
         self.assertEqual(SWEEP_MIN_BTC, Decimal("0.001"))
         self.assertEqual(SWEEP_MIN_USDT, Decimal("50"))
         self.assertEqual(SWEEP_MIN_USDT_BSC, Decimal("1"))
+        self.assertEqual(SWEEP_GAS_TOPUP_BNB, Decimal("0.001"))
+        self.assertEqual(SWEEP_GAS_TOPUP_ETH, Decimal("0.001"))
         self.assertEqual(SWEEP_MIN_ETH, Decimal("0.02"))
         self.assertEqual(SWEEP_MIN_LTC, Decimal("0.1"))
         self.assertEqual(SWEEP_MIN_TRX, Decimal("10"))
@@ -313,6 +317,36 @@ class TronEthCandidateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(token_cands[1][5], Decimal("0.02"))
         self.assertEqual(eth_cand[0], "ETH")
         self.assertEqual(eth_cand[5], Decimal("1"))
+
+    async def test_eth_candidates_refill_gas_when_source_empty(self):
+        addr = self.wallet.address("ETH", "ETH", 0)
+        sent = []
+
+        async def fake_rpc(session, method, params, rpc_url=None):
+            if method == "eth_getBalance":
+                return hex(0) if params[0] == addr else hex(10**18)
+            if method == "eth_call":
+                return hex(60_000_000)  # 60 USDT at the source
+            if method == "eth_gasPrice":
+                return hex(20_000_000_000)
+            if method == "eth_getTransactionCount":
+                return hex(3)
+            if method == "eth_chainId":
+                return hex(1)
+            if method == "eth_sendRawTransaction":
+                sent.append(params)
+                return hex(512)
+            raise AssertionError(method)
+
+        sweep_worker._gas_topup_attempted_at.clear()
+        row = (42, "ETH", "ETH", addr, 0)
+        with mock.patch.object(sweep_worker, "_rpc", fake_rpc):
+            token_cands, eth_cand = await sweep_worker._eth_candidates(
+                None, self.wallet, row
+            )
+        self.assertEqual(token_cands, [])
+        self.assertIsNone(eth_cand)
+        self.assertEqual(len(sent), 1)
 
 
 class TonSweepTests(unittest.IsolatedAsyncioTestCase):

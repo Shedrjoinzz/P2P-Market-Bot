@@ -257,6 +257,13 @@ SWEEP_MIN_USDT: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT", "50"))
 # BSC gas is negligible next to Ethereum/Tron transfers, so
 # USDT-BSC sweeps use their own much lower minimum.
 SWEEP_MIN_USDT_BSC: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT_BSC", "1"))
+# Hot-wallet gas refills: when a token balance qualifies for a
+# sweep but the source address holds no native coin for gas,
+# the hot wallet sends this dust to the source automatically
+# (the sweep then runs on a later cycle). The hot wallet must
+# itself hold BNB/ETH for the refill to be possible.
+SWEEP_GAS_TOPUP_BNB: Decimal = Decimal(os.getenv("SWEEP_GAS_TOPUP_BNB", "0.001"))
+SWEEP_GAS_TOPUP_ETH: Decimal = Decimal(os.getenv("SWEEP_GAS_TOPUP_ETH", "0.001"))
 SWEEP_MIN_ETH: Decimal = Decimal(os.getenv("SWEEP_MIN_ETH", "0.02"))
 SWEEP_MIN_LTC: Decimal = Decimal(os.getenv("SWEEP_MIN_LTC", "0.1"))
 SWEEP_MIN_TRX: Decimal = Decimal(os.getenv("SWEEP_MIN_TRX", "10"))

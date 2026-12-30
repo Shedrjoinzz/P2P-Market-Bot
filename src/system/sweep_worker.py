@@ -34,6 +34,8 @@ from src.settings.config import (
     ADMIN_IDS,
     BSC_RPC_URL,
     ETH_RPC_URL,
+    SWEEP_GAS_TOPUP_BNB,
+    SWEEP_GAS_TOPUP_ETH,
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
     SWEEP_MIN_GRAM,
@@ -55,7 +57,7 @@ from src.system.deposit_monitor import (
     _ton_headers,
     _tron_headers,
 )
-from src.system.hot_balances import get_ton_balance
+from src.system.hot_balances import HOT_NATIVE_COIN, get_ton_balance
 from src.system.message_system import _messages
 from src.system.withdrawal_worker import (
     _TRON_FEE_LIMIT_SUN,
@@ -89,6 +91,114 @@ async def _rpc_read(session, network, method, params):
         except Exception as exc:  # noqa: BLE001 - try the next endpoint
             last_exc = exc
     raise last_exc or ChainApiError("no RPC endpoints configured")
+
+
+# Last gas-refill attempt per (network, source address): discovery
+# runs every cycle and a refill tx needs a few seconds to land, so
+# the cooldown keeps repeated cycles/manual presses from sending
+# the same dust over and over while it is still in flight.
+_gas_topup_attempted_at: dict = {}
+_GAS_TOPUP_COOLDOWN_SECONDS = 180
+
+
+def _gas_topup_due(network, address) -> bool:
+    key = (network, address.lower())
+    last = _gas_topup_attempted_at.get(key)
+    if last is not None and time.time() - last < _GAS_TOPUP_COOLDOWN_SECONDS:
+        return False
+    _gas_topup_attempted_at[key] = time.time()
+    return True
+
+
+async def _send_native(session, wallet, network, to_address, amount_wei):
+    """Send native coin from the network's hot wallet; returns txid.
+
+    Reads rotate across endpoints (_rpc_read); the signed broadcast
+    itself goes to the configured endpoint only, like other sweeps.
+    """
+    coin = "USDT" if network == "BSC" else "ETH"
+    priv = wallet.hot_privkey(network)
+    source = wallet.hot_address(coin, network)
+    rpc_url = BSC_RPC_URL if network == "BSC" else None
+    nonce = int(
+        await _rpc_read(
+            session, network, "eth_getTransactionCount", [source, "pending"]
+        ),
+        16,
+    )
+    gas_price = int(await _rpc_read(session, network, "eth_gasPrice", []), 16)
+    if gas_price <= 0:
+        raise ChainApiError("gas price unavailable")
+    chain_id = int(await _rpc_read(session, network, "eth_chainId", []), 16) or (
+        56 if network == "BSC" else 1
+    )
+    raw, txid = chain_signing.build_eth_tx(
+        priv, nonce, gas_price, 21000, to_address, amount_wei, b"", chain_id
+    )
+    sent = await _rpc(session, "eth_sendRawTransaction", ["0x" + raw.hex()], rpc_url)
+    return sent or txid
+
+
+async def _refill_source_gas(session, wallet, network, source_address, amount):
+    """Top up a gas-less sweep source from the hot wallet; True if sent.
+
+    ``amount`` is a Decimal in the native coin (BNB/ETH). The hot
+    wallet must cover the top-up plus its own transfer fee; when it
+    cannot, a WARNING tells the operator to fund the HOT wallet
+    (one place) instead of chasing individual deposit addresses.
+    """
+    if not _gas_topup_due(network, source_address):
+        return False
+    native = HOT_NATIVE_COIN[network]
+    coin = "USDT" if network == "BSC" else "ETH"
+    hot_address = wallet.hot_address(coin, network)
+    amount_wei = int(amount * Decimal(10**18))
+    try:
+        hot_wei = int(
+            await _rpc_read(
+                session, network, "eth_getBalance", [hot_address, "latest"]
+            ),
+            16,
+        )
+        gas_price = int(await _rpc_read(session, network, "eth_gasPrice", []), 16)
+    except Exception as exc:
+        logger.warning(
+            "gas refill check failed for %s %s: %r", network, source_address, exc
+        )
+        return False
+    if hot_wei < amount_wei + 21000 * gas_price:
+        logger.warning(
+            "%s sweep skipped for %s: source has no %s for gas and hot "
+            "wallet %s cannot refill it (hot balance %s %s) — send a "
+            "little %s to the hot wallet",
+            network,
+            source_address,
+            native,
+            hot_address,
+            Decimal(hot_wei) / Decimal(10**18),
+            native,
+            native,
+        )
+        return False
+    try:
+        txid = await _send_native(session, wallet, network, source_address, amount_wei)
+    except Exception as exc:
+        logger.warning(
+            "gas refill from hot wallet failed for %s %s: %r",
+            network,
+            source_address,
+            exc,
+        )
+        return False
+    logger.info(
+        "gas refill sent: %s %s from hot %s to %s (tx %s); " "sweep runs next cycle",
+        amount,
+        native,
+        hot_address,
+        source_address,
+        txid,
+    )
+    return True
 
 
 # GRAM source reserve: covers the network fee (and deploy rent
@@ -219,34 +329,41 @@ async def _eth_candidates(session, wallet, row):
     eth_balance = int(balance_hex, 16)
     token_candidates = []
     eth_candidate = None
+    qualifying = []
+    for coin, contract in ETH_TOKEN_CONTRACTS.items():
+        raw_hex = await _rpc_read(
+            session,
+            "ETH",
+            "eth_call",
+            [
+                {
+                    "to": contract,
+                    "data": "0x70a08231" + address[2:].lower().rjust(64, "0"),
+                },
+                "latest",
+            ],
+        )
+        raw = int(raw_hex, 16)
+        if Decimal(raw) / Decimal(10**6) >= _SWEEP_MIN_ETH_TOKENS[coin]:
+            qualifying.append((coin, raw))
     if eth_balance > 0:
         # Token sweeps need ETH left for gas; checked again at broadcast.
-        for coin, contract in ETH_TOKEN_CONTRACTS.items():
-            raw_hex = await _rpc_read(
-                session,
-                "ETH",
-                "eth_call",
-                [
-                    {
-                        "to": contract,
-                        "data": "0x70a08231" + address[2:].lower().rjust(64, "0"),
-                    },
-                    "latest",
-                ],
-            )
-            raw = int(raw_hex, 16)
-            if Decimal(raw) / Decimal(10**6) >= _SWEEP_MIN_ETH_TOKENS[coin]:
-                token_candidates.append(
-                    (
-                        coin,
-                        "ETH",
-                        address,
-                        idx,
-                        row[0],
-                        Decimal(raw) / Decimal(10**6),
-                        wallet.main_address(coin, "ETH"),
-                    )
+        for coin, raw in qualifying:
+            token_candidates.append(
+                (
+                    coin,
+                    "ETH",
+                    address,
+                    idx,
+                    row[0],
+                    Decimal(raw) / Decimal(10**6),
+                    wallet.main_address(coin, "ETH"),
                 )
+            )
+    elif qualifying:
+        # Tokens sit at a gas-less source: refill dust from the hot
+        # wallet now; the sweep runs on a later cycle once it lands.
+        await _refill_source_gas(session, wallet, "ETH", address, SWEEP_GAS_TOPUP_ETH)
     if Decimal(eth_balance) >= SWEEP_MIN_ETH * 10**18:
         eth_candidate = (
             "ETH",
@@ -268,8 +385,10 @@ async def _bsc_candidate(session, wallet, row):
     BSC. Like GRAM, the destination is the HOT wallet (account 1):
     USDT-BSC withdrawals are paid from there, so the payout float
     stocks itself. The source must also hold BNB for gas; without
-    it the sweep would only fail at broadcast, so the skip is
-    logged at WARNING instead of queueing a doomed row that fails
+    it the sweep would only fail at broadcast. Discovery then
+    refills the source with dust from the hot wallet
+    (_refill_source_gas) and skips this cycle — the sweep runs once
+    the refill lands — instead of queueing a doomed row that fails
     (and notifies) again every cycle.
     """
     _, _, _, address, idx = row
@@ -306,9 +425,11 @@ async def _bsc_candidate(session, wallet, row):
     # A BEP-20 transfer uses ~50k gas; 100k at the current price is
     # a cheap discovery-time bound (broadcast re-estimates exactly).
     if gas_price <= 0 or bnb_balance < 100_000 * gas_price:
-        logger.warning(
-            "BSC sweep skipped for %s: %s USDT at source but only %s BNB "
-            "for gas — send a little BNB to this deposit address",
+        # No gas at the source: the hot wallet refills it with dust
+        # (outcome logged there); the sweep runs on a later cycle.
+        await _refill_source_gas(session, wallet, "BSC", address, SWEEP_GAS_TOPUP_BNB)
+        logger.debug(
+            "BSC sweep deferred for %s: %s USDT, only %s BNB for gas",
             address,
             amount,
             Decimal(bnb_balance) / Decimal(10**18),

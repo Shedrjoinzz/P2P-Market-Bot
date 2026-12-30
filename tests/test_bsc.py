@@ -295,12 +295,48 @@ class BscSweepTests(unittest.IsolatedAsyncioTestCase):
 
         wallet = _FakeWallet()
         row = (42, "USDT", "BSC", SRC, 7)
+        sweep_worker._gas_topup_attempted_at.clear()
         with mock.patch.object(sweep_worker, "_rpc", fake_rpc):
             with self.assertLogs("src.system.sweep_worker", level="WARNING") as logs:
                 cand = await sweep_worker._bsc_candidate(mock.Mock(), wallet, row)
         self.assertIsNone(cand)
         self.assertTrue(any("send a little BNB" in line for line in logs.output))
-        self.assertEqual(wallet.hot_calls, [])
+
+    async def test_bsc_candidate_refills_gas_from_hot_when_source_empty(self):
+        sent = []
+
+        async def fake_rpc(session, method, params, rpc_url=None):
+            if method == "eth_call":
+                return hex(3 * 10**18)
+            if method == "eth_getBalance":
+                # Source empty; hot wallet funded with 0.1 BNB.
+                return hex(0) if params[0] == SRC else hex(10**17)
+            if method == "eth_gasPrice":
+                return hex(10**9)
+            if method == "eth_getTransactionCount":
+                return hex(1)
+            if method == "eth_chainId":
+                return hex(56)
+            if method == "eth_sendRawTransaction":
+                sent.append(params)
+                return hex(512)
+            raise AssertionError(method)
+
+        from src.system import sweep_worker
+
+        sweep_worker._gas_topup_attempted_at.clear()
+        wallet = _FakeWallet()
+        row = (42, "USDT", "BSC", SRC, 7)
+        with mock.patch.object(sweep_worker, "_rpc", fake_rpc):
+            cand = await sweep_worker._bsc_candidate(mock.Mock(), wallet, row)
+        # Deferred this cycle; the refill dust is on its way from hot.
+        self.assertIsNone(cand)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(wallet.hot_calls, [("USDT", "BSC"), ("USDT", "BSC")])
+        # Cooldown: an immediate second discovery sends no more dust.
+        with mock.patch.object(sweep_worker, "_rpc", fake_rpc):
+            await sweep_worker._bsc_candidate(mock.Mock(), wallet, row)
+        self.assertEqual(len(sent), 1)
 
 
 class BscMonitorDispatchTests(unittest.IsolatedAsyncioTestCase):
