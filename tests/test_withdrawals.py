@@ -1291,10 +1291,12 @@ class UiWiringTests(unittest.TestCase):
         async def _get(session, url, headers=None):
             if "runGetMethod" in url:
                 return {"ok": True, "result": {"stack": [["num", "0x5"]]}}
-            return [{"balance": "100000000000", "status": "active"}]
+            return {"accounts": [{"balance": "100000000000", "status": "active"}]}
 
         async def _post(session, url, payload, headers=None):
             posts.append((url, payload))
+            if "runGetMethod" in url:
+                return {"exit_code": 0, "stack": [{"type": "num", "value": "0x5"}]}
             return {"@type": "ok"}
 
         prepared = mock.AsyncMock()
@@ -1303,11 +1305,140 @@ class UiWiringTests(unittest.TestCase):
             mock.patch.object(worker, "_post_json", mock.AsyncMock(side_effect=_post)),
         ):
             txid = asyncio.run(worker._broadcast(None, wallet, w, on_prepared=prepared))
-        self.assertTrue(posts and posts[0][0].endswith("/sendBoc"))
-        boc = base64.b64decode(posts[0][1]["boc"])
+        send_boc = [p for p in posts if p[0].endswith("/sendBoc")]
+        self.assertTrue(send_boc)
+        boc = base64.b64decode(send_boc[0][1]["boc"])
         self.assertTrue(boc.startswith(b"\xb5\xee\x9c\x72"))
         prepared.assert_awaited_once_with(txid)
         self.assertEqual(len(txid), 64)
+
+    def test_ton_account_info_shapes(self):
+        from src.system.withdrawal_worker import _ton_account_info
+
+        acct = {"status": "active", "balance": "5"}
+        self.assertEqual(_ton_account_info({"accounts": [acct]}), acct)
+        self.assertIsNone(_ton_account_info({"accounts": []}))
+        self.assertEqual(_ton_account_info([acct]), acct)
+        self.assertIsNone(_ton_account_info([]))
+        self.assertEqual(_ton_account_info(acct), acct)
+        self.assertIsNone(_ton_account_info(None))
+
+    def test_parse_ton_num_stack_shapes(self):
+        from src.system.withdrawal_worker import _parse_ton_num_stack
+
+        self.assertEqual(_parse_ton_num_stack([{"type": "num", "value": "0x2a"}]), 42)
+        self.assertEqual(_parse_ton_num_stack([["num", "0x5"]]), 5)
+        self.assertEqual(_parse_ton_num_stack([{"type": "num", "value": "7"}]), 7)
+        self.assertEqual(_parse_ton_num_stack([{"type": "num", "value": 3}]), 3)
+        self.assertIsNone(_parse_ton_num_stack([]))
+        self.assertIsNone(_parse_ton_num_stack(None))
+        self.assertIsNone(_parse_ton_num_stack([{"type": "num", "value": "zz"}]))
+
+    def test_ton_seqno_uninitialized_wallet_skips_getmethod(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        get_calls = []
+
+        async def _get(session, url, headers=None):
+            get_calls.append(url)
+            return {"accounts": [{"status": "uninitialized", "balance": "5000000000"}]}
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock()) as post,
+        ):
+            seqno, balance = asyncio.run(
+                worker._ton_seqno_and_balance(None, "UQHotWallet")
+            )
+        self.assertEqual(seqno, 0)
+        self.assertEqual(balance, 5_000_000_000)
+        post.assert_not_called()
+        self.assertFalse(any("runGetMethod" in url for url in get_calls))
+
+    def test_ton_seqno_v3_success_without_v2(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        get_calls = []
+
+        async def _get(session, url, headers=None):
+            get_calls.append(url)
+            return {"accounts": [{"status": "active", "balance": "9000000000"}]}
+
+        async def _post(session, url, payload, headers=None):
+            return {"exit_code": 0, "stack": [{"type": "num", "value": "0x2a"}]}
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock(side_effect=_post)),
+        ):
+            seqno, balance = asyncio.run(
+                worker._ton_seqno_and_balance(None, "UQHotWallet")
+            )
+        self.assertEqual(seqno, 42)
+        self.assertEqual(balance, 9_000_000_000)
+        self.assertFalse(any("api/v2" in url for url in get_calls))
+
+    def test_ton_seqno_v2_fallback_after_v3_error(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        async def _get(session, url, headers=None):
+            if "runGetMethod" in url:
+                return {"ok": True, "result": {"stack": [["num", "0x7"]]}}
+            return {"accounts": [{"status": "active", "balance": "9000000000"}]}
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(
+                worker,
+                "_post_json",
+                mock.AsyncMock(
+                    side_effect=worker.ChainApiError(
+                        "POST https://toncenter.com/api/v3/runGetMethod -> HTTP 429"
+                    )
+                ),
+            ),
+        ):
+            seqno, balance = asyncio.run(
+                worker._ton_seqno_and_balance(None, "UQHotWallet")
+            )
+        self.assertEqual(seqno, 7)
+        self.assertEqual(balance, 9_000_000_000)
+
+    def test_ton_seqno_failure_reports_http_error(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        async def _get(session, url, headers=None):
+            if "runGetMethod" in url:
+                return None  # HTTP error swallowed by _get_json (e.g. 429)
+            return {"accounts": [{"status": "active", "balance": "9000000000"}]}
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(
+                worker,
+                "_post_json",
+                mock.AsyncMock(
+                    side_effect=worker.ChainApiError(
+                        "POST https://toncenter.com/api/v3/runGetMethod -> HTTP 429: {}"
+                    )
+                ),
+            ),
+        ):
+            with self.assertRaises(worker.ChainApiError) as ctx:
+                asyncio.run(worker._ton_seqno_and_balance(None, "UQHotWallet"))
+        self.assertIn("429", str(ctx.exception))
 
     def test_outcome_ton_completed_pending_failed(self):
         import asyncio

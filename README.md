@@ -40,6 +40,7 @@ python main.py
 | `BOT_USERNAME` | Необязательно: запасной юзернейм бота для диплинков, если API недоступен. Обычно не задаётся — юзернейм берётся из Telegram API (`getMe`) по токену |
 | `ADMIN_IDS` | Telegram user id администраторов через запятую (команды листинга `/addcoin`, `/delcoin`, `/coins`); пусто — администраторов нет |
 | `DATABASE_URL` | Строка подключения SQLAlchemy+asyncpg, например `postgresql+asyncpg://postgres:пароль@localhost:5432/p2p_market` |
+| `TONCENTER_API_KEY` | Ключ Toncenter (бесплатно у @tonapibot). Без него анонимный лимит — 1 запрос/сек: чтение seqno GRAM-кошелька и мониторинг TON-депозитов могут упираться в HTTP 429. Рекомендуется задать. |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_DB` / `POSTGRES_PORT` | Используются в `docker-compose.yml`; если `DATABASE_URL` не задан, URL собирается из **всех** частей (значений по умолчанию нет — без полного набора бот упадёт со внятной ошибкой) |
 
 Реальные переменные окружения имеют приоритет над `.env`. Если пароль БД

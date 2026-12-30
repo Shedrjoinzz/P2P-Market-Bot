@@ -31,6 +31,7 @@ import logging
 import time
 from datetime import date
 from decimal import Decimal
+from urllib.parse import quote
 
 import aiohttp
 from aiogram.exceptions import TelegramAPIError
@@ -264,42 +265,113 @@ async def _broadcast_tron_native(session, wallet, w, on_prepared=None, on_fee=No
     return tx["txID"]
 
 
+def _ton_account_info(payload):
+    """Account dict from a Toncenter v3 /accounts payload.
+
+    The v3 shape is ``{"accounts": [...]}``; list and bare-dict
+    shapes are tolerated for robustness against API changes.
+    """
+    if isinstance(payload, dict):
+        accounts = payload.get("accounts")
+        if isinstance(accounts, list):
+            return accounts[0] if accounts else None
+        return payload
+    if isinstance(payload, list):
+        return payload[0] if payload else None
+    return None
+
+
+def _parse_ton_num_stack(stack):
+    """First integer of a get-method stack (v3 objects or v2 pairs)."""
+    if not isinstance(stack, list) or not stack:
+        return None
+    first = stack[0]
+    value = None
+    if isinstance(first, dict):
+        value = first.get("value")
+    elif isinstance(first, (list, tuple)) and len(first) >= 2:
+        value = first[1]
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    try:
+        return int(text, 0)
+    except ValueError:
+        try:
+            return int(text, 16)
+        except ValueError:
+            return None
+
+
+async def _ton_seqno_v3(session, hot):
+    payload = await _post_json(
+        session,
+        "https://toncenter.com/api/v3/runGetMethod",
+        {"address": hot, "method": "seqno", "stack": []},
+        headers=_ton_headers(),
+    )
+    if not isinstance(payload, dict) or payload.get("exit_code") not in (0, None):
+        raise ChainApiError(f"TON v3 seqno failed: {payload!r:.240}")
+    seqno = _parse_ton_num_stack(payload.get("stack"))
+    if seqno is None:
+        raise ChainApiError(f"TON v3 seqno payload has no number: {payload!r:.240}")
+    return seqno
+
+
 async def _ton_seqno_and_balance(session, hot):
     """(seqno, balance_nano|None) of the V4R2 hot wallet.
 
-    Toncenter v2 runGetMethod reads seqno on deployed wallets; an
-    undeployed wallet cannot execute it and is recognised via the
-    v3 account status instead (seqno 0 -> deploy on first send).
+    Status/balance come from Toncenter v3 accounts; an undeployed
+    wallet is recognised there (seqno 0, deploy on first send)
+    without executing get-methods — v2 runGetMethod cannot run on
+    it and anonymous v2 access is rate-limited besides. Deployed
+    wallets read seqno via the v3 runGetMethod, v2 as fallback;
+    failures of both endpoints surface in the raised ChainApiError.
     """
-    data = await _get_json(
-        session,
-        f"https://toncenter.com/api/v2/runGetMethod?address={hot}&method=seqno",
-        headers=_ton_headers(),
+    info = _ton_account_info(
+        await _get_json(
+            session,
+            f"https://toncenter.com/api/v3/accounts?account={quote(hot)}",
+            headers=_ton_headers(),
+        )
     )
-    seqno = None
-    try:
-        seqno = int(data["result"]["stack"][0][1], 16)
-    except (TypeError, KeyError, IndexError, ValueError):
-        seqno = None
+    status = info.get("status") if isinstance(info, dict) else None
     balance = None
-    status = None
-    info = await _get_json(
-        session,
-        f"https://toncenter.com/api/v3/accounts?account={hot}",
-        headers=_ton_headers(),
-    )
-    if isinstance(info, list):
-        info = info[0] if info else None
     if isinstance(info, dict):
-        status = info.get("status")
         try:
             balance = int(info.get("balance") or 0)
         except (TypeError, ValueError):
             balance = None
+    if status == "uninitialized":
+        return 0, balance
+    errors = []
+    try:
+        return await _ton_seqno_v3(session, hot), balance
+    except Exception as exc:  # noqa: BLE001 - v2 fallback needs the reason
+        errors.append(f"v3 runGetMethod: {exc}")
+    data = None
+    seqno = None
+    try:
+        data = await _get_json(
+            session,
+            "https://toncenter.com/api/v2/runGetMethod"
+            f"?address={quote(hot)}&method=seqno",
+            headers=_ton_headers(),
+        )
+        if isinstance(data, dict):
+            result = data.get("result")
+            if isinstance(result, dict):
+                seqno = _parse_ton_num_stack(result.get("stack"))
+    except Exception as exc:  # noqa: BLE001 - reported in the ChainApiError below
+        errors.append(f"v2 runGetMethod: {exc}")
     if seqno is None:
-        if status != "uninitialized":
-            raise ChainApiError(f"could not read TON seqno: {data!r}")
-        seqno = 0
+        raise ChainApiError(
+            "could not read TON seqno ("
+            + "; ".join(errors)
+            + f"); v2 payload: {data!r:.240}"
+        )
     return seqno, balance
 
 
