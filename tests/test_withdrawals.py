@@ -1800,21 +1800,53 @@ class UiWiringTests(unittest.TestCase):
 
         from src.system import deposit_monitor
 
-        async def _run(payload, key="abc"):
+        class _Resp:
+            def __init__(self, status):
+                self.status = status
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class _Session:
+            def __init__(self, status):
+                self.status = status
+                self.headers = "unset"
+
+            def get(self, url, headers=None, timeout=None):
+                self.headers = headers
+                return _Resp(self.status)
+
+        async def _run(status, key="abc"):
+            session = _Session(status)
             with (
                 mock.patch.object(deposit_monitor, "TONCENTER_API_KEY", key),
-                mock.patch.object(
-                    deposit_monitor,
-                    "_get_json",
-                    mock.AsyncMock(return_value=payload),
-                ),
+                mock.patch.object(deposit_monitor, "_ton_key_rejected", False),
             ):
-                return await deposit_monitor.toncenter_key_ok(object())
+                ok = await deposit_monitor.toncenter_key_ok(session)
+                return ok, deposit_monitor._ton_headers(), session.headers
 
-        self.assertTrue(asyncio.run(_run({"ok": True})))
-        self.assertFalse(asyncio.run(_run(None)))
-        # No key configured: anonymous access is fine, no call needed.
-        self.assertTrue(asyncio.run(_run(None, key=None)))
+        # Accepted key: probe sends it, later calls keep sending it.
+        ok, headers, sent = asyncio.run(_run(200))
+        self.assertTrue(ok)
+        self.assertEqual(headers, {"X-API-Key": "abc"})
+        self.assertEqual(sent, {"X-API-Key": "abc"})
+        # Definitive 401: key dropped, calls go anonymous from now on.
+        ok, headers, sent = asyncio.run(_run(401))
+        self.assertFalse(ok)
+        self.assertIsNone(headers)
+        self.assertEqual(sent, {"X-API-Key": "abc"})
+        # Transient failure (5xx): reported, but the key is kept.
+        ok, headers, sent = asyncio.run(_run(500))
+        self.assertFalse(ok)
+        self.assertEqual(headers, {"X-API-Key": "abc"})
+        # No key configured: fine, and no probe request is made.
+        ok, headers, sent = asyncio.run(_run(401, key=None))
+        self.assertTrue(ok)
+        self.assertIsNone(headers)
+        self.assertEqual(sent, "unset")
 
     def test_toncenter_key_cleaning_and_fingerprint(self):
         from unittest import mock

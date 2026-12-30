@@ -382,8 +382,17 @@ def _tron_headers():
     return {"TRON-PRO-API-KEY": TRONGRID_API_KEY} if TRONGRID_API_KEY else None
 
 
+# Set by toncenter_key_ok() when Toncenter answers HTTP 401 for
+# the configured key: the key is then dropped for this process
+# and TON calls go out anonymously (1 RPS) instead of every
+# call failing with 401. Restarting re-probes the key.
+_ton_key_rejected = False
+
+
 def _ton_headers():
-    return {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else None
+    if TONCENTER_API_KEY and not _ton_key_rejected:
+        return {"X-API-Key": TONCENTER_API_KEY}
+    return None
 
 
 def toncenter_key_fingerprint() -> str | None:
@@ -404,21 +413,30 @@ def toncenter_key_fingerprint() -> str | None:
 async def toncenter_key_ok(session) -> bool:
     """True when no key is configured or Toncenter accepts it.
 
-    A wrong/truncated key fails every TON call with HTTP 401
-    ("API key does not exist"), which otherwise surfaces only as
-    endless withdrawal retries — checked once at startup instead.
+    A wrong/truncated/stale key fails every TON call with
+    HTTP 401 ("API key does not exist"), which otherwise
+    surfaces only as endless withdrawal retries — checked
+    once at startup instead. On a definitive 401 the key is
+    marked rejected (see _ton_key_rejected) so later calls
+    fall back to the anonymous tier; transient failures
+    (429/5xx/network) keep the key for the next calls.
     """
+    global _ton_key_rejected
     if not TONCENTER_API_KEY:
         return True
     try:
-        payload = await _get_json(
-            session,
+        async with session.get(
             "https://toncenter.com/api/v3/masterchainInfo",
-            headers=_ton_headers(),
-        )
+            headers={"X-API-Key": TONCENTER_API_KEY},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as response:
+            if response.status == 200:
+                return True
+            if response.status == 401:
+                _ton_key_rejected = True
+            return False
     except Exception:
         return False
-    return payload is not None
 
 
 async def _get_text(session, url, *, headers=None):

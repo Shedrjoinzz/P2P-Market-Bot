@@ -71,16 +71,19 @@ async def on_startup():
         async with aiohttp.ClientSession() as session:
             if not await toncenter_key_ok(session):
                 logger.warning(
-                    "TONCENTER_API_KEY (%s) is set but Toncenter "
-                    "rejects it (HTTP 401: key does not exist): "
-                    "GRAM deposits/withdrawals will fail. Generate "
-                    "a NEW key in @tonapibot, copy it with the copy "
-                    "icon (never retype it), paste it as the single "
-                    "TONCENTER_API_KEY=<key> line in .env, and "
-                    "restart. Verify first with: curl -H "
+                    "TONCENTER_API_KEY (%s) is rejected by "
+                    "Toncenter (HTTP 401: key does not exist); "
+                    "continuing WITHOUT it (anonymous 1 RPS tier) "
+                    "instead of failing every GRAM call. To fix: "
+                    "in @tonapibot open the Mainnet tab first "
+                    "(a key created under Testnet is rejected "
+                    "here), create a key there, copy it with the "
+                    "copy icon, verify with curl -H "
                     '"X-API-Key: <key>"'
                     " https://toncenter.com/api/v3/masterchainInfo "
-                    "must return HTTP 200.",
+                    "(must be HTTP 200), paste it as the single "
+                    "TONCENTER_API_KEY=<key> line in .env, and "
+                    "restart.",
                     toncenter_key_fingerprint(),
                 )
     await set_default_commands(bot, _messages.get("commands", {}))
