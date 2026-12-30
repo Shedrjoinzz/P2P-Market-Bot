@@ -1667,6 +1667,79 @@ class UiWiringTests(unittest.TestCase):
             self.assertFalse(asyncio.run(worker._ton_never_sent(None, wallet, gram)))
         self.assertFalse(asyncio.run(worker._ton_never_sent(None, None, gram)))
 
+    def test_ton_seqno_balance_zero_when_account_absent(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        async def _get(session, url, headers=None):
+            return {"accounts": []}
+
+        async def _post(session, url, payload, headers=None):
+            return {"exit_code": 0, "stack": [{"type": "num", "value": "0x3"}]}
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock(side_effect=_post)),
+        ):
+            seqno, balance = asyncio.run(
+                worker._ton_seqno_and_balance(None, "UQHotWallet")
+            )
+        self.assertEqual(seqno, 3)
+        self.assertEqual(balance, 0)
+
+    def test_ton_seqno_balance_unknown_on_http_failure(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        async def _get(session, url, headers=None):
+            return None  # HTTP error (e.g. 429) inside _get_json
+
+        async def _post(session, url, payload, headers=None):
+            return {"exit_code": 0, "stack": [{"type": "num", "value": "0x2a"}]}
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock(side_effect=_post)),
+        ):
+            seqno, balance = asyncio.run(
+                worker._ton_seqno_and_balance(None, "UQHotWallet")
+            )
+        self.assertEqual(seqno, 42)
+        self.assertIsNone(balance)
+
+    def test_broadcast_ton_unknown_balance_does_not_send(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        wallet = SimpleNamespace(
+            hot_address=lambda coin, network: "UQHotWallet",
+            ton_hot_privkey=lambda: bytes(range(32)),
+        )
+        w = SimpleNamespace(
+            coin="GRAM",
+            network="TON",
+            amount=Decimal("1"),
+            address="UQDoZkmnwRDz4m4Y0NUCrkgI22GGPH9f2kWEKa4sJ6ZfU8IK",
+        )
+        with (
+            mock.patch.object(
+                worker,
+                "_ton_seqno_and_balance",
+                mock.AsyncMock(return_value=(0, None)),
+            ),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock()) as post,
+        ):
+            with self.assertRaises(worker.ChainApiError):
+                asyncio.run(worker._broadcast_ton(None, wallet, w))
+        post.assert_not_called()
+
     def test_outcome_ton_completed_pending_failed(self):
         import asyncio
         from types import SimpleNamespace

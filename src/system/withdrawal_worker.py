@@ -354,15 +354,16 @@ async def _ton_seqno_and_balance(session, hot):
     wallets read seqno via the v3 runGetMethod, v2 as fallback;
     a runGetMethod exit_code of -13 (Toncenter's "not deployed")
     also means seqno 0. Failures of both endpoints surface in
-    the raised ChainApiError.
+    the raised ChainApiError. Balance is None only when the
+    accounts lookup itself failed (e.g. HTTP 429); a valid
+    response without the account means a zero balance.
     """
-    info = _ton_account_info(
-        await _get_json(
-            session,
-            f"https://toncenter.com/api/v3/accounts?account={quote(hot)}",
-            headers=_ton_headers(),
-        )
+    info_payload = await _get_json(
+        session,
+        f"https://toncenter.com/api/v3/accounts?account={quote(hot)}",
+        headers=_ton_headers(),
     )
+    info = _ton_account_info(info_payload)
     status = info.get("status") if isinstance(info, dict) else None
     balance = None
     if isinstance(info, dict):
@@ -370,6 +371,11 @@ async def _ton_seqno_and_balance(session, hot):
             balance = int(info.get("balance") or 0)
         except (TypeError, ValueError):
             balance = None
+    elif info_payload is not None:
+        # Valid accounts response without this account: the
+        # balance is zero (None stays reserved for lookups
+        # that failed outright, e.g. HTTP 429).
+        balance = 0
     if status == "uninitialized":
         return 0, balance
     errors = []
@@ -449,7 +455,19 @@ async def _broadcast_ton(session, wallet, w, on_prepared=None, on_fee=None):
     seed = wallet.ton_hot_privkey()
     seqno, balance = await _ton_seqno_and_balance(session, hot)
     amount_nano = int(w.amount * 10**9)
-    if balance is not None and balance < amount_nano + 20_000_000:
+    if balance is None:
+        # Accounts lookup failed (typically HTTP 429 without an
+        # API key): sending blind risks liteserver rejections
+        # against an unfunded wallet — retry next cycle.
+        raise ChainApiError("could not read TON hot wallet balance")
+    logger.warning(
+        "GRAM hot wallet %s: seqno=%s balance=%s nano (need >= %s)",
+        hot,
+        seqno,
+        balance,
+        amount_nano + 20_000_000,
+    )
+    if balance < amount_nano + 20_000_000:
         raise chain_signing.InsufficientFunds("hot TON balance too low")
     boc, msg_hash = chain_signing.build_ton_wallet_transfer(
         seed, hot, w.address, amount_nano, seqno, int(time.time()) + 300
