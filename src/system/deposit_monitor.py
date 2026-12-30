@@ -647,6 +647,13 @@ async def _process_eth(session, id_user, address, head_number):
     transfers = await _get_json(
         session, base + "/token-transfers?page_size=50&type=ERC-20"
     )
+    if transfers is None:
+        logger.warning(
+            "ETH token deposit fetch failed for %s (Blockscout API); "
+            "retrying next cycle",
+            address,
+        )
+        return
     for coin, contract in ETH_TOKEN_CONTRACTS.items():
         for txid, amount, block in parse_erc20_incoming(transfers, address, contract):
             if not txid:
@@ -674,6 +681,17 @@ async def _process_bsc(session, id_user, address, head_number):
     transfers = await _get_json(
         session, base + "/token-transfers?page_size=50&type=ERC-20"
     )
+    if transfers is None:
+        # Blockscout BSC is a separate indexer from BscScan and
+        # can lag or rate-limit (non-200 -> None in _get_json):
+        # deposits then stall silently, so make it visible.
+        # The next cycle rescans from page 1, so once the API
+        # answers again the transfer is picked up and credited.
+        logger.warning(
+            "BSC deposit fetch failed for %s (Blockscout API); " "retrying next cycle",
+            address,
+        )
+        return
     for coin, contract in BSC_TOKEN_CONTRACTS.items():
         for txid, amount, block in parse_erc20_incoming(transfers, address, contract):
             if not txid:
@@ -711,6 +729,12 @@ async def _cycle(session):
         eth_head = await _eth_head_number(session)
     if "BSC" in networks:
         bsc_head = await _eth_head_number(session, BSC_RPC_URL)
+        if bsc_head is None:
+            logger.warning(
+                "BSC head unavailable via BSC_RPC_URL (%s); "
+                "BSC deposits will not credit until it recovers",
+                BSC_RPC_URL,
+            )
 
     semaphore = asyncio.Semaphore(_CONCURRENCY)
 

@@ -295,6 +295,17 @@ class BscMonitorDispatchTests(unittest.IsolatedAsyncioTestCase):
         record.assert_awaited_once_with(TXID, "BSC", "USDT", SRC, 42, Decimal("7"))
         self.assertEqual(credited, [99])
 
+    async def test_process_bsc_fetch_failure_warns_and_skips(self):
+        async def fake_get(session, url):
+            return None
+
+        with mock.patch.object(deposit_monitor, "_get_json", fake_get):
+            with self.assertLogs("src.system.deposit_monitor", level="WARNING") as logs:
+                await deposit_monitor._process_bsc(
+                    mock.Mock(), 42, SRC, head_number=200
+                )
+        self.assertTrue(any("BSC deposit fetch failed" in line for line in logs.output))
+
     async def test_process_bsc_waits_for_confirmations(self):
         async def fake_get(session, url):
             return {
