@@ -39,7 +39,6 @@ from src.handlers.user.security import (
 from src.settings.config import (
     WITHDRAW_DAILY_MAX,
     WITHDRAW_DECIMALS,
-    WITHDRAW_FEES,
     WITHDRAW_MAX_PER_TX,
     WITHDRAW_MIN,
     WITHDRAWALS_ENABLED,
@@ -82,10 +81,10 @@ async def _balance_of(user_id, coin) -> Decimal | None:
     return Decimal(str(balance or 0))
 
 
-def _min_total(coin, network):
+async def _min_total(coin, network):
     """Smallest debit (minimum + flat fee) a route can be attempted with."""
     minimum = WITHDRAW_MIN.get(coin)
-    fee = WITHDRAW_FEES.get((coin, network))
+    fee = await DExecute.get_withdraw_fee(coin, network)
     if minimum is None or fee is None:
         return None
     return minimum + fee
@@ -189,8 +188,9 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
         # amount/address steps. (Per-route check happens again at
         # network selection for multi-network coins.)
         balance = await _balance_of(callback.from_user.id, coin)
+        route_totals = [await _min_total(coin, n) for n in networks]
         cheapest_total = min(
-            (t for t in (_min_total(coin, n) for n in networks) if t is not None),
+            (t for t in route_totals if t is not None),
             default=None,
         )
         if (
@@ -208,11 +208,12 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
             await state.update_data(
                 coin=coin, network=networks[0], amount=None, address=None
             )
+            fee = await DExecute.get_withdraw_fee(coin, networks[0])
             text = _text(
                 "withdraw_enter_amount",
                 lang_code,
                 min=str(WITHDRAW_MIN.get(coin, "")),
-                fee=_fmt(WITHDRAW_FEES[(coin, networks[0])]),
+                fee=_fmt(fee if fee is not None else Decimal(0)),
                 coin=coin,
             )
             await callback.message.edit_text(text, reply_markup=_back_markup())
@@ -233,7 +234,7 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
                 callback.from_user.id, callback.from_user.language_code
             )
             balance = await _balance_of(callback.from_user.id, coin)
-            total = _min_total(coin, network)
+            total = await _min_total(coin, network)
             if balance is not None and total is not None and balance < total:
                 await callback.answer(
                     _text("withdraw_insufficient", lang_code, total=_fmt(total)),
@@ -244,11 +245,12 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
             await state.update_data(
                 coin=coin, network=network, amount=None, address=None
             )
+            fee = await DExecute.get_withdraw_fee(coin, network)
             text = _text(
                 "withdraw_enter_amount",
                 lang_code,
                 min=str(WITHDRAW_MIN.get(coin, "")),
-                fee=_fmt(WITHDRAW_FEES[(coin, network)]),
+                fee=_fmt(fee if fee is not None else Decimal(0)),
                 coin=coin,
             )
             await callback.message.edit_text(text, reply_markup=_back_markup())
@@ -265,8 +267,8 @@ async def withdraw_entry(callback: types.CallbackQuery, state: FSMContext):
         coin, network = data.get("coin"), data.get("network")
         amount = data.get("amount")
         address = data.get("address")
-        fee = WITHDRAW_FEES.get((coin, network))
-        if not fee or amount is None or not address:
+        fee = await DExecute.get_withdraw_fee(coin, network)
+        if fee is None or amount is None or not address:
             await callback.answer(_text("withdraw_expired", lang_code), show_alert=True)
             return
         wid = await DExecute.create_withdrawal(
@@ -325,7 +327,7 @@ async def withdraw_amount(message: types.Message, state: FSMContext):
         return
     data = await state.get_data()
     coin, network = data.get("coin"), data.get("network")
-    fee = WITHDRAW_FEES.get((coin, network))
+    fee = await DExecute.get_withdraw_fee(coin, network)
     amount = _parse_withdraw_amount(message.text)
     minimum = WITHDRAW_MIN.get(coin)
     if (
@@ -402,7 +404,7 @@ async def withdraw_address(message: types.Message, state: FSMContext):
     data = await state.get_data()
     coin, network = data.get("coin"), data.get("network")
     amount = data.get("amount")
-    fee = WITHDRAW_FEES.get((coin, network))
+    fee = await DExecute.get_withdraw_fee(coin, network)
     address = (message.text or "").strip()
     if (
         not network
@@ -489,7 +491,7 @@ async def withdraw_password(message: types.Message, state: FSMContext):
     coin, network = data.get("coin"), data.get("network")
     amount = data.get("amount")
     address = data.get("address")
-    fee = WITHDRAW_FEES.get((coin, network))
+    fee = await DExecute.get_withdraw_fee(coin, network)
     if user is not None and pin_gate_required(user):
         locked_minutes = password_lock_minutes_left(
             getattr(user, "withdraw_password_locked_until", None)

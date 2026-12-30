@@ -3,8 +3,10 @@
 Root asks for a section (Wallet / P2P Market), mirroring the
 reference bots. Everything shown is read from the live sources:
 
-- wallet: ``WITHDRAW_FEES`` / ``WITHDRAW_MIN`` from config and the
-  routes in ``coin_registry`` (deposits currently have no minimum);
+- wallet: effective ``WITHDRAW_FEES`` (admin-panel override from
+  bot_settings when set, else the config value) and ``WITHDRAW_MIN``
+  from config, routes in ``coin_registry`` (deposits currently
+  have no minimum);
 - P2P: commission percents from config (0 until order-flow charging
   exists), the fiat ad-volume range from ``filters.limits`` for the
   user's bot currency, and the optional admin-set maximum ad volume
@@ -86,7 +88,9 @@ async def _p2p_coins() -> list:
 
 
 async def _wallet_view_text(lang_code, coin, network) -> str:
-    fee = WITHDRAW_FEES[(coin, network)]
+    fee = await DExecute.get_withdraw_fee(coin, network)
+    if fee is None:
+        fee = WITHDRAW_FEES.get((coin, network), Decimal(0))
     minimum = WITHDRAW_MIN[coin]
     lines = [
         _text(

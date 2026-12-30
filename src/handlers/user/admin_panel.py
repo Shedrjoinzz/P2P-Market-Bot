@@ -10,6 +10,7 @@ import asyncio
 import logging
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+import aiohttp
 from aiogram import F, exceptions, types
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
@@ -28,8 +29,9 @@ from src.handlers.user.admin import (
     _lang_code_for,
     _parse_symbol,
 )
+from src.settings.config import WITHDRAW_FEES
 from src.states.state import fsm_data
-from src.system import coin_registry
+from src.system import coin_registry, hot_balances, wallet_hd
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,8 @@ class AdminPanel(StatesGroup):
     limit_sell = State()
     broadcast_text = State()
     broadcast_confirm = State()
+    fee_value = State()
+    hot_min_value = State()
 
 
 def _msgs(lang_code: str) -> dict:
@@ -197,28 +201,90 @@ async def _limits_view(lang_code: str):
 
 
 async def _wallets_view(lang_code: str):
+    """Hot wallets list: one button per network with its live balance."""
     messages = _msgs(lang_code)
-    from src.system import wallet_hd as _whd
-
-    wallet = _whd.get_wallet()
+    wallet = wallet_hd.get_wallet()
     if wallet is None:
         key = (
             "admin_wallet_invalid"
-            if _whd.wallet_status() == _whd.WALLET_INVALID
+            if wallet_hd.wallet_status() == wallet_hd.WALLET_INVALID
             else "admin_wallet_not_configured"
         )
-        text = messages[key]
+        return messages[key], _markup([_back_row(lang_code)])
+    async with aiohttp.ClientSession() as session:
+        balances = await hot_balances.get_all_hot_balances(session, wallet)
+    rows = []
+    for network in hot_balances.HOT_NETWORKS:
+        balance = balances.get(network)
+        threshold = await DExecute.get_hot_min_balance(network)
+        low = (
+            balance is not None
+            and threshold is not None
+            and balance["native"] < threshold
+        )
+        coins = ", ".join(hot_balances.HOT_NETWORK_COINS[network])
+        amount = (
+            "—"
+            if balance is None
+            else f"{_fmt_num(balance['native'])} {balance['native_coin']}"
+        )
+        sign = "⚠️ " if low else ""
+        rows.append([_btn(f"{sign}{network} ({coins}): {amount}", f"ap_hot:{network}")])
+    rows.append(_back_row(lang_code))
+    return messages["admin_hot_title"], _markup(rows)
+
+
+async def _hot_wallet_view(lang_code: str, network: str, wallet):
+    """One hot wallet: funding/main addresses, balance, alert threshold."""
+    messages = _msgs(lang_code)
+    buttons = _btns(lang_code)
+    coins = hot_balances.HOT_NETWORK_COINS[network]
+    async with aiohttp.ClientSession() as session:
+        balance = await hot_balances.get_hot_balance(session, wallet, network)
+    threshold = await DExecute.get_hot_min_balance(network)
+    lines = [
+        f"👛 {network} ({', '.join(coins)})",
+        "",
+        messages["admin_hot_funding"],
+        f"<code>{wallet.hot_address(coins[0], network)}</code>",
+        messages["admin_hot_main"],
+        f"<code>{wallet.main_address(coins[0], network)}</code>",
+        "",
+    ]
+    low = False
+    if balance is None:
+        lines.append(messages["admin_hot_balance_unknown"])
     else:
-        hot = "\n".join(
-            f"{coin}/{network}: <code>{wallet.hot_address(coin, network)}</code>"
-            for coin, network in coin_registry.WALLET_ROUTES
+        lines.append(
+            messages["admin_hot_balance"].format(
+                amount=_fmt_num(balance["native"]), coin=balance["native_coin"]
+            )
         )
-        main = "\n".join(
-            f"{coin}/{network}: <code>{wallet.main_address(coin, network)}</code>"
-            for coin, network in coin_registry.WALLET_ROUTES
+        for coin, amount in balance["extra"].items():
+            lines.append(
+                messages["admin_hot_balance"].format(amount=_fmt_num(amount), coin=coin)
+            )
+        low = threshold is not None and balance["native"] < threshold
+    if threshold is not None:
+        lines.append(
+            messages["admin_hot_min_line"].format(
+                amount=_fmt_num(threshold), coin=hot_balances.HOT_NATIVE_COIN[network]
+            )
         )
-        text = f"{messages['hot_wallet_title']}\n{hot}\n\n{messages['main_wallet_title']}\n{main}"
-    return text, _markup([_back_row(lang_code)])
+    else:
+        lines.append(messages["admin_hot_min_unset"])
+    if low:
+        lines.append(messages["admin_hot_low"])
+    rows = [
+        [_btn(buttons["admin_btn_refresh"], f"ap_hot:{network}")],
+        [_btn(buttons["admin_btn_hot_min"], f"ap_hotmin:{network}")],
+    ]
+    if threshold is not None:
+        rows.append(
+            [_btn(buttons["admin_btn_hot_min_reset"], f"ap_hotmin_reset:{network}")]
+        )
+    rows.append([_btn(buttons["back"], "ap_wallets")])
+    return "\n".join(lines), _markup(rows)
 
 
 def _fmt_num(value) -> str:
@@ -385,6 +451,90 @@ async def panel_wallets(call: types.CallbackQuery):
     await call.answer()
 
 
+@router.callback_query(F.data.startswith("ap_hot:"))
+async def panel_hot_wallet(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    network = call.data.split(":", 1)[1]
+    if network not in hot_balances.HOT_NETWORKS:
+        await call.answer()
+        return
+    wallet = wallet_hd.get_wallet()
+    if wallet is None:
+        text, markup = await _wallets_view(lang_code)
+    else:
+        text, markup = await _hot_wallet_view(lang_code, network, wallet)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_hotmin_reset:"))
+async def panel_hot_min_reset(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    network = call.data.split(":", 1)[1]
+    if network not in hot_balances.HOT_NETWORKS:
+        await call.answer()
+        return
+    await DExecute.set_hot_min_balance(network, None)
+    wallet = wallet_hd.get_wallet()
+    if wallet is None:
+        text, markup = await _wallets_view(lang_code)
+    else:
+        text, markup = await _hot_wallet_view(lang_code, network, wallet)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_hotmin:"))
+async def panel_hot_min_prompt(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    network = call.data.split(":", 1)[1]
+    if network not in hot_balances.HOT_NETWORKS:
+        await call.answer()
+        return
+    await state.update_data(hot_network=network)
+    await state.set_state(AdminPanel.hot_min_value.state)
+    prompt = _msgs(lang_code)["admin_hot_min_prompt"].format(
+        network=network, coin=hot_balances.HOT_NATIVE_COIN[network]
+    )
+    await _render(call, prompt, _cancel_markup(lang_code))
+    await call.answer()
+
+
+@router.message(StateFilter(AdminPanel.hot_min_value.state))
+async def panel_hot_min_value(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    data = await state.get_data()
+    network = data.get("hot_network", "")
+    value = _parse_non_negative(message)
+    if value is None or network not in hot_balances.HOT_NETWORKS:
+        return await message.answer(
+            _msgs(lang_code)["admin_fee_invalid"],
+            reply_markup=_cancel_markup(lang_code),
+        )
+    await state.clear()
+    await DExecute.set_hot_min_balance(network, value or None)
+    logger.info(
+        "Admin %s set hot min balance for %s: %s",
+        message.from_user.id,
+        network,
+        value,
+    )
+    wallet = wallet_hd.get_wallet()
+    if wallet is None:
+        text, markup = await _wallets_view(lang_code)
+    else:
+        text, markup = await _hot_wallet_view(lang_code, network, wallet)
+    await message.answer(text, reply_markup=markup)
+
+
 @router.callback_query(F.data == "ap_withdrawals")
 async def panel_withdrawals(call: types.CallbackQuery):
     lang_code = await _guard(call)
@@ -406,6 +556,7 @@ async def _settings_view(lang_code: str):
     sign = "🟢" if enabled else "🔘"
     rows = [
         [_btn(f"{sign} { _btns(lang_code)['admin_btn_captcha']}", "ap_captcha_toggle")],
+        [_btn(_btns(lang_code)["admin_btn_fees"], "ap_fees")],
         _back_row(lang_code),
     ]
     return text, _markup(rows)
@@ -431,6 +582,119 @@ async def panel_captcha_toggle(call: types.CallbackQuery):
     text, markup = await _settings_view(lang_code)
     await _render(call, text, markup)
     await call.answer()
+
+
+async def _fees_view(lang_code: str):
+    """Withdrawal fee per route; ✏️ marks an admin-panel override."""
+    messages = _msgs(lang_code)
+    buttons = _btns(lang_code)
+    rows = []
+    for coin, network in WITHDRAW_FEES:
+        fee = await DExecute.get_withdraw_fee(coin, network)
+        override = await DExecute.get_withdraw_fee_override(coin, network)
+        marker = " ✏️" if override is not None else ""
+        amount = _fmt_num(fee if fee is not None else Decimal(0))
+        rows.append(
+            [
+                _btn(
+                    f"{coin}/{network}: {amount} {coin}{marker}",
+                    f"ap_fee:{coin}:{network}",
+                )
+            ]
+        )
+    rows.append([_btn(buttons["back"], "ap_settings")])
+    return messages["admin_fees_title"], _markup(rows)
+
+
+async def _fee_view(lang_code: str, coin: str, network: str):
+    messages = _msgs(lang_code)
+    buttons = _btns(lang_code)
+    fee = await DExecute.get_withdraw_fee(coin, network)
+    override = await DExecute.get_withdraw_fee_override(coin, network)
+    default = WITHDRAW_FEES.get((coin, network), Decimal(0))
+    source_key = (
+        "admin_fee_source_admin" if override is not None else "admin_fee_source_config"
+    )
+    text = messages["admin_fee_view"].format(
+        coin=coin,
+        network=network,
+        fee=_fmt_num(fee if fee is not None else Decimal(0)),
+        source=messages[source_key],
+        default=_fmt_num(default),
+    )
+    rows = [[_btn(buttons["admin_btn_fee_set"], f"ap_fee_set:{coin}:{network}")]]
+    if override is not None:
+        rows.append(
+            [_btn(buttons["admin_btn_fee_reset"], f"ap_fee_reset:{coin}:{network}")]
+        )
+    rows.append([_btn(buttons["back"], "ap_fees")])
+    return text, _markup(rows)
+
+
+@router.callback_query(F.data == "ap_fees")
+async def panel_fees(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    text, markup = await _fees_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_fee"))
+async def panel_fee_action(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    data = call.data or ""
+    parts = data.split(":")
+    if len(parts) != 3 or (parts[1], parts[2]) not in WITHDRAW_FEES:
+        await call.answer()
+        return
+    coin, network = parts[1], parts[2]
+    if data.startswith("ap_fee_set:"):
+        await state.update_data(fee_coin=coin, fee_network=network)
+        await state.set_state(AdminPanel.fee_value.state)
+        prompt = _msgs(lang_code)["admin_fee_set_prompt"].format(
+            coin=coin,
+            network=network,
+            default=_fmt_num(WITHDRAW_FEES[(coin, network)]),
+        )
+        await _render(call, prompt, _cancel_markup(lang_code))
+    elif data.startswith("ap_fee_reset:"):
+        await DExecute.clear_withdraw_fee_override(coin, network)
+        text, markup = await _fee_view(lang_code, coin, network)
+        await _render(call, text, markup)
+    else:  # ap_fee:{coin}:{network} — detail page
+        text, markup = await _fee_view(lang_code, coin, network)
+        await _render(call, text, markup)
+    await call.answer()
+
+
+@router.message(StateFilter(AdminPanel.fee_value.state))
+async def panel_fee_value(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    data = await state.get_data()
+    coin, network = data.get("fee_coin", ""), data.get("fee_network", "")
+    value = _parse_non_negative(message)
+    if value is None or (coin, network) not in WITHDRAW_FEES:
+        return await message.answer(
+            _msgs(lang_code)["admin_fee_invalid"],
+            reply_markup=_cancel_markup(lang_code),
+        )
+    await state.clear()
+    await DExecute.set_withdraw_fee_override(coin, network, value)
+    logger.info(
+        "Admin %s set withdraw fee %s/%s = %s",
+        message.from_user.id,
+        coin,
+        network,
+        value,
+    )
+    text, markup = await _fee_view(lang_code, coin, network)
+    await message.answer(text, reply_markup=markup)
 
 
 # ---------------------------------------------------------------- coins
@@ -733,6 +997,15 @@ def _parse_positive(message: types.Message) -> Decimal | None:
     except InvalidOperation:
         return None
     return value if value > 0 else None
+
+
+def _parse_non_negative(message: types.Message) -> Decimal | None:
+    """Like _parse_positive but 0 is allowed (free fee / alert off)."""
+    try:
+        value = Decimal((message.text or "").replace(" ", "").strip().replace(",", "."))
+    except InvalidOperation:
+        return None
+    return value if value >= 0 else None
 
 
 @router.message(StateFilter(AdminPanel.limit_buy.state))
