@@ -354,6 +354,23 @@ class BscMonitorDispatchTests(unittest.IsolatedAsyncioTestCase):
         got = deposit_monitor._parse_transfer_logs(logs, "USDT", 18, SRC)
         self.assertEqual(got, [("USDT", f"{TXID}:0", Decimal("3"), 100)])
 
+    async def test_log_scan_halves_chunk_on_range_rejection(self):
+        async def fake_get_logs(
+            session, network, contract, address, from_block, to_block
+        ):
+            if to_block - from_block + 1 > 1000:
+                return None, "range too large"
+            return [], ""
+
+        deposit_monitor._log_scan_cursors.clear()
+        with mock.patch.object(deposit_monitor, "_eth_get_logs", fake_get_logs):
+            got = await deposit_monitor._token_items_via_logs(
+                mock.Mock(), "BSC", "USDT", USDT_BSC_CONTRACT, SRC, 10000
+            )
+        self.assertEqual(got, [])
+        key = ("BSC", USDT_BSC_CONTRACT.lower(), SRC.lower())
+        self.assertEqual(deposit_monitor._log_scan_cursors[key], 10000)
+
     async def test_bsc_fallback_via_logs_credits_when_blockscout_down(self):
         async def fake_get(session, url):
             return None

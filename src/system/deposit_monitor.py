@@ -647,7 +647,8 @@ _TRANSFER_TOPIC = (
     .update(b"Transfer(address,address,uint256)")
     .hexdigest()
 )
-_LOG_CHUNK_BLOCKS = 5000
+_LOG_CHUNK_BLOCKS = 2000
+_LOG_MIN_CHUNK_BLOCKS = 250
 _LOG_LOOKBACK_BLOCKS = {"ETH": 20000, "BSC": 60000}
 _log_scan_cursors: dict = {}
 
@@ -730,28 +731,15 @@ async def _eth_get_logs_once(session, rpc_url, contract, address, from_block, to
 
 
 async def _eth_get_logs(session, network, contract, address, from_block, to_block):
-    """Transfer logs in a range, trying each RPC endpoint in turn.
-
-    None only when every endpoint rejected the chunk; the reason
-    is logged at WARNING (once per failed chunk) so the operator
-    console shows the node's own error instead of silence.
-    """
+    """(logs|None, last-error) for a range, trying each endpoint in turn."""
     error = "no RPC endpoints configured"
     for rpc_url in _log_rpc_urls(network):
         logs, error = await _eth_get_logs_once(
             session, rpc_url, contract, address, from_block, to_block
         )
         if logs is not None:
-            return logs
-    logger.warning(
-        "eth_getLogs failed for %s %s blocks %s-%s: %s",
-        network,
-        address,
-        from_block,
-        to_block,
-        error,
-    )
-    return None
+            return logs, ""
+    return None, error
 
 
 async def _token_items_via_logs(session, network, coin, contract, address, head_number):
@@ -767,10 +755,27 @@ async def _token_items_via_logs(session, network, coin, contract, address, head_
         start = cursor + 1
     items = []
     block = start
+    chunk = _LOG_CHUNK_BLOCKS
     while block <= head_number:
-        end = min(head_number, block + _LOG_CHUNK_BLOCKS - 1)
-        logs = await _eth_get_logs(session, network, contract, address, block, end)
+        end = min(head_number, block + chunk - 1)
+        logs, error = await _eth_get_logs(
+            session, network, contract, address, block, end
+        )
         if logs is None:
+            # Public endpoints cap eth_getLogs ranges (and the
+            # cap varies): halve the range and retry the same
+            # block instead of abandoning the whole scan.
+            if chunk > _LOG_MIN_CHUNK_BLOCKS:
+                chunk = max(_LOG_MIN_CHUNK_BLOCKS, chunk // 2)
+                continue
+            logger.warning(
+                "eth_getLogs failed for %s %s blocks %s-%s: %s",
+                network,
+                address,
+                block,
+                end,
+                error,
+            )
             return None
         items.extend(_parse_transfer_logs(logs, coin, decimals, address))
         block = end + 1
