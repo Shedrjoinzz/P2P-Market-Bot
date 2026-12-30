@@ -85,6 +85,15 @@ class _TonUndeployed(Exception):
     """
 
 
+class BroadcastRejected(ChainApiError):
+    """Chain API definitively rejected the request (HTTP 4xx).
+
+    The signed payload was NOT accepted for broadcast, so a
+    txid recorded pre-send must be cleared to allow a re-send
+    on the next cycle instead of tracking a phantom tx.
+    """
+
+
 async def _post_json(session, url, payload, headers=None):
     async with session.post(
         url,
@@ -94,7 +103,10 @@ async def _post_json(session, url, payload, headers=None):
     ) as response:
         data = await response.json(content_type=None)
         if response.status != 200:
-            raise ChainApiError(f"POST {url} -> HTTP {response.status}: {data}")
+            error_type = (
+                BroadcastRejected if 400 <= response.status < 500 else ChainApiError
+            )
+            raise error_type(f"POST {url} -> HTTP {response.status}: {data}")
         return data
 
 
@@ -404,6 +416,31 @@ async def _ton_seqno_and_balance(session, hot):
     return seqno, balance
 
 
+async def _ton_never_sent(session, wallet, w) -> bool:
+    """True when a recorded TON txid provably never executed.
+
+    Conclusive case only: the hot wallet is still undeployed
+    (seqno 0) — an executed send would have deployed it. Recovers
+    rows whose pre-send txid was recorded but whose broadcast was
+    rejected before the rejection-clearing existed (e.g. the v3
+    sendBoc 405 incident).
+    """
+    if wallet is None or w.coin != "GRAM" or w.network != "TON":
+        return False
+    try:
+        seqno, _balance = await _ton_seqno_and_balance(
+            session, wallet.hot_address("GRAM", "TON")
+        )
+    except Exception:
+        logger.debug(
+            "withdrawal %s: TON never-sent check failed",
+            getattr(w, "id", "?"),
+            exc_info=True,
+        )
+        return False
+    return seqno == 0
+
+
 async def _broadcast_ton(session, wallet, w, on_prepared=None, on_fee=None):
     # Native GRAM from the V4R2 hot wallet (chain_signing builder).
     # on_fee unused: _outcome_ton records the mined tx fee from the
@@ -421,7 +458,7 @@ async def _broadcast_ton(session, wallet, w, on_prepared=None, on_fee=None):
         await on_prepared(msg_hash)
     await _post_json(
         session,
-        "https://toncenter.com/api/v3/sendBoc",
+        "https://toncenter.com/api/v2/sendBoc",
         {"boc": base64.b64encode(boc).decode()},
         headers=_ton_headers(),
     )
@@ -728,12 +765,24 @@ async def _fail_and_notify(w, reason):
 
 async def _process_processing(session, wallet, w):
     if w.txid:
-        # A previous cycle persisted the txid but died before the
-        # broadcast mark (crash between send and mark). Re-sending
-        # could pay out twice -- only track this transaction now.
-        await DExecute.mark_withdrawal_broadcast(w.id, w.txid)
-        await _process_broadcast(session, w, wallet)
-        return
+        if await _ton_never_sent(session, wallet, w):
+            # The recorded txid provably never executed (TON
+            # wallet still undeployed): forget it and re-send
+            # below instead of tracking a phantom transaction.
+            logger.warning(
+                "withdrawal %s: recorded txid was never broadcast "
+                "(TON wallet still undeployed); clearing to re-send",
+                w.id,
+            )
+            await DExecute.clear_withdrawal_txid(w.id)
+        else:
+            # A previous cycle persisted the txid but died before
+            # the broadcast mark (crash between send and mark).
+            # Re-sending could pay out twice -- only track this
+            # transaction now.
+            await DExecute.mark_withdrawal_broadcast(w.id, w.txid)
+            await _process_broadcast(session, w, wallet)
+            return
 
     async def _record_txid(txid):
         if not await DExecute.record_withdrawal_txid(w.id, txid):
@@ -748,6 +797,17 @@ async def _process_processing(session, wallet, w):
         )
     except chain_signing.InsufficientFunds as exc:
         await _fail_and_notify(w, f"insufficient hot funds: {exc}")
+        return
+    except BroadcastRejected as exc:
+        # Definitive HTTP 4xx: the payload was not accepted, so
+        # the pre-send txid must not strand the row in tracking.
+        await DExecute.clear_withdrawal_txid(w.id)
+        if w.date < date.today():
+            await _fail_and_notify(w, f"stuck unbroadcast: {exc!r}")
+        else:
+            logger.warning(
+                "withdrawal %s broadcast rejected (retry later): %r", w.id, exc
+            )
         return
     except Exception as exc:
         if w.date < date.today():

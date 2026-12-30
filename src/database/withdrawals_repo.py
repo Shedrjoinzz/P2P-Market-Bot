@@ -126,6 +126,37 @@ class WithdrawalsRepo:
                 await session.aclose()
 
     @staticmethod
+    async def clear_withdrawal_txid(withdrawal_id: int) -> bool:
+        """Forget a pre-send txid whose broadcast was definitively rejected.
+
+        Only while still ``processing``. The worker calls this when
+        the chain API answered HTTP 4xx (the signed payload was not
+        accepted for broadcast) or, for TON, when the wallet is
+        provably still undeployed — in both cases the recorded txid
+        was never sent, and leaving it would strand the withdrawal
+        in confirmation tracking. Clearing lets the next cycle
+        re-broadcast; the double-payout guard is untouched because
+        the message demonstrably never executed.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                flipped = await session.execute(
+                    update(Models.Withdrawals)
+                    .where(
+                        Models.Withdrawals.id == withdrawal_id,
+                        Models.Withdrawals.status == "processing",
+                    )
+                    .values(txid=None)
+                )
+                if flipped.rowcount != 1:
+                    return False
+                await session.commit()
+                return True
+            finally:
+                await session.aclose()
+
+    @staticmethod
     async def sum_withdrawals_today(id_user: int, coin: str):
         """Sum of withdrawal amounts created today (fees excluded).
 

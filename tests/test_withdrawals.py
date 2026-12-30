@@ -568,6 +568,109 @@ class WithdrawalRepoTests(AsyncDbTestCase):
         # Recovery marked it broadcast and tracked it to completion.
         self.assertEqual(await DExecute.select_pending_withdrawals(), [])
 
+    async def test_clear_withdrawal_txid_only_while_processing(self):
+        from src.database.dbase import DExecute
+
+        await self._seed()
+        await self._set_balance("10", user=USER_ID, crypto="GRAM")
+        wid = await DExecute.create_withdrawal(
+            USER_ID,
+            "GRAM",
+            "TON",
+            "UQDoZkmnwRDz4m4Y0NUCrkgI22GGPH9f2kWEKa4sJ6ZfU8IK",
+            Decimal("1"),
+            Decimal("0.05"),
+        )
+        self.assertIsNotNone(wid)
+        self.assertTrue(await DExecute.record_withdrawal_txid(wid, "prepared"))
+        self.assertTrue(await DExecute.clear_withdrawal_txid(wid))
+        rows = await DExecute.select_pending_withdrawals()
+        self.assertIsNone(rows[0].txid)
+        # After the broadcast mark, clearing is refused.
+        self.assertTrue(await DExecute.record_withdrawal_txid(wid, "prepared2"))
+        self.assertTrue(await DExecute.mark_withdrawal_broadcast(wid, "prepared2"))
+        self.assertFalse(await DExecute.clear_withdrawal_txid(wid))
+
+    async def test_process_processing_recovers_never_sent_ton_txid(self):
+        # A pre-send txid was recorded but the broadcast was rejected
+        # (the v3 sendBoc 405 incident): the wallet is still
+        # undeployed, so the worker clears the txid and re-broadcasts
+        # instead of tracking a transaction that never existed.
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.database.dbase import DExecute
+        from src.system import withdrawal_worker as worker
+
+        await self._seed()
+        await self._set_balance("10", user=USER_ID, crypto="GRAM")
+        wid = await DExecute.create_withdrawal(
+            USER_ID,
+            "GRAM",
+            "TON",
+            "UQDoZkmnwRDz4m4Y0NUCrkgI22GGPH9f2kWEKa4sJ6ZfU8IK",
+            Decimal("1"),
+            Decimal("0.05"),
+        )
+        self.assertTrue(await DExecute.record_withdrawal_txid(wid, "never-sent"))
+        w = (await DExecute.select_pending_withdrawals())[0]
+
+        async def fake_broadcast(session, wallet, w, on_prepared=None, on_fee=None):
+            await on_prepared("resent-tx")
+            return "resent-tx"
+
+        wallet = SimpleNamespace(hot_address=lambda c, n: "UQHot")
+        with (
+            mock.patch.object(
+                worker, "_ton_never_sent", mock.AsyncMock(return_value=True)
+            ),
+            mock.patch.object(worker, "_broadcast", fake_broadcast),
+            mock.patch.object(worker, "_notify", mock.AsyncMock()),
+        ):
+            await worker._process_processing(None, wallet, w)
+        rows = await DExecute.select_pending_withdrawals()
+        self.assertEqual(rows[0].txid, "resent-tx")
+        self.assertEqual(rows[0].status, "broadcast")
+
+    async def test_process_processing_clears_txid_on_broadcast_rejected(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.database.dbase import DExecute
+        from src.system import withdrawal_worker as worker
+
+        await self._seed()
+        await self._set_balance("10", user=USER_ID, crypto="GRAM")
+        wid = await DExecute.create_withdrawal(
+            USER_ID,
+            "GRAM",
+            "TON",
+            "UQDoZkmnwRDz4m4Y0NUCrkgI22GGPH9f2kWEKa4sJ6ZfU8IK",
+            Decimal("1"),
+            Decimal("0.05"),
+        )
+        self.assertIsNotNone(wid)
+        w = (await DExecute.select_pending_withdrawals())[0]
+
+        async def rejecting_broadcast(
+            session, wallet, w, on_prepared=None, on_fee=None
+        ):
+            await on_prepared("rejected-tx")
+            raise worker.BroadcastRejected(
+                "POST https://toncenter.com/api/v2/sendBoc -> HTTP 405: {}"
+            )
+
+        with (
+            mock.patch.object(worker, "_broadcast", rejecting_broadcast),
+            mock.patch.object(worker, "_notify", mock.AsyncMock()),
+            mock.patch.object(worker, "_fail_and_notify", mock.AsyncMock()) as fail,
+        ):
+            await worker._process_processing(None, SimpleNamespace(), w)
+        fail.assert_not_awaited()
+        rows = await DExecute.select_pending_withdrawals()
+        self.assertEqual(rows[0].status, "processing")
+        self.assertIsNone(rows[0].txid)
+
     async def test_network_fee_recording_and_stats(self):
         from src.database.dbase import DExecute
 
@@ -1307,6 +1410,8 @@ class UiWiringTests(unittest.TestCase):
             txid = asyncio.run(worker._broadcast(None, wallet, w, on_prepared=prepared))
         send_boc = [p for p in posts if p[0].endswith("/sendBoc")]
         self.assertTrue(send_boc)
+        # sendBoc exists only on Toncenter API v2 (v3 has none).
+        self.assertEqual(send_boc[0][0], "https://toncenter.com/api/v2/sendBoc")
         boc = base64.b64decode(send_boc[0][1]["boc"])
         self.assertTrue(boc.startswith(b"\xb5\xee\x9c\x72"))
         prepared.assert_awaited_once_with(txid)
@@ -1503,6 +1608,64 @@ class UiWiringTests(unittest.TestCase):
             with self.assertRaises(worker.ChainApiError) as ctx:
                 asyncio.run(worker._ton_seqno_and_balance(None, "UQHotWallet"))
         self.assertIn("429", str(ctx.exception))
+
+    def test_post_json_4xx_is_definitive_rejection(self):
+        import asyncio
+
+        from src.system import withdrawal_worker as worker
+
+        class _Resp:
+            def __init__(self, status):
+                self.status = status
+
+            async def json(self, content_type=None):
+                return {"error": "x"}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class _Session:
+            def __init__(self, status):
+                self._status = status
+
+            def post(self, url, json=None, headers=None, timeout=None):
+                return _Resp(self._status)
+
+        with self.assertRaises(worker.BroadcastRejected):
+            asyncio.run(worker._post_json(_Session(405), "https://example.com", {}))
+        with self.assertRaises(worker.ChainApiError) as ctx:
+            asyncio.run(worker._post_json(_Session(500), "https://example.com", {}))
+        self.assertNotIsInstance(ctx.exception, worker.BroadcastRejected)
+
+    def test_ton_never_sent_only_when_seqno_zero(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        wallet = SimpleNamespace(hot_address=lambda c, n: "UQHot")
+        gram = SimpleNamespace(coin="GRAM", network="TON")
+        btc = SimpleNamespace(coin="BTC", network="BTC")
+        with mock.patch.object(
+            worker, "_ton_seqno_and_balance", mock.AsyncMock(return_value=(0, 5))
+        ):
+            self.assertTrue(asyncio.run(worker._ton_never_sent(None, wallet, gram)))
+            self.assertFalse(asyncio.run(worker._ton_never_sent(None, wallet, btc)))
+        with mock.patch.object(
+            worker, "_ton_seqno_and_balance", mock.AsyncMock(return_value=(7, 5))
+        ):
+            self.assertFalse(asyncio.run(worker._ton_never_sent(None, wallet, gram)))
+        with mock.patch.object(
+            worker,
+            "_ton_seqno_and_balance",
+            mock.AsyncMock(side_effect=worker.ChainApiError("boom")),
+        ):
+            self.assertFalse(asyncio.run(worker._ton_never_sent(None, wallet, gram)))
+        self.assertFalse(asyncio.run(worker._ton_never_sent(None, None, gram)))
 
     def test_outcome_ton_completed_pending_failed(self):
         import asyncio
