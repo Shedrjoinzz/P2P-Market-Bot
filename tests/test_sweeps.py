@@ -384,8 +384,23 @@ class TonSweepTests(unittest.IsolatedAsyncioTestCase):
             "get_ton_balance",
             mock.AsyncMock(return_value=Decimal("0.5")),
         ):
-            cand = await sweep_worker._ton_candidate(None, self.wallet, row)
+            with self.assertLogs("src.system.sweep_worker", level="INFO") as logs:
+                cand = await sweep_worker._ton_candidate(None, self.wallet, row)
         self.assertIsNone(cand)
+        self.assertTrue(any("below minimum" in line for line in logs.output))
+
+    async def test_ton_candidate_unreadable_balance_logs_warning(self):
+        addr = self.wallet.address("GRAM", "TON", 0)
+        row = (42, "GRAM", "TON", addr, 0)
+        with mock.patch.object(
+            sweep_worker,
+            "get_ton_balance",
+            mock.AsyncMock(return_value=None),
+        ):
+            with self.assertLogs("src.system.sweep_worker", level="WARNING") as logs:
+                cand = await sweep_worker._ton_candidate(None, self.wallet, row)
+        self.assertIsNone(cand)
+        self.assertTrue(any("could not be read" in line for line in logs.output))
 
     async def test_ton_broadcast_sends_to_hot_via_v2_sendboc(self):
         import base64

@@ -460,6 +460,20 @@ async def _ton_candidate(session, wallet, row):
     balance = await get_ton_balance(session, address)
     amount = _ton_sweep_amount(balance)
     if amount is None:
+        if balance is None:
+            logger.warning(
+                "GRAM sweep skipped for %s: balance could not be read", address
+            )
+        elif balance > 0:
+            logger.info(
+                "GRAM sweep skipped for %s: %s GRAM at source, sweepable "
+                "%s below minimum %s (reserve %s)",
+                address,
+                balance,
+                balance - _TON_SWEEP_RESERVE,
+                SWEEP_MIN_GRAM,
+                _TON_SWEEP_RESERVE,
+            )
         return None
     return (
         "GRAM",
@@ -528,6 +542,9 @@ async def _discover_and_create(session, wallet):
                 address,
                 id_user,
             )
+    logger.info(
+        "sweep discovery done: %s addresses scanned, %s queued", len(seen), queued
+    )
     return queued
 
 
