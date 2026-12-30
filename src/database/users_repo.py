@@ -64,6 +64,10 @@ def normalize_p2p_username(value) -> str | None:
     return candidate if _P2P_USERNAME_RE.match(candidate) else None
 
 
+_WITHDRAW_PASSWORD_MAX_ATTEMPTS = 3
+_WITHDRAW_PASSWORD_LOCK_MINUTES = 30
+
+
 class UsersRepo:
     """See module docstring; methods are plain functions on the class (called via the DExecute facade)."""
 
@@ -108,6 +112,11 @@ class UsersRepo:
                         getattr(user, "p2p_username", None),
                         getattr(user, "last_seen", None),
                         bool(getattr(user, "wallet_show_zero_balances", False)),
+                        getattr(user, "withdraw_password_hash", None),
+                        bool(getattr(user, "withdraw_password_required", True)),
+                        int(getattr(user, "withdraw_password_attempts", 0) or 0),
+                        getattr(user, "withdraw_password_locked_until", None),
+                        bool(getattr(user, "wallet_hide_balances", False)),
                     )
             finally:
                 await session.aclose()
@@ -535,6 +544,148 @@ class UsersRepo:
                     update(Models.Users)
                     .where(Models.Users.id_user == id_user)
                     .values(wallet_show_zero_balances=bool(show_zero_balances))
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def update_wallet_hide_balances(id_user: int, hide_balances: bool) -> bool:
+        """Persist the wallet balance-hiding preference (blur mode)."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(wallet_hide_balances=bool(hide_balances))
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def set_withdraw_password_hash(id_user: int, password_hash: str) -> bool:
+        """Store a new withdrawal password hash and arm the gate.
+
+        Setting a password always enables the requirement and
+        clears any failure counter / lockout.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(
+                        withdraw_password_hash=password_hash,
+                        withdraw_password_required=True,
+                        withdraw_password_attempts=0,
+                        withdraw_password_locked_until=None,
+                    )
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def clear_withdraw_password(id_user: int) -> bool:
+        """Remove the withdrawal password, disarm the gate, clear lockout.
+
+        Used by the owner's remove flow and the admin /resetpin reset.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(
+                        withdraw_password_hash=None,
+                        withdraw_password_required=False,
+                        withdraw_password_attempts=0,
+                        withdraw_password_locked_until=None,
+                    )
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def set_withdraw_password_required(id_user: int, required: bool) -> bool:
+        """Arm/disarm the withdrawal password gate (hash must exist)."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(withdraw_password_required=bool(required))
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def record_withdraw_password_failure(id_user: int):
+        """Count a wrong password entry; lock after too many failures.
+
+        Returns ``(locked_until, attempts_left)``: on the
+        ``_WITHDRAW_PASSWORD_MAX_ATTEMPTS``-th consecutive failure the
+        counter resets and ``locked_until`` is set ~30 minutes out.
+        Unknown user -> ``(None, 0)``.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users).where(Models.Users.id_user == id_user)
+                )
+                user = result.scalar_one_or_none()
+                if user is None:
+                    return None, 0
+                attempts = int(getattr(user, "withdraw_password_attempts", 0) or 0) + 1
+                if attempts >= _WITHDRAW_PASSWORD_MAX_ATTEMPTS:
+                    locked_until = datetime.now(timezone.utc) + timedelta(
+                        minutes=_WITHDRAW_PASSWORD_LOCK_MINUTES
+                    )
+                    await session.execute(
+                        update(Models.Users)
+                        .where(Models.Users.id_user == id_user)
+                        .values(
+                            withdraw_password_attempts=0,
+                            withdraw_password_locked_until=locked_until,
+                        )
+                    )
+                    await session.commit()
+                    return locked_until, 0
+                await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(withdraw_password_attempts=attempts)
+                )
+                await session.commit()
+                return None, _WITHDRAW_PASSWORD_MAX_ATTEMPTS - attempts
+            finally:
+                await session.aclose()
+
+    async def record_withdraw_password_success(id_user: int) -> bool:
+        """Reset the failure counter after a correct password entry."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(
+                        withdraw_password_attempts=0,
+                        withdraw_password_locked_until=None,
+                    )
                 )
                 changed = result.rowcount == 1
                 await session.commit()

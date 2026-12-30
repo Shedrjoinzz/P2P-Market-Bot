@@ -39,6 +39,11 @@ class UserInfo(NamedTuple):
     p2p_username: str | None = None
     last_seen: datetime | None = None
     wallet_show_zero_balances: bool = False
+    withdraw_password_hash: str | None = None
+    withdraw_password_required: bool = True
+    withdraw_password_attempts: int = 0
+    withdraw_password_locked_until: datetime | None = None
+    wallet_hide_balances: bool = False
 
 
 class BanInfo(NamedTuple):
@@ -324,6 +329,25 @@ class Models:
         # every listed coin including zero balances. Persisted on the
         # user row so later wallet visits keep the chosen mode.
         wallet_show_zero_balances = Column(
+            Boolean, nullable=False, default=False, server_default="0"
+        )
+        # Optional password gating crypto withdrawals (salted
+        # PBKDF2 hash, migration 0022). NULL = no password set;
+        # ``withdraw_password_required`` arms the gate. The
+        # failure counter + lock timestamp throttle guessing:
+        # 3 wrong entries lock password entry for 30 minutes
+        # (shared by the withdraw gate and the settings flows).
+        withdraw_password_hash = Column(Text, nullable=True)
+        withdraw_password_required = Column(
+            Boolean, nullable=False, default=True, server_default="1"
+        )
+        withdraw_password_attempts = Column(
+            Integer, nullable=False, default=0, server_default="0"
+        )
+        withdraw_password_locked_until = Column(DateTime(timezone=True), nullable=True)
+        # Wallet privacy (migration 0022): blur amounts on the
+        # wallet screen instead of showing them.
+        wallet_hide_balances = Column(
             Boolean, nullable=False, default=False, server_default="0"
         )
 

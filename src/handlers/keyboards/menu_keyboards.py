@@ -37,6 +37,50 @@ async def back_to_menu(lang_code):
     return inline_markup.build()
 
 
+async def security_menu_keyboard(lang_code, has_password=False):
+    """Settings -> Security buttons.
+
+    Password actions depend on whether a password is set; the
+    require-on-withdrawal toggle only shows with a password (it
+    would be meaningless without one). The blur toggle and the
+    back button always show; current states are in the screen text.
+    """
+    inline_markup = _MarkupBuilder()
+    buttons = _messages["button"][lang_code]
+    if has_password:
+        change_btn = InlineKeyboardButton(
+            text=buttons["security_change_password_btn"],
+            callback_data="security_change_password",
+        )
+        remove_btn = InlineKeyboardButton(
+            text=buttons["security_remove_password_btn"],
+            callback_data="security_remove_password",
+        )
+        toggle_required_btn = InlineKeyboardButton(
+            text=buttons["security_toggle_required_btn"],
+            callback_data="security_toggle_required",
+        )
+        inline_markup.add(change_btn, remove_btn)
+        inline_markup.add(toggle_required_btn)
+    else:
+        inline_markup.add(
+            InlineKeyboardButton(
+                text=buttons["security_set_password_btn"],
+                callback_data="security_set_password",
+            )
+        )
+    inline_markup.add(
+        InlineKeyboardButton(
+            text=buttons["security_toggle_blur_btn"],
+            callback_data="security_toggle_blur",
+        )
+    )
+    inline_markup.add(
+        InlineKeyboardButton(text=buttons["back"], callback_data="setting")
+    )
+    return inline_markup.build()
+
+
 async def setting_menu(lang_code, currencu, timezone_name=None):
     inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
@@ -71,7 +115,11 @@ async def setting_menu(lang_code, currencu, timezone_name=None):
         text=_messages["button"][lang_code]["fees_btn"],
         callback_data="fees_menu",
     )
-    inline_markup.add(in1, in_notifications, in2, in_timezone, in_fees)
+    in_security = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["security_btn"],
+        callback_data="security_menu",
+    )
+    inline_markup.add(in1, in_notifications, in2, in_timezone, in_fees, in_security)
     inline_markup.add(in3)
     inline_markup.add(in4)
     inline_markup.add(in5)

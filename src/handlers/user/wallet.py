@@ -50,10 +50,16 @@ def _fmt_amount(value) -> str:
     return format(dec.normalize(), "f")
 
 
-def build_wallet_rows(currency, balances, listing, rates, active_only=False) -> str:
+def build_wallet_rows(
+    currency, balances, listing, rates, active_only=False, hide_balances=False
+) -> str:
     """Wallet body: one linked line per listed coin (amount plus the
     fiat equivalent in the user's local currency when priced) and a
     BTC-denominated portfolio total when anything is priced.
+
+    ``hide_balances`` replaces every amount with dots (the wallet
+    privacy mode); fiat equivalents and the portfolio total are
+    hidden along with the amounts.
 
     ``active_only`` hides coins without a positive balance (the compact
     wallet mode); the list is then empty when nothing is held.
@@ -80,6 +86,9 @@ def build_wallet_rows(currency, balances, listing, rates, active_only=False) -> 
         label = (
             f'<a href="{site}">{html.escape(name)}</a>' if site else html.escape(name)
         )
+        if hide_balances:
+            lines.append(f"🪙 {label}: •••••• {coin}")
+            continue
         line = f"🪙 {label}: {_fmt_amount(amount)} {coin}"
         if amount > 0:
             price = coin_price_in_fiat(coin, currency, rates)
@@ -115,7 +124,12 @@ async def _show_wallet(call: types.CallbackQuery, user):
 
     rows = (
         build_wallet_rows(
-            user.currency, balances, listing, rates, active_only=not show_zero
+            user.currency,
+            balances,
+            listing,
+            rates,
+            active_only=not show_zero,
+            hide_balances=bool(getattr(user, "wallet_hide_balances", False)),
         )
         if listing
         else ""

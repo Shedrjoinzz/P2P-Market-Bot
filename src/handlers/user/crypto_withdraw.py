@@ -2,7 +2,8 @@
 
 Flow: 🪙 Wallet -> Withdraw (`withdraw_` callback) -> coin (+network
 for multi-network coins) -> amount -> destination address ->
-confirmation -> the worker broadcasts from the hot wallet.
+password (when armed in Settings -> Security) -> confirmation ->
+the worker broadcasts from the hot wallet.
 
 Feature-gated by WITHDRAWALS_ENABLED. The balance is debited at
 request creation (amount + flat fee) in one transaction; the worker
@@ -17,6 +18,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database.checks_repo import verify_check_password
 from src.database.dbase import DExecute
 from src.database.model import normalize_lang_code
 from src.filters.filter import (
@@ -27,6 +29,12 @@ from src.filters.filter import (
 from src.handlers.keyboards.inline_keyboards import (
     withdraw_coins_keyboard,
     withdraw_networks_keyboard,
+)
+from src.handlers.user.security import (
+    mark_pin_verified,
+    password_lock_minutes_left,
+    pin_gate_required,
+    pin_verified_recently,
 )
 from src.settings.config import (
     WITHDRAW_DAILY_MAX,
@@ -407,6 +415,32 @@ async def withdraw_address(message: types.Message, state: FSMContext):
         )
         return
     await state.update_data(address=address)
+    user = await DExecute.select_user_all_info(message.from_user.id)
+    if (
+        user is not None
+        and pin_gate_required(user)
+        and not pin_verified_recently(message.from_user.id)
+    ):
+        locked_minutes = password_lock_minutes_left(
+            getattr(user, "withdraw_password_locked_until", None)
+        )
+        if locked_minutes:
+            await state.clear()
+            await message.answer(
+                _text("withdraw_password_locked", lang_code, minutes=locked_minutes)
+            )
+            return
+        await state.set_state(Withdraw.password)
+        await message.answer(_text("withdraw_password_prompt", lang_code))
+        return
+    await _show_withdraw_confirm(
+        message, lang_code, coin, network, amount, fee, address
+    )
+
+
+async def _show_withdraw_confirm(
+    message, lang_code, coin, network, amount, fee, address
+):
     await message.answer(
         _text(
             "withdraw_confirm_text",
@@ -420,6 +454,86 @@ async def withdraw_address(message: types.Message, state: FSMContext):
         ),
         reply_markup=_confirm_markup(lang_code),
     )
+
+
+@router.message(StateFilter(Withdraw.password))
+async def withdraw_password(message: types.Message, state: FSMContext):
+    """Password step of the withdraw flow (Settings -> Security).
+
+    Reached only when the user armed the gate and the grace window
+    expired. A correct entry records the success, opens the grace
+    window and shows the confirmation screen; wrong entries are
+    counted (3rd locks password entry for 30 minutes and abandons
+    the withdrawal).
+    """
+    lang_code = await _lang_code(
+        message.from_user.id, getattr(message.from_user, "language_code", None)
+    )
+    if (message.text or "").startswith("/"):
+        await state.clear()
+        await message.answer(
+            _text("withdraw_select_coin", lang_code),
+            reply_markup=await withdraw_coins_keyboard(lang_code, message.from_user.id),
+        )
+        return
+    try:
+        await message.delete()
+    except Exception:
+        logger.debug("could not delete withdraw password message", exc_info=True)
+    candidate = (message.text or "").strip()
+    if not candidate:
+        await message.answer(_text("withdraw_password_prompt", lang_code))
+        return
+    user = await DExecute.select_user_all_info(message.from_user.id)
+    data = await state.get_data()
+    coin, network = data.get("coin"), data.get("network")
+    amount = data.get("amount")
+    address = data.get("address")
+    fee = WITHDRAW_FEES.get((coin, network))
+    if user is not None and pin_gate_required(user):
+        locked_minutes = password_lock_minutes_left(
+            getattr(user, "withdraw_password_locked_until", None)
+        )
+        if locked_minutes:
+            await state.clear()
+            await message.answer(
+                _text("withdraw_password_locked", lang_code, minutes=locked_minutes)
+            )
+            return
+        if verify_check_password(
+            candidate, getattr(user, "withdraw_password_hash", None)
+        ):
+            await DExecute.record_withdraw_password_success(message.from_user.id)
+            mark_pin_verified(message.from_user.id)
+            await state.set_state(Withdraw.address)
+            if fee is not None and amount is not None and address:
+                await _show_withdraw_confirm(
+                    message, lang_code, coin, network, amount, fee, address
+                )
+            return
+        locked_until, attempts_left = await DExecute.record_withdraw_password_failure(
+            message.from_user.id
+        )
+        if locked_until is not None:
+            await state.clear()
+            await message.answer(
+                _text(
+                    "withdraw_password_locked",
+                    lang_code,
+                    minutes=password_lock_minutes_left(locked_until),
+                )
+            )
+            return
+        await message.answer(
+            _text("withdraw_password_wrong", lang_code, left=attempts_left)
+        )
+        return
+    # Password removed/disabled mid-flow: continue to confirmation.
+    await state.set_state(Withdraw.address)
+    if fee is not None and amount is not None and address:
+        await _show_withdraw_confirm(
+            message, lang_code, coin, network, amount, fee, address
+        )
 
 
 def _confirm_markup(lang_code: str):

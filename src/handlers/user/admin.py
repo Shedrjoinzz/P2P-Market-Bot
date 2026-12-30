@@ -5,6 +5,7 @@ else is silently ignored):
   /addcoin <SYMBOL>  - validate on Binance and list the coin (or re-enable)
   /delcoin <SYMBOL>  - delist (status=False; prices/ads stop using it)
   /coins             - list every coin with its status
+  /resetpin <user_id> - reset a user's withdrawal password + lockout
   /disputes          - list disputed orders; buttons release escrow to
                        the buyer or refund the reservation to the seller
 
@@ -144,6 +145,44 @@ async def call_hotwallet(message: types.Message):
             f"{coin}/{network}: <code>{wallet.hot_address(coin, network)}</code>"
         )
     await message.answer("\n".join(lines))
+
+
+@router.message(Command("resetpin"))
+async def call_resetpin(message: types.Message):
+    """Reset a user's withdrawal password (admin only).
+
+    Clears the hash, the failure counter and any lockout, and
+    notifies the user (in their language) so they can set a new
+    password in Settings -> Security.
+    """
+    if not _is_admin(message.from_user.id):
+        logger.debug("resetpin from non-admin %s ignored", message.from_user.id)
+        return
+    messages = await _messages_for(message.from_user.id)
+    parts = (message.text or "").split()
+    target_id = None
+    if len(parts) == 2:
+        try:
+            target_id = int(parts[1])
+        except ValueError:
+            target_id = None
+    if target_id is None:
+        await message.answer(messages["resetpin_usage"])
+        return
+    if not await DExecute.clear_withdraw_password(target_id):
+        await message.answer(messages["resetpin_user_not_found"].format(user=target_id))
+        return
+    from src.handlers.user.security import forget_pin_verified
+
+    forget_pin_verified(target_id)
+    target_messages = await _messages_for(target_id)
+    try:
+        await message.bot.send_message(
+            target_id, target_messages["security_password_removed_notice"]
+        )
+    except Exception:
+        logger.debug("resetpin notice to %s failed", target_id, exc_info=True)
+    await message.answer(messages["resetpin_done"].format(user=target_id))
 
 
 @router.message(Command("mainwallet"))
