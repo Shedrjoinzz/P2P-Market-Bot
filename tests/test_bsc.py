@@ -254,6 +254,54 @@ class BscSweepTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(estimate["to"], USDT_BSC_CONTRACT)
         self.assertEqual(estimate["from"], SRC)
 
+    async def test_bsc_candidate_targets_hot_and_uses_low_minimum(self):
+        async def fake_rpc(session, method, params, rpc_url=None):
+            if method == "eth_call":
+                # 3 USDT: below the 50 USDT TRON/ETH sweep minimum,
+                # above the cheap-gas BSC minimum.
+                return hex(3 * 10**18)
+            if method == "eth_getBalance":
+                return hex(10**16)  # 0.01 BNB for gas
+            if method == "eth_gasPrice":
+                return hex(10**9)
+            raise AssertionError(method)
+
+        from src.system import sweep_worker
+
+        wallet = _FakeWallet()
+        row = (42, "USDT", "BSC", SRC, 7)
+        with mock.patch.object(sweep_worker, "_rpc", fake_rpc):
+            cand = await sweep_worker._bsc_candidate(mock.Mock(), wallet, row)
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand[0], "USDT")
+        self.assertEqual(cand[1], "BSC")
+        self.assertEqual(cand[5], Decimal("3"))
+        # Like GRAM, USDT-BSC sweeps stock the HOT payout wallet.
+        self.assertEqual(cand[6], HOT)
+        self.assertEqual(wallet.hot_calls, [("USDT", "BSC")])
+        self.assertEqual(wallet.main_calls, [])
+
+    async def test_bsc_candidate_skipped_without_bnb_for_gas(self):
+        async def fake_rpc(session, method, params, rpc_url=None):
+            if method == "eth_call":
+                return hex(3 * 10**18)
+            if method == "eth_getBalance":
+                return hex(0)
+            if method == "eth_gasPrice":
+                return hex(10**9)
+            raise AssertionError(method)
+
+        from src.system import sweep_worker
+
+        wallet = _FakeWallet()
+        row = (42, "USDT", "BSC", SRC, 7)
+        with mock.patch.object(sweep_worker, "_rpc", fake_rpc):
+            with self.assertLogs("src.system.sweep_worker", level="WARNING") as logs:
+                cand = await sweep_worker._bsc_candidate(mock.Mock(), wallet, row)
+        self.assertIsNone(cand)
+        self.assertTrue(any("send a little BNB" in line for line in logs.output))
+        self.assertEqual(wallet.hot_calls, [])
+
 
 class BscMonitorDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_process_bsc_uses_blockscout_and_credits(self):

@@ -29,6 +29,7 @@ from src.settings.config import (
     SWEEP_MIN_TRX,
     SWEEP_MIN_USDC,
     SWEEP_MIN_USDT,
+    SWEEP_MIN_USDT_BSC,
     SWEEP_MIN_XAUT,
     SWEEPS_ENABLED,
 )
@@ -222,6 +223,7 @@ class SweepConfigTests(unittest.TestCase):
         self.assertFalse(SWEEPS_ENABLED)  # env unset in the test process
         self.assertEqual(SWEEP_MIN_BTC, Decimal("0.001"))
         self.assertEqual(SWEEP_MIN_USDT, Decimal("50"))
+        self.assertEqual(SWEEP_MIN_USDT_BSC, Decimal("1"))
         self.assertEqual(SWEEP_MIN_ETH, Decimal("0.02"))
         self.assertEqual(SWEEP_MIN_LTC, Decimal("0.1"))
         self.assertEqual(SWEEP_MIN_TRX, Decimal("10"))

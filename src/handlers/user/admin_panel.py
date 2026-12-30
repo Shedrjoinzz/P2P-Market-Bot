@@ -497,9 +497,10 @@ async def panel_sweep_now(call: types.CallbackQuery):
         return
     await call.answer()
     async with aiohttp.ClientSession() as session:
-        await sweep_worker._cycle(session)
+        stats = await sweep_worker._cycle(session)
     text, markup = await _wallets_view(lang_code)
-    await _render(call, text, markup)
+    summary = _msgs(lang_code)["admin_sweep_now_done"].format(**stats)
+    await _render(call, text + "\n\n" + summary, markup)
 
 
 @router.callback_query(F.data.startswith("ap_hot:"))

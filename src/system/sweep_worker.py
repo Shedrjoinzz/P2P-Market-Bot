@@ -9,6 +9,9 @@ the same Ethereum address so the ETH is still there to pay gas.
 GRAM is the exception: TON deposits sweep straight to the HOT
 wallet (account 1) instead of the main one, because withdrawals
 are paid from there — the payout float stocks itself.
+USDT on BSC follows the same rule (sweeps to the BSC hot
+wallet) and, because BSC gas is negligible, uses the far
+lower SWEEP_MIN_USDT_BSC minimum instead of SWEEP_MIN_USDT.
 
 Failures are row-terminal only: funds stay at the source address and
 the next discovery cycle retries once conditions allow (e.g. the
@@ -38,6 +41,7 @@ from src.settings.config import (
     SWEEP_MIN_TRX,
     SWEEP_MIN_USDC,
     SWEEP_MIN_USDT,
+    SWEEP_MIN_USDT_BSC,
     SWEEP_MIN_XAUT,
     WITHDRAW_DECIMALS,
 )
@@ -237,11 +241,16 @@ async def _eth_candidates(session, wallet, row):
 
 
 async def _bsc_candidate(session, wallet, row):
-    """USDT/BSC candidate: balanceOf above the USDT sweep minimum.
+    """USDT/BSC candidate: balanceOf above the BSC sweep minimum.
 
     BSC shares the Ethereum derivation (same addresses/keys), so
-    the source key is user_privkey("BSC", idx) and the destination
-    is the main wallet — balances themselves live on BSC.
+    the source key is user_privkey("BSC", idx) — balances live on
+    BSC. Like GRAM, the destination is the HOT wallet (account 1):
+    USDT-BSC withdrawals are paid from there, so the payout float
+    stocks itself. The source must also hold BNB for gas; without
+    it the sweep would only fail at broadcast, so the skip is
+    logged at WARNING instead of queueing a doomed row that fails
+    (and notifies) again every cycle.
     """
     _, _, _, address, idx = row
     contract = BSC_TOKEN_CONTRACTS["USDT"]
@@ -259,7 +268,31 @@ async def _bsc_candidate(session, wallet, row):
     )
     decimals = WITHDRAW_DECIMALS[("USDT", "BSC")]
     amount = Decimal(int(raw_hex, 16)) / (Decimal(10) ** decimals)
-    if amount < SWEEP_MIN_USDT:
+    if amount <= 0:
+        return None
+    if amount < SWEEP_MIN_USDT_BSC:
+        logger.info(
+            "BSC sweep skipped for %s: %s USDT below sweep minimum %s",
+            address,
+            amount,
+            SWEEP_MIN_USDT_BSC,
+        )
+        return None
+    bnb_balance = int(
+        await _rpc(session, "eth_getBalance", [address, "latest"], BSC_RPC_URL),
+        16,
+    )
+    gas_price = int(await _rpc(session, "eth_gasPrice", [], BSC_RPC_URL), 16)
+    # A BEP-20 transfer uses ~50k gas; 100k at the current price is
+    # a cheap discovery-time bound (broadcast re-estimates exactly).
+    if gas_price <= 0 or bnb_balance < 100_000 * gas_price:
+        logger.warning(
+            "BSC sweep skipped for %s: %s USDT at source but only %s BNB "
+            "for gas — send a little BNB to this deposit address",
+            address,
+            amount,
+            Decimal(bnb_balance) / Decimal(10**18),
+        )
         return None
     return (
         "USDT",
@@ -268,7 +301,7 @@ async def _bsc_candidate(session, wallet, row):
         idx,
         row[0],
         amount,
-        wallet.main_address("USDT", "BSC"),
+        wallet.hot_address("USDT", "BSC"),
     )
 
 
@@ -337,13 +370,15 @@ async def _discover_and_create(session, wallet):
                 if cand:
                     candidates.append(cand)
         except Exception:
-            logger.debug("sweep discovery failed for %s", address, exc_info=True)
+            logger.warning("sweep discovery failed for %s", address, exc_info=True)
+    queued = 0
     for cand in candidates + native_candidates:
         coin, network, address, idx, id_user, amount, dest = cand
         sweep_id = await DExecute.create_sweep(
             coin, network, address, idx, id_user, dest, amount
         )
         if sweep_id is not None:
+            queued += 1
             logger.info(
                 "sweep %s queued: %s %s from %s (user %s)",
                 sweep_id,
@@ -352,6 +387,7 @@ async def _discover_and_create(session, wallet):
                 address,
                 id_user,
             )
+    return queued
 
 
 # -- broadcasts ---------------------------------------------------------------------
@@ -592,7 +628,7 @@ async def _broadcast_ton(session, wallet, s):
 
 
 async def _broadcast_bsc(session, wallet, s):
-    """Sweep a BEP20 token on BNB Smart Chain to the main wallet."""
+    """Sweep a BEP20 token on BNB Smart Chain to the hot wallet."""
     priv = wallet.user_privkey("BSC", s.from_index)
     source = s.from_address
     nonce = int(
@@ -706,19 +742,22 @@ async def _fail_and_notify(s, reason):
 
 
 async def _process_processing(session, wallet, s):
+    """Broadcast one queued sweep; returns broadcast|failed|retry|already."""
     try:
         txid = await _broadcast(session, wallet, s)
     except chain_signing.InsufficientFunds as exc:
         await _fail_and_notify(s, f"insufficient source funds: {exc}")
-        return
+        return "failed"
     except Exception as exc:
         if s.date < date.today():
             await _fail_and_notify(s, f"stuck unbroadcast: {exc!r}")
-        else:
-            logger.warning("sweep %s broadcast failed (retry later): %r", s.id, exc)
-        return
+            return "failed"
+        logger.warning("sweep %s broadcast failed (retry later): %r", s.id, exc)
+        return "retry"
     if await DExecute.mark_sweep_broadcast(s.id, txid):
         logger.info("sweep %s broadcast: %s %s txid=%s", s.id, s.amount, s.coin, txid)
+        return "broadcast"
+    return "already"
 
 
 async def _outcome_ton_sweep(session, s):
@@ -746,6 +785,7 @@ async def _outcome_ton_sweep(session, s):
 
 
 async def _process_broadcast(session, s):
+    """Track one broadcast sweep; returns completed|failed|pending|already."""
     try:
         if (s.coin, s.network) == ("GRAM", "TON"):
             outcome = await _outcome_ton_sweep(session, s)
@@ -753,7 +793,7 @@ async def _process_broadcast(session, s):
             outcome = await _outcome(session, s)
     except Exception as exc:
         logger.debug("sweep %s outcome check failed: %r", s.id, exc)
-        return
+        return "pending"
     if outcome == "completed":
         if await DExecute.complete_sweep(s.id):
             logger.info(
@@ -763,26 +803,47 @@ async def _process_broadcast(session, s):
                 s.coin,
                 s.to_address,
             )
-    elif outcome == "failed":
+            return "completed"
+        return "already"
+    if outcome == "failed":
         await _fail_and_notify(s, "on-chain execution failed")
-    elif (date.today() - s.date).days >= 2:
+        return "failed"
+    if (date.today() - s.date).days >= 2:
         await _fail_and_notify(s, "broadcast unconfirmed for 2+ days")
+        return "failed"
+    return "pending"
 
 
 async def _cycle(session):
+    """One discovery + processing pass; returns outcome counts.
+
+    Keys: queued (new sweep rows created), broadcast (sent this
+    cycle), completed (previously broadcast rows confirmed),
+    failed (rows terminally failed this cycle). The admin panel's
+    manual sweep reports them to the operator; the background
+    loop just logs them.
+    """
     wallet = wallet_hd.get_wallet()
+    stats = {"queued": 0, "broadcast": 0, "completed": 0, "failed": 0}
     if wallet is None:
-        return
-    await _discover_and_create(session, wallet)
+        return stats
+    stats["queued"] = await _discover_and_create(session, wallet)
     pending = await DExecute.select_pending_sweeps()
     for s in pending:
         try:
             if s.status == "processing":
-                await _process_processing(session, wallet, s)
+                outcome = await _process_processing(session, wallet, s)
             elif s.status == "broadcast":
-                await _process_broadcast(session, s)
+                outcome = await _process_broadcast(session, s)
+            else:
+                continue
         except Exception:
             logger.error("sweep %s processing crashed", s.id, exc_info=True)
+            continue
+        if outcome in stats:
+            stats[outcome] += 1
+    logger.info("sweep cycle done: %s", stats)
+    return stats
 
 
 async def while_sweeps(enabled=True):

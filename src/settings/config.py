@@ -248,11 +248,15 @@ DEAL_ACCEPT_TIMEOUT_MINUTES: int = int(os.getenv("DEAL_ACCEPT_TIMEOUT_MINUTES", 
 # Sweeps: automatic consolidation of user deposit-address balances
 # into the main wallet (BIP44 account 2). A candidate address must
 # hold at least the per-coin minimum AND be able to pay its own
-# network fee (BTC/ETH-native self-fund; USDT needs TRX on Tron or
-# ETH on Ethereum at the source address).
+# network fee (BTC/ETH-native self-fund; USDT needs TRX on Tron,
+# ETH on Ethereum or BNB on BSC at the source address). GRAM and
+# USDT-BSC sweep to the HOT wallet (payout float), the rest here.
 SWEEPS_ENABLED: bool = _env_bool("SWEEPS_ENABLED")
 SWEEP_MIN_BTC: Decimal = Decimal(os.getenv("SWEEP_MIN_BTC", "0.001"))
 SWEEP_MIN_USDT: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT", "50"))
+# BSC gas is negligible next to Ethereum/Tron transfers, so
+# USDT-BSC sweeps use their own much lower minimum.
+SWEEP_MIN_USDT_BSC: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT_BSC", "1"))
 SWEEP_MIN_ETH: Decimal = Decimal(os.getenv("SWEEP_MIN_ETH", "0.02"))
 SWEEP_MIN_LTC: Decimal = Decimal(os.getenv("SWEEP_MIN_LTC", "0.1"))
 SWEEP_MIN_TRX: Decimal = Decimal(os.getenv("SWEEP_MIN_TRX", "10"))
