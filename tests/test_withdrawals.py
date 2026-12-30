@@ -1413,6 +1413,70 @@ class UiWiringTests(unittest.TestCase):
         self.assertEqual(seqno, 7)
         self.assertEqual(balance, 9_000_000_000)
 
+    def test_ton_seqno_minus13_exit_means_undeployed(self):
+        # Toncenter answers get-methods on an uninitialized account
+        # with exit_code -13 and a constant junk stack number
+        # (0x14c97); that must read as seqno 0, never as the junk.
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        async def _get(session, url, headers=None):
+            return None  # accounts lookup rate-limited (HTTP 429)
+
+        async def _post(session, url, payload, headers=None):
+            return {
+                "gas_used": 0,
+                "exit_code": -13,
+                "stack": [{"type": "num", "value": "0x14c97"}],
+            }
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock(side_effect=_post)),
+        ):
+            seqno, balance = asyncio.run(
+                worker._ton_seqno_and_balance(None, "UQHotWallet")
+            )
+        self.assertEqual(seqno, 0)
+        self.assertIsNone(balance)
+
+    def test_ton_seqno_v2_minus13_means_undeployed(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        async def _get(session, url, headers=None):
+            if "runGetMethod" in url:
+                return {
+                    "ok": True,
+                    "result": {
+                        "exit_code": -13,
+                        "stack": [["num", "0x14c97"]],
+                    },
+                }
+            return None
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(
+                worker,
+                "_post_json",
+                mock.AsyncMock(
+                    side_effect=worker.ChainApiError(
+                        "POST https://toncenter.com/api/v3/runGetMethod -> HTTP 429"
+                    )
+                ),
+            ),
+        ):
+            seqno, balance = asyncio.run(
+                worker._ton_seqno_and_balance(None, "UQHotWallet")
+            )
+        self.assertEqual(seqno, 0)
+        self.assertIsNone(balance)
+
     def test_ton_seqno_failure_reports_http_error(self):
         import asyncio
         from unittest import mock

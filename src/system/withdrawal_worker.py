@@ -75,6 +75,16 @@ class ChainApiError(Exception):
     """Chain API unreachable/rejecting -- retryable until stuck timeout."""
 
 
+class _TonUndeployed(Exception):
+    """runGetMethod exit_code -13: the account has no code yet.
+
+    Toncenter reports get-methods on an uninitialized account
+    as exit_code -13 with a constant junk stack value (0x14c97)
+    — the seqno is 0 and the first transfer deploys the wallet
+    via state_init. Never read a number off such a payload.
+    """
+
+
 async def _post_json(session, url, payload, headers=None):
     async with session.post(
         url,
@@ -312,6 +322,8 @@ async def _ton_seqno_v3(session, hot):
         {"address": hot, "method": "seqno", "stack": []},
         headers=_ton_headers(),
     )
+    if isinstance(payload, dict) and payload.get("exit_code") == -13:
+        raise _TonUndeployed(hot)
     if not isinstance(payload, dict) or payload.get("exit_code") not in (0, None):
         raise ChainApiError(f"TON v3 seqno failed: {payload!r:.240}")
     seqno = _parse_ton_num_stack(payload.get("stack"))
@@ -328,7 +340,9 @@ async def _ton_seqno_and_balance(session, hot):
     without executing get-methods — v2 runGetMethod cannot run on
     it and anonymous v2 access is rate-limited besides. Deployed
     wallets read seqno via the v3 runGetMethod, v2 as fallback;
-    failures of both endpoints surface in the raised ChainApiError.
+    a runGetMethod exit_code of -13 (Toncenter's "not deployed")
+    also means seqno 0. Failures of both endpoints surface in
+    the raised ChainApiError.
     """
     info = _ton_account_info(
         await _get_json(
@@ -349,6 +363,12 @@ async def _ton_seqno_and_balance(session, hot):
     errors = []
     try:
         return await _ton_seqno_v3(session, hot), balance
+    except _TonUndeployed:
+        logger.warning(
+            "TON hot wallet %s not deployed yet; seqno 0 (deploy on first send)",
+            hot,
+        )
+        return 0, balance
     except Exception as exc:  # noqa: BLE001 - v2 fallback needs the reason
         errors.append(f"v3 runGetMethod: {exc}")
     data = None
@@ -363,7 +383,16 @@ async def _ton_seqno_and_balance(session, hot):
         if isinstance(data, dict):
             result = data.get("result")
             if isinstance(result, dict):
-                seqno = _parse_ton_num_stack(result.get("stack"))
+                if result.get("exit_code") == -13:
+                    logger.warning(
+                        "TON hot wallet %s not deployed yet; seqno 0 (v2)",
+                        hot,
+                    )
+                    return 0, balance
+                if result.get("exit_code") in (0, None):
+                    seqno = _parse_ton_num_stack(result.get("stack"))
+                else:
+                    errors.append(f"v2 exit_code={result.get('exit_code')}")
     except Exception as exc:  # noqa: BLE001 - reported in the ChainApiError below
         errors.append(f"v2 runGetMethod: {exc}")
     if seqno is None:
