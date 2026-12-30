@@ -16,7 +16,7 @@ class CoinRegistryTests(unittest.TestCase):
     def test_deposit_routes(self):
         self.assertEqual(coin_registry.deposit_networks("BTC"), ("BTC",))
         self.assertEqual(coin_registry.deposit_networks("LTC"), ("LTC",))
-        self.assertEqual(coin_registry.deposit_networks("USDT"), ("TRON", "ETH"))
+        self.assertEqual(coin_registry.deposit_networks("USDT"), ("TRON", "ETH", "BSC"))
         self.assertEqual(coin_registry.deposit_networks("ETH"), ("ETH",))
         self.assertEqual(coin_registry.deposit_networks("GRAM"), ("TON",))
         self.assertEqual(coin_registry.deposit_networks("TRX"), ("TRON",))
@@ -39,7 +39,9 @@ class CoinRegistryTests(unittest.TestCase):
                     self.assertFalse(coin_registry.withdrawable(coin, network))
                     continue
                 self.assertTrue(coin_registry.withdrawable(coin, network))
-        self.assertEqual(coin_registry.withdraw_networks("USDT"), ("TRON", "ETH"))
+        self.assertEqual(
+            coin_registry.withdraw_networks("USDT"), ("TRON", "ETH", "BSC")
+        )
         self.assertEqual(coin_registry.withdraw_networks("BTC"), ("BTC",))
         self.assertEqual(coin_registry.withdraw_networks("LTC"), ("LTC",))
         self.assertEqual(coin_registry.withdraw_networks("GRAM"), ("TON",))

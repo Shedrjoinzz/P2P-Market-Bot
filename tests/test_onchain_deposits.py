@@ -123,6 +123,8 @@ class WalletDerivationTests(unittest.TestCase):
         self.assertEqual(wallet.address("TRX", "TRON", 0), TRON_IDX0)
         self.assertEqual(wallet.address("ETH", "ETH", 0), ETH_IDX0)
         self.assertEqual(wallet.address("USDT", "ETH", 0), ETH_IDX0)
+        # BSC shares the Ethereum derivation (same EVM address).
+        self.assertEqual(wallet.address("USDT", "BSC", 0), ETH_IDX0)
         self.assertEqual(wallet.address("USDC", "ETH", 0), ETH_IDX0)
         self.assertEqual(wallet.address("XAUT", "ETH", 0), ETH_IDX0)
         self.assertEqual(wallet.address("LTC", "LTC", 0), LTC_IDX0)
@@ -131,7 +133,7 @@ class WalletDerivationTests(unittest.TestCase):
         wallet_hd._wallet = wallet
         try:
             self.assertEqual(
-                wallet_hd.enabled_deposit_networks("USDT"), ("TRON", "ETH")
+                wallet_hd.enabled_deposit_networks("USDT"), ("TRON", "ETH", "BSC")
             )
         finally:
             wallet_hd._wallet = saved

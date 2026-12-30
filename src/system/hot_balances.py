@@ -13,8 +13,9 @@ import logging
 from decimal import Decimal
 from urllib.parse import quote
 
-from src.settings.config import ETH_RPC_URL, WITHDRAW_DECIMALS
+from src.settings.config import BSC_RPC_URL, ETH_RPC_URL, WITHDRAW_DECIMALS
 from src.system.deposit_monitor import (
+    BSC_TOKEN_CONTRACTS,
     ETH_TOKEN_CONTRACTS,
     USDT_TRON_CONTRACT,
     _get_json,
@@ -24,7 +25,7 @@ from src.system.deposit_monitor import (
 
 logger = logging.getLogger(__name__)
 
-HOT_NETWORKS = ("BTC", "LTC", "TRON", "ETH", "TON")
+HOT_NETWORKS = ("BTC", "LTC", "TRON", "ETH", "BSC", "TON")
 
 # Coins each hot wallet pays out (display/join only).
 HOT_NETWORK_COINS = {
@@ -32,6 +33,7 @@ HOT_NETWORK_COINS = {
     "LTC": ("LTC",),
     "TRON": ("USDT", "TRX"),
     "ETH": ("ETH", "USDT", "USDC", "XAUT"),
+    "BSC": ("USDT",),
     "TON": ("GRAM",),
 }
 
@@ -41,6 +43,7 @@ HOT_NATIVE_COIN = {
     "LTC": "LTC",
     "TRON": "TRX",
     "ETH": "ETH",
+    "BSC": "BNB",
     "TON": "GRAM",
 }
 
@@ -110,9 +113,9 @@ def _eth_balance_of_data(address: str) -> str:
 # -- fetchers ------------------------------------------------------------------
 
 
-async def _eth_rpc(session, method, params):
+async def _eth_rpc(session, method, params, rpc_url=None):
     async with session.post(
-        ETH_RPC_URL,
+        rpc_url or ETH_RPC_URL,
         json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
         timeout=15,
     ) as response:
@@ -192,6 +195,24 @@ async def get_hot_balance(session, wallet, network: str) -> dict | None:
                     [{"to": contract, "data": _eth_balance_of_data(address)}, "latest"],
                 )
                 decimals = WITHDRAW_DECIMALS.get((coin, "ETH"), 6)
+                extra[coin] = Decimal(int(raw, 16)) / Decimal(10**decimals)
+        elif network == "BSC":
+            wei = int(
+                await _eth_rpc(
+                    session, "eth_getBalance", [address, "latest"], BSC_RPC_URL
+                ),
+                16,
+            )
+            native = Decimal(wei) / Decimal(10**18)
+            extra = {}
+            for coin, contract in BSC_TOKEN_CONTRACTS.items():
+                raw = await _eth_rpc(
+                    session,
+                    "eth_call",
+                    [{"to": contract, "data": _eth_balance_of_data(address)}, "latest"],
+                    BSC_RPC_URL,
+                )
+                decimals = WITHDRAW_DECIMALS.get((coin, "BSC"), 18)
                 extra[coin] = Decimal(int(raw, 16)) / Decimal(10**decimals)
         elif network == "TON":
             native = await get_ton_balance(session, address)

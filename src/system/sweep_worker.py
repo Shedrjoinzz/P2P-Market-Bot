@@ -29,6 +29,7 @@ from loader import bot
 from src.database.dbase import DExecute
 from src.settings.config import (
     ADMIN_IDS,
+    BSC_RPC_URL,
     ETH_RPC_URL,
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
@@ -38,9 +39,11 @@ from src.settings.config import (
     SWEEP_MIN_USDC,
     SWEEP_MIN_USDT,
     SWEEP_MIN_XAUT,
+    WITHDRAW_DECIMALS,
 )
 from src.system import chain_signing, wallet_hd
 from src.system.deposit_monitor import (
+    BSC_TOKEN_CONTRACTS,
     ETH_TOKEN_CONTRACTS,
     USDT_TRON_CONTRACT,
     _get_json,
@@ -233,6 +236,42 @@ async def _eth_candidates(session, wallet, row):
     return token_candidates, eth_candidate
 
 
+async def _bsc_candidate(session, wallet, row):
+    """USDT/BSC candidate: balanceOf above the USDT sweep minimum.
+
+    BSC shares the Ethereum derivation (same addresses/keys), so
+    the source key is user_privkey("BSC", idx) and the destination
+    is the main wallet — balances themselves live on BSC.
+    """
+    _, _, _, address, idx = row
+    contract = BSC_TOKEN_CONTRACTS["USDT"]
+    raw_hex = await _rpc(
+        session,
+        "eth_call",
+        [
+            {
+                "to": contract,
+                "data": "0x70a08231" + address[2:].lower().rjust(64, "0"),
+            },
+            "latest",
+        ],
+        BSC_RPC_URL,
+    )
+    decimals = WITHDRAW_DECIMALS[("USDT", "BSC")]
+    amount = Decimal(int(raw_hex, 16)) / (Decimal(10) ** decimals)
+    if amount < SWEEP_MIN_USDT:
+        return None
+    return (
+        "USDT",
+        "BSC",
+        address,
+        idx,
+        row[0],
+        amount,
+        wallet.main_address("USDT", "BSC"),
+    )
+
+
 async def _ton_candidate(session, wallet, row):
     """GRAM candidate: sweep to the HOT wallet, not the main one.
 
@@ -291,6 +330,10 @@ async def _discover_and_create(session, wallet):
                     native_candidates.append(eth_cand)
             elif network == "TON":
                 cand = await _ton_candidate(session, wallet, row)
+                if cand:
+                    candidates.append(cand)
+            elif network == "BSC":
+                cand = await _bsc_candidate(session, wallet, row)
                 if cand:
                     candidates.append(cand)
         except Exception:
@@ -548,6 +591,63 @@ async def _broadcast_ton(session, wallet, s):
     return msg_hash
 
 
+async def _broadcast_bsc(session, wallet, s):
+    """Sweep a BEP20 token on BNB Smart Chain to the main wallet."""
+    priv = wallet.user_privkey("BSC", s.from_index)
+    source = s.from_address
+    nonce = int(
+        await _rpc(
+            session, "eth_getTransactionCount", [source, "pending"], BSC_RPC_URL
+        ),
+        16,
+    )
+    gas_price = int(await _rpc(session, "eth_gasPrice", [], BSC_RPC_URL), 16)
+    chain_id = int(await _rpc(session, "eth_chainId", [], BSC_RPC_URL), 16) or 56
+    bnb_balance = int(
+        await _rpc(session, "eth_getBalance", [source, "latest"], BSC_RPC_URL), 16
+    )
+    contract = BSC_TOKEN_CONTRACTS.get(s.coin)
+    if contract is None:
+        raise chain_signing.InsufficientFunds(f"no ERC-20 sweep path for {s.coin}/BSC")
+    balance_hex = await _rpc(
+        session,
+        "eth_call",
+        [
+            {
+                "to": contract,
+                "data": "0x70a08231" + source[2:].lower().rjust(64, "0"),
+            },
+            "latest",
+        ],
+        BSC_RPC_URL,
+    )
+    amount_raw = int(balance_hex, 16)
+    if amount_raw <= 0:
+        raise chain_signing.InsufficientFunds(f"source {s.coin}-BSC balance is zero")
+    data = chain_signing.eth_transfer_data(s.to_address, amount_raw)
+    try:
+        gas_limit = int(
+            await _rpc(
+                session,
+                "eth_estimateGas",
+                [{"from": source, "to": contract, "data": "0x" + data.hex()}],
+                BSC_RPC_URL,
+            ),
+            16,
+        )
+    except Exception:
+        gas_limit = 80000
+    if bnb_balance < gas_limit * gas_price:
+        raise chain_signing.InsufficientFunds("source BNB below gas reserve")
+    raw, txid = chain_signing.build_eth_tx(
+        priv, nonce, gas_price, gas_limit, contract, 0, data, chain_id
+    )
+    sent = await _rpc(
+        session, "eth_sendRawTransaction", ["0x" + raw.hex()], BSC_RPC_URL
+    )
+    return sent or txid
+
+
 async def _broadcast(session, wallet, s):
     if (s.coin, s.network) == ("BTC", "BTC"):
         return await _broadcast_btc(session, wallet, s)
@@ -559,6 +659,8 @@ async def _broadcast(session, wallet, s):
         return await _broadcast_tron_native(session, wallet, s)
     if (s.coin, s.network) == ("GRAM", "TON"):
         return await _broadcast_ton(session, wallet, s)
+    if (s.coin, s.network) == ("USDT", "BSC"):
+        return await _broadcast_bsc(session, wallet, s)
     if s.network == "ETH" and s.coin in ("ETH", "USDT", "USDC", "XAUT"):
         return await _broadcast_eth(session, wallet, s)
     raise chain_signing.InsufficientFunds(f"no sweep path for {s.coin}/{s.network}")

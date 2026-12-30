@@ -41,6 +41,7 @@ from loader import bot
 from src.database.dbase import DExecute
 from src.filters.filter import coin_price_in_fiat, fmt_money_2dp
 from src.settings.config import (
+    BSC_RPC_URL,
     DEPOSIT_CONFIRMATIONS_BTC,
     DEPOSIT_CONFIRMATIONS_ETH,
     DEPOSIT_CONFIRMATIONS_LTC,
@@ -51,6 +52,7 @@ from src.settings.config import (
 )
 from src.system import chain_signing, wallet_hd
 from src.system.deposit_monitor import (
+    BSC_TOKEN_CONTRACTS,
     ETH_TOKEN_CONTRACTS,
     USDT_TRON_CONTRACT,
     _btc_tip_height,
@@ -110,10 +112,10 @@ async def _post_json(session, url, payload, headers=None):
         return data
 
 
-async def _rpc(session, method, params):
+async def _rpc(session, method, params, rpc_url=None):
     data = await _post_json(
         session,
-        ETH_RPC_URL,
+        rpc_url or ETH_RPC_URL,
         {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
     )
     if not isinstance(data, dict) or data.get("error") or "result" not in data:
@@ -510,12 +512,23 @@ async def _broadcast_ton(session, wallet, w, on_prepared=None, on_fee=None):
 
 
 async def _broadcast_eth(session, wallet, w, on_prepared=None, on_fee=None):
-    hot = wallet.hot_address("ETH", "ETH")
-    priv = wallet.hot_privkey("ETH")
-    nonce = int(await _rpc(session, "eth_getTransactionCount", [hot, "pending"]), 16)
-    gas_price = int(await _rpc(session, "eth_gasPrice", []), 16)
-    chain_id = int(await _rpc(session, "eth_chainId", []), 16) or 1
-    eth_balance = int(await _rpc(session, "eth_getBalance", [hot, "latest"]), 16)
+    # Ethereum and BNB Smart Chain share the EVM signing path;
+    # only the RPC endpoint, token contracts and fee coin differ.
+    is_bsc = w.network == "BSC"
+    rpc_url = BSC_RPC_URL if is_bsc else ETH_RPC_URL
+    contracts = BSC_TOKEN_CONTRACTS if is_bsc else ETH_TOKEN_CONTRACTS
+    fee_coin = "BNB" if is_bsc else "ETH"
+    hot = wallet.hot_address(w.coin, w.network)
+    priv = wallet.hot_privkey(w.network)
+    nonce = int(
+        await _rpc(session, "eth_getTransactionCount", [hot, "pending"], rpc_url),
+        16,
+    )
+    gas_price = int(await _rpc(session, "eth_gasPrice", [], rpc_url), 16)
+    chain_id = int(await _rpc(session, "eth_chainId", [], rpc_url), 16) or 1
+    eth_balance = int(
+        await _rpc(session, "eth_getBalance", [hot, "latest"], rpc_url), 16
+    )
 
     if w.coin == "ETH":
         value_wei = int(w.amount * 10**18)
@@ -525,11 +538,11 @@ async def _broadcast_eth(session, wallet, w, on_prepared=None, on_fee=None):
         raw, txid = chain_signing.build_eth_tx(
             priv, nonce, gas_price, gas_limit, w.address, value_wei, b"", chain_id
         )
-    else:  # ERC-20 token on Ethereum (contract resolved by coin)
-        contract = ETH_TOKEN_CONTRACTS.get(w.coin)
+    else:  # ERC-20 token (contract resolved by coin + network)
+        contract = contracts.get(w.coin)
         if contract is None:
-            raise ChainApiError(f"no ERC-20 broadcast path for {w.coin}/ETH")
-        amount_raw = int(w.amount * 10 ** WITHDRAW_DECIMALS.get((w.coin, "ETH"), 6))
+            raise ChainApiError(f"no ERC-20 broadcast path for {w.coin}/{w.network}")
+        amount_raw = int(w.amount * 10 ** WITHDRAW_DECIMALS.get((w.coin, w.network), 6))
         balance_hex = await _rpc(
             session,
             "eth_call",
@@ -540,9 +553,12 @@ async def _broadcast_eth(session, wallet, w, on_prepared=None, on_fee=None):
                 },
                 "latest",
             ],
+            rpc_url,
         )
         if int(balance_hex, 16) < amount_raw:
-            raise chain_signing.InsufficientFunds(f"hot {w.coin}-ETH balance too low")
+            raise chain_signing.InsufficientFunds(
+                f"hot {w.coin}-{w.network} balance too low"
+            )
         data = chain_signing.eth_transfer_data(w.address, amount_raw)
         try:
             gas_limit = int(
@@ -550,23 +566,24 @@ async def _broadcast_eth(session, wallet, w, on_prepared=None, on_fee=None):
                     session,
                     "eth_estimateGas",
                     [{"from": hot, "to": contract, "data": "0x" + data.hex()}],
+                    rpc_url,
                 ),
                 16,
             )
         except ChainApiError:
             gas_limit = 80000
         if eth_balance < gas_limit * gas_price:
-            raise chain_signing.InsufficientFunds("hot ETH below gas reserve")
+            raise chain_signing.InsufficientFunds(f"hot {fee_coin} below gas reserve")
         raw, txid = chain_signing.build_eth_tx(
             priv, nonce, gas_price, gas_limit, contract, 0, data, chain_id
         )
     if on_prepared is not None:
         await on_prepared(txid)
-    sent = await _rpc(session, "eth_sendRawTransaction", ["0x" + raw.hex()])
+    sent = await _rpc(session, "eth_sendRawTransaction", ["0x" + raw.hex()], rpc_url)
     if on_fee is not None:
         # Broadcast-time estimate; _outcome_eth refines it from the
         # mined receipt (gasUsed x effectiveGasPrice).
-        await on_fee(Decimal(gas_limit * gas_price) / Decimal(10**18), "ETH")
+        await on_fee(Decimal(gas_limit * gas_price) / Decimal(10**18), fee_coin)
     return sent or txid
 
 
@@ -581,6 +598,8 @@ async def _broadcast(session, wallet, w, on_prepared=None, on_fee=None):
         return await _broadcast_tron_native(session, wallet, w, on_prepared, on_fee)
     if (w.coin, w.network) == ("GRAM", "TON"):
         return await _broadcast_ton(session, wallet, w, on_prepared, on_fee)
+    if (w.coin, w.network) == ("USDT", "BSC"):
+        return await _broadcast_eth(session, wallet, w, on_prepared, on_fee)
     if w.network == "ETH" and (w.coin == "ETH" or w.coin in ETH_TOKEN_CONTRACTS):
         return await _broadcast_eth(session, wallet, w, on_prepared, on_fee)
     raise ChainApiError(f"no broadcast path for {w.coin}/{w.network}")
@@ -658,8 +677,8 @@ async def _outcome_tron(session, w):
     return "completed" if head - int(block) >= DEPOSIT_CONFIRMATIONS_TRON else "pending"
 
 
-async def _outcome_eth(session, w):
-    receipt = await _rpc(session, "eth_getTransactionReceipt", [w.txid])
+async def _outcome_eth(session, w, rpc_url=None, fee_coin="ETH"):
+    receipt = await _rpc(session, "eth_getTransactionReceipt", [w.txid], rpc_url)
     if not receipt:
         return "pending"
     gas_used = receipt.get("gasUsed")
@@ -670,13 +689,13 @@ async def _outcome_eth(session, w):
         except (TypeError, ValueError):
             fee_wei = 0
         if fee_wei:
-            await _record_network_fee(w, Decimal(fee_wei) / Decimal(10**18), "ETH")
+            await _record_network_fee(w, Decimal(fee_wei) / Decimal(10**18), fee_coin)
     if receipt.get("status") == "0x0":
         return "failed"
     block = receipt.get("blockNumber")
     if block is None:
         return "pending"
-    head_resp = await _rpc(session, "eth_blockNumber", [])
+    head_resp = await _rpc(session, "eth_blockNumber", [], rpc_url)
     head = int(head_resp, 16)
     return (
         "completed" if head - int(block, 16) >= DEPOSIT_CONFIRMATIONS_ETH else "pending"
@@ -735,6 +754,8 @@ async def _outcome(session, w, wallet=None):
         return await _outcome_tron(session, w)
     if w.network == "ETH":
         return await _outcome_eth(session, w)
+    if w.network == "BSC":
+        return await _outcome_eth(session, w, BSC_RPC_URL, "BNB")
     if w.network == "TON":
         return await _outcome_ton(session, w, wallet)
     return "pending"

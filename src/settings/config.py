@@ -132,10 +132,17 @@ ETH_RPC_URL: str = (
     os.getenv("ETH_RPC_URL", "").strip() or "https://ethereum-rpc.publicnode.com"
 )
 
+# BNB Smart Chain JSON-RPC endpoint (USDT/BEP20 deposits, sweeps
+# and withdrawals). Same public-endpoint default pattern as ETH.
+BSC_RPC_URL: str = (
+    os.getenv("BSC_RPC_URL", "").strip() or "https://bsc-rpc.publicnode.com"
+)
+
 # Network confirmations required before an on-chain deposit credits.
 DEPOSIT_CONFIRMATIONS_BTC = 3
 DEPOSIT_CONFIRMATIONS_TRON = 20
 DEPOSIT_CONFIRMATIONS_ETH = 12
+DEPOSIT_CONFIRMATIONS_BSC = 12
 DEPOSIT_CONFIRMATIONS_LTC = 12
 
 # GRAM (TON) finality is ~seconds, so deposits credit by age instead
@@ -165,6 +172,7 @@ WITHDRAW_FEES: dict = {
     ("USDT", "TRON"): Decimal("0.1"),
     ("ETH", "ETH"): Decimal("0.00042"),
     ("USDT", "ETH"): Decimal("1.0"),
+    ("USDT", "BSC"): Decimal("0.5"),
     ("LTC", "LTC"): Decimal("0.001"),
     ("TRX", "TRON"): Decimal("2"),
     ("USDC", "ETH"): Decimal("1"),
@@ -193,6 +201,7 @@ WITHDRAW_DECIMALS: dict = {
     ("LTC", "LTC"): 8,
     ("USDT", "TRON"): 6,
     ("USDT", "ETH"): 6,
+    ("USDT", "BSC"): 18,
     ("ETH", "ETH"): 8,
     ("TRX", "TRON"): 6,
     ("USDC", "ETH"): 6,

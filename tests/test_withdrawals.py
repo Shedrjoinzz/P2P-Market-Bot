@@ -400,6 +400,7 @@ class FeeConfigTests(unittest.TestCase):
         self.assertEqual(WITHDRAW_FEES[("USDT", "TRON")], Decimal("0.1"))
         self.assertEqual(WITHDRAW_FEES[("ETH", "ETH")], Decimal("0.00042"))
         self.assertEqual(WITHDRAW_FEES[("USDT", "ETH")], Decimal("1.0"))
+        self.assertEqual(WITHDRAW_FEES[("USDT", "BSC")], Decimal("0.5"))
         self.assertEqual(WITHDRAW_FEES[("LTC", "LTC")], Decimal("0.001"))
         self.assertEqual(WITHDRAW_FEES[("GRAM", "TON")], Decimal("0.05"))
         self.assertEqual(WITHDRAW_MIN["GRAM"], Decimal("1"))
@@ -834,7 +835,12 @@ class UiWiringTests(unittest.TestCase):
         }
         self.assertEqual(
             net_callbacks,
-            {"withdraw_net_USDT_TRON", "withdraw_net_USDT_ETH", "withdraw_"},
+            {
+                "withdraw_net_USDT_TRON",
+                "withdraw_net_USDT_ETH",
+                "withdraw_net_USDT_BSC",
+                "withdraw_",
+            },
         )
 
     def test_message_handlers_run_without_injected_lang_code(self):
@@ -1348,7 +1354,7 @@ class UiWiringTests(unittest.TestCase):
             address="0x" + "22" * 20,
         )
 
-        async def _rpc(session, method, params):
+        async def _rpc(session, method, params, rpc_url=None):
             return {
                 "eth_getTransactionCount": "0x5",
                 "eth_gasPrice": "0x3b9aca00",

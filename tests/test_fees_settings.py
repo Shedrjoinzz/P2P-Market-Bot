@@ -139,7 +139,12 @@ class FeesSettingsTests(AsyncDbTestCase):
         self.assertIn("Choose a network for USDT", text)
         self.assertEqual(
             _callbacks(markup),
-            ["fees_wallet_net_USDT_TRON", "fees_wallet_net_USDT_ETH", "fees_wallet"],
+            [
+                "fees_wallet_net_USDT_TRON",
+                "fees_wallet_net_USDT_ETH",
+                "fees_wallet_net_USDT_BSC",
+                "fees_wallet",
+            ],
         )
 
         view = FakeCall("fees_wallet_net_USDT_TRON")

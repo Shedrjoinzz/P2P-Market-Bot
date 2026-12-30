@@ -32,6 +32,8 @@ from aiogram.exceptions import TelegramAPIError
 from loader import bot
 from src.database.dbase import DExecute
 from src.settings.config import (
+    BSC_RPC_URL,
+    DEPOSIT_CONFIRMATIONS_BSC,
     DEPOSIT_CONFIRMATIONS_BTC,
     DEPOSIT_CONFIRMATIONS_ETH,
     DEPOSIT_CONFIRMATIONS_LTC,
@@ -57,6 +59,7 @@ _TRON_TX_INFO_URL = "https://api.trongrid.io/wallet/gettransactioninfobyid"
 USDT_TRON_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 _TRON_NATIVE_TXS_URL = "https://api.trongrid.io/v1/accounts/{address}/transactions"
 _ETH_BLOCKSCOUT_URL = "https://eth.blockscout.com/api/v2"
+_BSC_BLOCKSCOUT_URL = "https://bsc.blockscout.com/api/v2"
 _LTC_TIP_URL = "https://litecoinspace.org/api/blocks/tip/height"
 _LTC_TXS_URL = "https://litecoinspace.org/api/address/{address}/txs"
 _TON_TXS_URL = (
@@ -73,6 +76,9 @@ ETH_TOKEN_CONTRACTS = {
     "USDC": USDC_ETH_CONTRACT,
     "XAUT": XAUT_ETH_CONTRACT,
 }
+# USDT on BNB Smart Chain (BEP20, 18 decimals — unlike ETH/TRON).
+USDT_BSC_CONTRACT = "0x55d398326f99059fF775485246999027B3197955"
+BSC_TOKEN_CONTRACTS = {"USDT": USDT_BSC_CONTRACT}
 
 
 # -- pure parsers (unit-tested, no I/O) -----------------------------------
@@ -476,11 +482,15 @@ async def _ltc_tip_height(session):
     return await _get_int_text(session, _LTC_TIP_URL)
 
 
-async def _eth_head_number(session):
-    """Latest Ethereum block number via JSON-RPC (eth_blockNumber)."""
+async def _eth_head_number(session, rpc_url=None):
+    """Latest block number via JSON-RPC (eth_blockNumber).
+
+    Defaults to Ethereum; pass BSC_RPC_URL for BNB Smart Chain
+    (same EVM method, different endpoint).
+    """
     try:
         async with session.post(
-            ETH_RPC_URL,
+            rpc_url or ETH_RPC_URL,
             json={"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []},
             timeout=aiohttp.ClientTimeout(total=10),
         ) as response:
@@ -653,6 +663,33 @@ async def _process_eth(session, id_user, address, head_number):
                 await _credit_and_notify(row_id)
 
 
+async def _process_bsc(session, id_user, address, head_number):
+    """USDT (BEP20) transfers to one BNB Smart Chain address.
+
+    Blockscout BSC serves the same /api/v2 token-transfers schema
+    as Ethereum Blockscout, so the ERC-20 parser (which reads the
+    token decimals from the payload — 18 for BSC USDT) is reused.
+    """
+    base = f"{_BSC_BLOCKSCOUT_URL}/addresses/{address}"
+    transfers = await _get_json(
+        session, base + "/token-transfers?page_size=50&type=ERC-20"
+    )
+    for coin, contract in BSC_TOKEN_CONTRACTS.items():
+        for txid, amount, block in parse_erc20_incoming(transfers, address, contract):
+            if not txid:
+                continue
+            row_id = await DExecute.record_deposit_tx(
+                txid, "BSC", coin, address, id_user, amount
+            )
+            if (
+                row_id is not None
+                and block is not None
+                and head_number is not None
+                and head_number - block >= DEPOSIT_CONFIRMATIONS_BSC
+            ):
+                await _credit_and_notify(row_id)
+
+
 async def _cycle(session):
     rows = await DExecute.select_all_deposit_addresses()
     if not rows:
@@ -662,7 +699,7 @@ async def _cycle(session):
     unique = {}
     for id_user, _coin, network, address in rows:
         unique.setdefault((network, address), id_user)
-    tip_height = ltc_tip = tron_head = eth_head = None
+    tip_height = ltc_tip = tron_head = eth_head = bsc_head = None
     networks = {network for network, _addr in unique}
     if "BTC" in networks:
         tip_height = await _btc_tip_height(session)
@@ -672,6 +709,8 @@ async def _cycle(session):
         tron_head = await _tron_head_number(session)
     if "ETH" in networks:
         eth_head = await _eth_head_number(session)
+    if "BSC" in networks:
+        bsc_head = await _eth_head_number(session, BSC_RPC_URL)
 
     semaphore = asyncio.Semaphore(_CONCURRENCY)
 
@@ -688,6 +727,8 @@ async def _cycle(session):
                     await _process_tron(session, id_user, address, tron_head)
                 elif network == "ETH":
                     await _process_eth(session, id_user, address, eth_head)
+                elif network == "BSC":
+                    await _process_bsc(session, id_user, address, bsc_head)
             except Exception:
                 logger.debug(
                     "deposit processing failed for %s %s",
