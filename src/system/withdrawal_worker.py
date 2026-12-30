@@ -327,6 +327,23 @@ def _parse_ton_num_stack(stack):
             return None
 
 
+async def _ton_balance_v2(session, hot):
+    """Balance via Toncenter v2 getAddressBalance (fallback).
+
+    Used when the v3 accounts lookup failed outright (typically
+    HTTP 429 on the anonymous 1 RPS limit); returns nano or None.
+    """
+    data = await _get_json(
+        session,
+        f"https://toncenter.com/api/v2/getAddressBalance?address={quote(hot)}",
+        headers=_ton_headers(),
+    )
+    try:
+        return int(data["result"])
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
 async def _ton_seqno_v3(session, hot):
     payload = await _post_json(
         session,
@@ -376,6 +393,8 @@ async def _ton_seqno_and_balance(session, hot):
         # balance is zero (None stays reserved for lookups
         # that failed outright, e.g. HTTP 429).
         balance = 0
+    if balance is None and info_payload is None:
+        balance = await _ton_balance_v2(session, hot)
     if status == "uninitialized":
         return 0, balance
     errors = []
@@ -458,8 +477,15 @@ async def _broadcast_ton(session, wallet, w, on_prepared=None, on_fee=None):
     if balance is None:
         # Accounts lookup failed (typically HTTP 429 without an
         # API key): sending blind risks liteserver rejections
-        # against an unfunded wallet — retry next cycle.
-        raise ChainApiError("could not read TON hot wallet balance")
+        # against an unfunded wallet. One retry after a pause
+        # (anonymous limit is 1 RPS), then give up this cycle.
+        await asyncio.sleep(1.2)
+        seqno, balance = await _ton_seqno_and_balance(session, hot)
+    if balance is None:
+        raise ChainApiError(
+            "could not read TON hot wallet balance "
+            "(set TONCENTER_API_KEY to avoid anonymous rate limits)"
+        )
     logger.warning(
         "GRAM hot wallet %s: seqno=%s balance=%s nano (need >= %s)",
         hot,

@@ -1740,6 +1740,60 @@ class UiWiringTests(unittest.TestCase):
                 asyncio.run(worker._broadcast_ton(None, wallet, w))
         post.assert_not_called()
 
+    def test_ton_balance_v2_fallback_when_v3_accounts_fails(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        async def _get(session, url, headers=None):
+            if "getAddressBalance" in url:
+                return {"ok": True, "result": "2500000000"}
+            return None  # v3 accounts lookup failed (HTTP 429)
+
+        async def _post(session, url, payload, headers=None):
+            return {"exit_code": 0, "stack": [{"type": "num", "value": "0x2a"}]}
+
+        with (
+            mock.patch.object(worker, "_get_json", mock.AsyncMock(side_effect=_get)),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock(side_effect=_post)),
+        ):
+            seqno, balance = asyncio.run(
+                worker._ton_seqno_and_balance(None, "UQHotWallet")
+            )
+        self.assertEqual(seqno, 42)
+        self.assertEqual(balance, 2_500_000_000)
+
+    def test_broadcast_ton_retries_unknown_balance_once(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.system import withdrawal_worker as worker
+
+        wallet = SimpleNamespace(
+            hot_address=lambda coin, network: (
+                "UQBgH_09kE3RiGVVsWj84CeNQdlel3xPiVkXQ4HhyECGoczN"
+            ),
+            ton_hot_privkey=lambda: bytes(range(32)),
+        )
+        w = SimpleNamespace(
+            coin="GRAM",
+            network="TON",
+            amount=Decimal("1"),
+            address="UQDoZkmnwRDz4m4Y0NUCrkgI22GGPH9f2kWEKa4sJ6ZfU8IK",
+        )
+        read = mock.AsyncMock(side_effect=[(0, None), (0, 5_000_000_000)])
+        with (
+            mock.patch.object(worker, "_ton_seqno_and_balance", read),
+            mock.patch.object(worker, "_post_json", mock.AsyncMock()) as post,
+            mock.patch.object(asyncio, "sleep", mock.AsyncMock()),
+        ):
+            txid = asyncio.run(worker._broadcast_ton(None, wallet, w))
+        self.assertEqual(len(txid), 64)
+        self.assertEqual(read.await_count, 2)
+        post.assert_awaited_once()
+
     def test_outcome_ton_completed_pending_failed(self):
         import asyncio
         from types import SimpleNamespace
