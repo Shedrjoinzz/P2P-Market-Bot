@@ -29,6 +29,7 @@ class AdvertisementState(StatesGroup):
     limit_deals = State()  # list deals limit
     payment_method = State()
     amount_time = State()
+    terms = State()
     date = State()
     advertisement = State()
     status = State()
@@ -93,6 +94,16 @@ class ReviewState(StatesGroup):
 class Withdraw(StatesGroup):
     amount = State()
     address = State()
+    password = State()
+
+
+class Security(StatesGroup):
+    set_password = State()
+    set_password_confirm = State()
+    change_current = State()
+    change_new = State()
+    change_confirm = State()
+    remove_current = State()
 
 
 class CheckCreate(StatesGroup):

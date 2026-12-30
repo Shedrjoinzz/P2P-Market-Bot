@@ -37,6 +37,13 @@ class UserInfo(NamedTuple):
     lang_code: str | None
     timezone: str | None = None
     p2p_username: str | None = None
+    last_seen: datetime | None = None
+    wallet_show_zero_balances: bool = False
+    withdraw_password_hash: str | None = None
+    withdraw_password_required: bool = True
+    withdraw_password_attempts: int = 0
+    withdraw_password_locked_until: datetime | None = None
+    wallet_hide_balances: bool = False
 
 
 class BanInfo(NamedTuple):
@@ -149,6 +156,9 @@ class OfferInfo(NamedTuple):
     type_add: str | None
     limit_deals_min: Decimal | None
     limit_deals_max: Decimal | None
+    terms: str | None = None
+    rate_type: str | None = "fixed"
+    rate_premium: Decimal | None = None
 
 
 class AmountCryptoInfo(NamedTuple):
@@ -186,6 +196,23 @@ class WithdrawalInfo(NamedTuple):
     txid: str | None
     status: str | None
     date: date | None
+    network_fee: Decimal | None = None
+    network_fee_coin: str | None = None
+
+
+class WithdrawalFeeStatInfo(NamedTuple):
+    """One (coin, network, fee asset, status) aggregate row for the
+    admin withdrawal-cost view: how much was sent, how much flat fee
+    was charged, and how much the chain actually took."""
+
+    coin: str
+    network: str
+    fee_coin: str | None
+    status: str
+    count: int
+    amount_sum: Decimal
+    charged_sum: Decimal
+    network_sum: Decimal
 
 
 class CheckInfo(NamedTuple):
@@ -293,6 +320,36 @@ class Models:
         # Moment the user accepted the terms during onboarding
         # (NULL for accounts registered before onboarding existed).
         terms_accepted_at = Column(DateTime(timezone=True), nullable=True)
+        # Last allowed interaction (message/callback) for this user.
+        # NULL until the first activity after migration 0018; the
+        # public profile omits the last-seen line while it is NULL.
+        last_seen = Column(DateTime(timezone=True), nullable=True)
+        # Wallet display preference (migration 0020): False (compact
+        # default) lists only coins with a positive balance, True lists
+        # every listed coin including zero balances. Persisted on the
+        # user row so later wallet visits keep the chosen mode.
+        wallet_show_zero_balances = Column(
+            Boolean, nullable=False, default=False, server_default="0"
+        )
+        # Optional password gating crypto withdrawals (salted
+        # PBKDF2 hash, migration 0022). NULL = no password set;
+        # ``withdraw_password_required`` arms the gate. The
+        # failure counter + lock timestamp throttle guessing:
+        # 3 wrong entries lock password entry for 30 minutes
+        # (shared by the withdraw gate and the settings flows).
+        withdraw_password_hash = Column(Text, nullable=True)
+        withdraw_password_required = Column(
+            Boolean, nullable=False, default=True, server_default="1"
+        )
+        withdraw_password_attempts = Column(
+            Integer, nullable=False, default=0, server_default="0"
+        )
+        withdraw_password_locked_until = Column(DateTime(timezone=True), nullable=True)
+        # Wallet privacy (migration 0022): blur amounts on the
+        # wallet screen instead of showing them.
+        wallet_hide_balances = Column(
+            Boolean, nullable=False, default=False, server_default="0"
+        )
 
     class UserBlacklist(Base):
         """One trader blocking another in P2P Market."""
@@ -449,6 +506,15 @@ class Models:
         type_add = Column(Text)
         limit_deals_min = Column(Numeric(24, 8))
         limit_deals_max = Column(Numeric(24, 8))
+        # Free-form deal terms written by the ad creator, shown as a
+        # collapsible quote on the ad card (NULL when not provided).
+        terms = Column(Text)
+        # "fixed" keeps crypto_rates as the ad price; "floating" follows
+        # the stored exchange rate plus rate_premium percent. For floating
+        # ads crypto_rates holds the latest effective price snapshot; the
+        # authoritative deal price is recomputed when an order is created.
+        rate_type = Column(Text)
+        rate_premium = Column(Numeric(24, 8))
 
     class Payments(Base):
         __tablename__ = "payments_sell_method"
@@ -540,6 +606,12 @@ class Models:
         txid = Column(Text)
         status = Column(Text, nullable=False)
         date = Column(Date, nullable=False)
+        # Actual chain fee paid by the hot wallet, in the gas asset
+        # (BTC/LTC/ETH/TRX). Recorded by the worker: exact for UTXO,
+        # estimated at broadcast then refined from the receipt for
+        # ETH, from TronGrid tx info for TRON. NULL = not measured.
+        network_fee = Column(Numeric(precision=18, scale=8))
+        network_fee_coin = Column(Text)
 
     class Checks(Base):
         """Bearer payment check: prepaid crypto claimable via its link.

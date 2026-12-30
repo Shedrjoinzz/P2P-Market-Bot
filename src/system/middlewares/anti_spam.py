@@ -4,6 +4,10 @@ Registered separately on the message and callback_query observers
 (see main.py). Returning without calling the next handler swallows
 the update (the aiogram 3 way; v2 raised CancelHandler).
 
+Updates that pass both checks also refresh the user's ``last_seen``
+timestamp (throttled in the repository layer), which backs the
+"last active ... ago" line on public P2P profiles.
+
 Previously only ``on_process_callback_query`` was implemented, so every
 text/FSM message handler bypassed both throttling and ban checks, and a
 ban was only lifted when checked on its exact expiry day.
@@ -48,6 +52,15 @@ class ThrottlingMiddleware(BaseMiddleware):
             or messages.get("en", {}).get(key)
             or key
         )
+
+    async def _touch_last_seen(self, user_id):
+        """Best-effort activity stamp; never blocks the handler."""
+        try:
+            await DExecute.touch_user_last_seen(user_id)
+        except Exception:
+            logger.debug(
+                "Could not record last_seen for user %s", user_id, exc_info=True
+            )
 
     async def _resolve_lang(self, user_id, fallback=None):
         user = await DExecute.select_user_all_info(user_id)
@@ -134,4 +147,5 @@ class ThrottlingMiddleware(BaseMiddleware):
 
         if not await self._throttle(lang, event, user_id):
             return None
+        await self._touch_last_seen(user_id)
         return await handler(event, data)

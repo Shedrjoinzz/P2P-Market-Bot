@@ -33,6 +33,54 @@ async def _insert_user(case: AsyncDbTestCase, user_id: int):
     )
 
 
+class WithdrawalEconomicsTests(unittest.TestCase):
+    def test_breakeven_and_coverage_lines(self):
+        from src.handlers.user.admin_panel import _withdrawal_economics_lines
+
+        def row(**kw):
+            return SimpleNamespace(**kw)
+
+        rows = [
+            row(
+                coin="USDT",
+                network="TRON",
+                fee_coin="TRX",
+                status="completed",
+                count=2,
+                amount_sum=Decimal("100"),
+                charged_sum=Decimal("0.2"),
+                network_sum=Decimal("0.5"),
+            ),
+            row(
+                coin="BTC",
+                network="BTC",
+                fee_coin="BTC",
+                status="completed",
+                count=1,
+                amount_sum=Decimal("0.01"),
+                charged_sum=Decimal("0.0001"),
+                network_sum=Decimal("0.0002"),
+            ),
+        ]
+        rates = {"TRXUSDT": Decimal("0.25"), "BTCUSDT": Decimal("60000")}
+        lines = _withdrawal_economics_lines(rows, rates)
+        # USDT/TRON: avg network 0.25 TRX = $0.0625; charged 0.1 avg.
+        self.assertIn("breakeven ≈0.0625 USDT (0.1%)", lines)
+        self.assertIn("coverage 160%", lines)
+        # BTC: charged 0.0001 vs actual 0.0002 -- half covered.
+        self.assertIn("breakeven ≈0.0002 BTC (2%)", lines)
+        self.assertIn("coverage 50%", lines)
+
+    def test_home_view_has_withdrawals_button(self):
+        import asyncio
+
+        from src.handlers.user.admin_panel import _home_view
+
+        _, markup = asyncio.run(_home_view("en"))
+        callbacks = {b.callback_data for r in markup.inline_keyboard for b in r}
+        self.assertIn("ap_withdrawals", callbacks)
+
+
 class PanelRepoTests(AsyncDbTestCase):
     async def test_payments_catalogue_add_and_delete(self):
         self.assertTrue(

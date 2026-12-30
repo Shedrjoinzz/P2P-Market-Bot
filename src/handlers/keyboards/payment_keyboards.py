@@ -3,18 +3,14 @@ from decimal import Decimal
 from aiogram.types import InlineKeyboardButton
 
 from src.database.dbase import DExecute
+from src.filters.filter import fmt_fiat_rate
 from src.handlers.keyboards._markup import _MarkupBuilder, nav_row, paginate
 from src.system.message_system import _messages
 
 
 def _fmt_price(value) -> str:
-    """Grouped price for payment-method buttons (see market keyboards)."""
-    if value is None:
-        return "—"
-    dec = Decimal(str(value))
-    if abs(dec) >= 1000:
-        return f"{dec:,.0f}".replace(",", " ")
-    return format(dec.normalize(), "f")
+    """Fiat rate as money for payment-method buttons (see market keyboards)."""
+    return fmt_fiat_rate(value)
 
 
 def _price_with_currency(value, currency) -> str:
@@ -207,6 +203,7 @@ async def select_sell_payment_method_type(
 
     # Best rate + live offer count per method for this coin/side, so the
     # button reads like "Sberbank • 64.3₽ • 5" instead of a bare name.
+    stats_ok = True
     try:
         stats = await DExecute.select_payment_method_stats(
             call_prev_data,
@@ -215,16 +212,20 @@ async def select_sell_payment_method_type(
         )
     except Exception:
         stats = {}
+        stats_ok = False
 
     page_items, page, total_pages = paginate(matched, page)
     for i in page_items:
         name = i[0].name.split("_")[_index]
         best, count = stats.get(i[0].id, (None, 0))
-        text = (
-            f"{name} • {_price_with_currency(best, type_p2p_char)} • {count}"
-            if best is not None
-            else name
-        )
+        if best is not None:
+            text = f"{name} • {_price_with_currency(best, type_p2p_char)} • {count}"
+        elif stats_ok:
+            # No live offers for this method: say so on the button
+            # instead of inviting a tap into an empty list.
+            text = f"{name} • 0"
+        else:
+            text = name
         in1 = InlineKeyboardButton(
             text=text,
             callback_data=f"p2pTypePayments_{call_prev_data}_{i[0].id}_{side}",

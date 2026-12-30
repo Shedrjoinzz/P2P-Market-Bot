@@ -260,8 +260,38 @@ class CreateOfferPublishesTests(AsyncDbTestCase):
         ads = await DExecute.select_advertisement(USER_ID)
         self.assertEqual(len(ads), 1)
         self.assertIs(ads[0].advertisement, True)
+        self.assertIs(ads[0].status, True)
         # Escrow debited exactly once for the 0.1 BTC volume.
         self.assertEqual(
             await DExecute.select_one_balance_user(USER_ID, "BTC"),
             Decimal("0.4"),
         )
+
+    async def test_terms_saved_and_shown_on_confirmation(self):
+        from src.handlers.CRUD.create_advertisement_confirm import (
+            call_create_offer,
+            call_verification_and_confirmation,
+        )
+
+        edit_text = mock.AsyncMock()
+
+        def _call(data):
+            return SimpleNamespace(
+                from_user=SimpleNamespace(id=USER_ID),
+                data=data,
+                message=SimpleNamespace(edit_text=edit_text),
+                answer=mock.AsyncMock(),
+            )
+
+        await self.ctx.update_data(terms="No third parties, <b>only</b> bank transfer")
+        await call_verification_and_confirmation(
+            _call("continue_timer_deals"), self.ctx
+        )
+        shown_text = edit_text.await_args.args[0]
+        self.assertIn("Deal terms", shown_text)
+        self.assertIn("&lt;b&gt;only&lt;/b&gt;", shown_text)
+
+        await call_create_offer(_call("create_p2p_offer_user"), self.ctx)
+        ads = await DExecute.select_advertisement(USER_ID)
+        self.assertEqual(len(ads), 1)
+        self.assertEqual(ads[0].terms, "No third parties, <b>only</b> bank transfer")

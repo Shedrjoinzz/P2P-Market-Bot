@@ -78,6 +78,7 @@ from .menu_keyboards import (
     main_menu,
     onboarding_language_keyboard,
     onboarding_terms_keyboard,
+    security_menu_keyboard,
     select_currency_bot,
     select_language_bot,
     setting_menu,
@@ -92,6 +93,8 @@ from .p2p_profile_keyboards import (
     p2p_blacklist_keyboard,
     p2p_profile_back_keyboard,
     p2p_profile_keyboard,
+    p2p_username_prompt_keyboard,
+    public_profile_keyboard,
 )
 from .payment_keyboards import (
     cancel_edit_payment,
@@ -160,6 +163,7 @@ __all__ = [
     "onboarding_language_keyboard",
     "onboarding_terms_keyboard",
     "back_to_menu",
+    "security_menu_keyboard",
     "setting_menu",
     "back_to_setting",
     "fees_back_keyboard",
@@ -178,6 +182,8 @@ __all__ = [
     "p2p_blacklist_keyboard",
     "p2p_profile_back_keyboard",
     "p2p_profile_keyboard",
+    "p2p_username_prompt_keyboard",
+    "public_profile_keyboard",
     "market_payment_currency",
     "market_sell",
     "offers",

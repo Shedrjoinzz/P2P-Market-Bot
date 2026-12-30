@@ -28,10 +28,13 @@ from decimal import Decimal
 
 import aiohttp
 from aiogram.exceptions import TelegramAPIError
+from Crypto.Hash import keccak
 
 from loader import bot
 from src.database.dbase import DExecute
 from src.settings.config import (
+    BSC_RPC_URL,
+    DEPOSIT_CONFIRMATIONS_BSC,
     DEPOSIT_CONFIRMATIONS_BTC,
     DEPOSIT_CONFIRMATIONS_ETH,
     DEPOSIT_CONFIRMATIONS_LTC,
@@ -40,6 +43,7 @@ from src.settings.config import (
     ETH_RPC_URL,
     TONCENTER_API_KEY,
     TRONGRID_API_KEY,
+    WITHDRAW_DECIMALS,
 )
 from src.system import wallet_hd
 from src.system.message_system import _messages
@@ -55,13 +59,28 @@ _TRON_HEAD_URL = "https://api.trongrid.io/wallet/getnowblock"
 _TRON_TXS_URL = "https://api.trongrid.io/v1/accounts/{address}/transactions/trc20"
 _TRON_TX_INFO_URL = "https://api.trongrid.io/wallet/gettransactioninfobyid"
 USDT_TRON_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+_TRON_NATIVE_TXS_URL = "https://api.trongrid.io/v1/accounts/{address}/transactions"
 _ETH_BLOCKSCOUT_URL = "https://eth.blockscout.com/api/v2"
+_BSC_BLOCKSCOUT_URL = "https://bsc.blockscout.com/api/v2"
 _LTC_TIP_URL = "https://litecoinspace.org/api/blocks/tip/height"
 _LTC_TXS_URL = "https://litecoinspace.org/api/address/{address}/txs"
 _TON_TXS_URL = (
     "https://toncenter.com/api/v3/transactions?account={address}&limit=50&sort=desc"
 )
 USDT_ETH_CONTRACT = "0xdAC17F958D2ee523a220620699459007C13D8313"
+USDC_ETH_CONTRACT = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+XAUT_ETH_CONTRACT = "0x68749665FF8D2d112Fa859AA293F07A622782F38"
+# ERC-20 tokens credited by the Ethereum monitor, coin -> contract.
+# A new token on a supported chain joins by adding its verified
+# contract here (plus a deposit route in coin_registry).
+ETH_TOKEN_CONTRACTS = {
+    "USDT": USDT_ETH_CONTRACT,
+    "USDC": USDC_ETH_CONTRACT,
+    "XAUT": XAUT_ETH_CONTRACT,
+}
+# USDT on BNB Smart Chain (BEP20, 18 decimals — unlike ETH/TRON).
+USDT_BSC_CONTRACT = "0x55d398326f99059fF775485246999027B3197955"
+BSC_TOKEN_CONTRACTS = {"USDT": USDT_BSC_CONTRACT}
 
 
 # -- pure parsers (unit-tested, no I/O) -----------------------------------
@@ -139,6 +158,49 @@ def parse_tron_incoming(payload, address):
             continue
         out.append(
             (transfer.get("txID") or transfer.get("transaction_id"), amount, None)
+        )
+    return out
+
+
+def parse_tron_native_incoming(payload, address):
+    """[(txid, amount_trx, None)] incoming native TRX transfers.
+
+    TronGrid's account-transactions feed carries TransferContract
+    entries (amount in sun, 6 decimals); `to_address` may be base58
+    or hex. Outgoing transfers from the monitored address (sweeps)
+    are excluded so they never credit as deposits.
+    """
+    address_hex = _tron_to_hex(address)
+    out = []
+    for tx in (payload or {}).get("data", []):
+        contracts = (tx.get("raw_data") or {}).get("contract") or []
+        if not contracts:
+            continue
+        contract = contracts[0]
+        if contract.get("type") != "TransferContract":
+            continue
+        value = (contract.get("parameter") or {}).get("value") or {}
+        if not _tron_same_address(value.get("to_address"), address, address_hex):
+            continue
+        if _tron_same_address(value.get("owner_address"), address, address_hex):
+            continue
+        results = tx.get("ret") or []
+        if results and any(
+            r.get("contractRet") not in (None, "SUCCESS") for r in results
+        ):
+            continue
+        try:
+            amount_raw = int(value.get("amount") or 0)
+        except (TypeError, ValueError):
+            continue
+        if amount_raw <= 0:
+            continue
+        out.append(
+            (
+                tx.get("txID") or tx.get("transaction_id"),
+                Decimal(amount_raw) / (Decimal(10) ** 6),
+                None,
+            )
         )
     return out
 
@@ -328,8 +390,61 @@ def _tron_headers():
     return {"TRON-PRO-API-KEY": TRONGRID_API_KEY} if TRONGRID_API_KEY else None
 
 
+# Set by toncenter_key_ok() when Toncenter answers HTTP 401 for
+# the configured key: the key is then dropped for this process
+# and TON calls go out anonymously (1 RPS) instead of every
+# call failing with 401. Restarting re-probes the key.
+_ton_key_rejected = False
+
+
 def _ton_headers():
-    return {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else None
+    if TONCENTER_API_KEY and not _ton_key_rejected:
+        return {"X-API-Key": TONCENTER_API_KEY}
+    return None
+
+
+def toncenter_key_fingerprint() -> str | None:
+    """Masked view of the configured key: length + first/last 6.
+
+    This is exactly what @tonapibot displays (e.g.
+    ``d11a7f…2060cd``, 64 chars), so a startup log line lets the
+    operator compare the key the bot actually loaded against
+    the one the bot issued — a truncated/mistyped paste shows
+    up immediately, while the full secret is never logged.
+    """
+    if not TONCENTER_API_KEY:
+        return None
+    key = TONCENTER_API_KEY
+    return f"len={len(key)} {key[:6]}..{key[-6:]}"
+
+
+async def toncenter_key_ok(session) -> bool:
+    """True when no key is configured or Toncenter accepts it.
+
+    A wrong/truncated/stale key fails every TON call with
+    HTTP 401 ("API key does not exist"), which otherwise
+    surfaces only as endless withdrawal retries — checked
+    once at startup instead. On a definitive 401 the key is
+    marked rejected (see _ton_key_rejected) so later calls
+    fall back to the anonymous tier; transient failures
+    (429/5xx/network) keep the key for the next calls.
+    """
+    global _ton_key_rejected
+    if not TONCENTER_API_KEY:
+        return True
+    try:
+        async with session.get(
+            "https://toncenter.com/api/v3/masterchainInfo",
+            headers={"X-API-Key": TONCENTER_API_KEY},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as response:
+            if response.status == 200:
+                return True
+            if response.status == 401:
+                _ton_key_rejected = True
+            return False
+    except Exception:
+        return False
 
 
 async def _get_text(session, url, *, headers=None):
@@ -369,21 +484,37 @@ async def _ltc_tip_height(session):
     return await _get_int_text(session, _LTC_TIP_URL)
 
 
-async def _eth_head_number(session):
-    """Latest Ethereum block number via JSON-RPC (eth_blockNumber)."""
-    try:
-        async with session.post(
-            ETH_RPC_URL,
-            json={"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []},
-            timeout=aiohttp.ClientTimeout(total=10),
-        ) as response:
-            if response.status != 200:
-                return None
-            data = await response.json()
-        return int(data["result"], 16)
-    except Exception:
-        logger.debug("eth_blockNumber failed", exc_info=True)
-        return None
+async def _eth_head_number(session, network="ETH"):
+    """Latest block number via JSON-RPC (eth_blockNumber).
+
+    Tries the configured RPC URL first, then the built-in
+    alternates (_log_rpc_urls): public endpoints intermittently
+    answer 5xx/non-JSON, and a missing head stalls both credit
+    confirmation counts and the RPC-log deposit fallback.
+    """
+    for rpc_url in _log_rpc_urls(network):
+        try:
+            async with session.post(
+                rpc_url,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "eth_blockNumber",
+                    "params": [],
+                },
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                if response.status != 200:
+                    continue
+                data = await response.json(content_type=None)
+        except Exception:
+            logger.debug("eth_blockNumber failed for %s", rpc_url, exc_info=True)
+            continue
+        try:
+            return int(data["result"], 16)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
 
 
 async def _tron_head_number(session):
@@ -477,23 +608,240 @@ async def _process_ton(session, id_user, address):
 
 
 async def _process_tron(session, id_user, address, head_number):
+    """Credit USDT (TRC-20) and native TRX arriving at one Tron address."""
+
+    async def credit_if_ready(txid, coin, amount):
+        if not txid:
+            return
+        row_id = await DExecute.record_deposit_tx(
+            txid, "TRON", coin, address, id_user, amount
+        )
+        if row_id is None or head_number is None:
+            return
+        block_number = await _tron_block_number(session, txid)
+        if block_number is None:
+            return  # not included in a block yet
+        if head_number - block_number >= DEPOSIT_CONFIRMATIONS_TRON:
+            await _credit_and_notify(row_id)
+
     payload = await _get_json(
         session,
         _TRON_TXS_URL.format(address=address) + "?only_confirmed=false&limit=50",
         headers=_tron_headers(),
     )
     for txid, amount, _block in parse_tron_incoming(payload, address):
+        await credit_if_ready(txid, "USDT", amount)
+
+    native_payload = await _get_json(
+        session,
+        _TRON_NATIVE_TXS_URL.format(address=address) + "?only_confirmed=false&limit=50",
+        headers=_tron_headers(),
+    )
+    for txid, amount, _block in parse_tron_native_incoming(native_payload, address):
+        await credit_if_ready(txid, "TRX", amount)
+
+
+# -- RPC log fallback (Blockscout unavailable) -------------------------------
+#
+# Blockscout instances are separate indexers: BSC's can lag BscScan
+# by a lot, 404 fresh addresses, or rate-limit this host. When the
+# token-transfers fetch fails, fall back to eth_getLogs for the
+# token contracts' Transfer events to the deposit address. A
+# per-(network, contract, address) cursor advances over scanned
+# blocks (in memory), so steady-state fallback cycles only fetch
+# new ranges; the first scan covers a lookback window. Txids use
+# the same "<hash>:<log_index>" shape as the Blockscout parser, so
+# a transfer seen via both sources records identically.
+
+_TRANSFER_TOPIC = (
+    "0x"
+    + keccak.new(digest_bits=256)
+    .update(b"Transfer(address,address,uint256)")
+    .hexdigest()
+)
+_LOG_CHUNK_BLOCKS = 2000
+_LOG_MIN_CHUNK_BLOCKS = 250
+_LOG_LOOKBACK_BLOCKS = {"ETH": 20000, "BSC": 60000}
+_LOG_FIRST_SCAN_MAX_BLOCKS = 9000
+_log_scan_cursors: dict = {}
+_log_scan_lock = asyncio.Lock()
+
+
+def _parse_transfer_logs(logs, coin, decimals, address):
+    """[(coin, txid, amount, block)] from eth_getLogs Transfer entries."""
+    addr = address.lower()
+    out = []
+    for log in logs or []:
+        topics = log.get("topics") or []
+        if len(topics) < 3 or str(topics[0]).lower() != _TRANSFER_TOPIC:
+            continue
+        if ("0x" + str(topics[2])[-40:].lower()) != addr:
+            continue
+        try:
+            value = int(log.get("data") or "0x0", 16)
+            block = int(log.get("blockNumber") or "0x0", 16)
+            log_index = int(log.get("logIndex") or "0x0", 16)
+        except (TypeError, ValueError):
+            continue
+        amount = Decimal(value) / (Decimal(10) ** decimals)
+        txid = log.get("transactionHash") or ""
+        if amount <= 0 or not txid:
+            continue
+        out.append((coin, f"{txid}:{log_index}", amount, block))
+    return out
+
+
+# Built-in log-scan endpoints tried after the configured RPC URL:
+# free public endpoints differ in eth_getLogs limits, so the scan
+# moves on to the next one when a chunk is rejected.
+_LOG_FALLBACK_RPC_URLS = {
+    "ETH": ("https://eth.llamarpc.com", "https://ethereum-rpc.publicnode.com"),
+    "BSC": ("https://bsc-dataseed.binance.org", "https://binance.llamarpc.com"),
+}
+
+
+def _log_rpc_urls(network):
+    """Configured RPC URL first, then built-in alternates, deduped."""
+    primary = BSC_RPC_URL if network == "BSC" else ETH_RPC_URL
+    urls = []
+    for url in (primary, *_LOG_FALLBACK_RPC_URLS.get(network, ())):
+        url = (url or "").strip()
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+async def _eth_get_logs_once(session, rpc_url, contract, address, from_block, to_block):
+    """One eth_getLogs attempt; (logs|None, error-details-for-the-log)."""
+    params = [
+        {
+            "address": contract,
+            "fromBlock": hex(from_block),
+            "toBlock": hex(to_block),
+            "topics": [
+                _TRANSFER_TOPIC,
+                None,
+                "0x" + address.lower()[2:].rjust(64, "0"),
+            ],
+        }
+    ]
+    try:
+        async with session.post(
+            rpc_url,
+            json={"jsonrpc": "2.0", "id": 1, "method": "eth_getLogs", "params": params},
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as response:
+            if response.status != 200:
+                return None, f"HTTP {response.status} from {rpc_url}"
+            data = await response.json()
+    except Exception as exc:  # noqa: BLE001 - reported in the warning below
+        return None, f"{rpc_url}: {exc!r:.200}"
+    if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+        return (
+            None,
+            f"RPC error from {rpc_url}: {str(data.get('error') if isinstance(data, dict) else data)[:200]}",
+        )
+    return data["result"], ""
+
+
+async def _eth_get_logs(session, network, contract, address, from_block, to_block):
+    """(logs|None, combined-error) for a range, trying each endpoint in turn.
+
+    The error aggregates every endpoint's own failure (the primary
+    endpoint's matters most; a dead last-resort endpoint must not
+    mask it in the operator log).
+    """
+    errors = []
+    for rpc_url in _log_rpc_urls(network):
+        logs, error = await _eth_get_logs_once(
+            session, rpc_url, contract, address, from_block, to_block
+        )
+        if logs is not None:
+            return logs, ""
+        errors.append(error[:160])
+    return None, " | ".join(errors)[:500] or "no RPC endpoints configured"
+
+
+async def _token_items_via_logs(session, network, coin, contract, address, head_number):
+    """Recent transfers of one token via RPC logs; None if any scan fails."""
+    decimals = WITHDRAW_DECIMALS.get((coin, network))
+    if decimals is None or head_number is None:
+        return None
+    key = (network, contract.lower(), address.lower())
+    items = []
+    # Serialize scans across addresses: parallel initial lookback
+    # scans (dozens of chunk requests each) trip free-endpoint
+    # rate limits, which then reject every chunk.
+    async with _log_scan_lock:
+        cursor = _log_scan_cursors.get(key)
+        if cursor is None:
+            # First scan after startup/outage: stay within a recent
+            # window behind head -- several public endpoints refuse
+            # eth_getLogs ranges starting too far behind the tip.
+            lookback = min(
+                _LOG_LOOKBACK_BLOCKS.get(network, 20000),
+                _LOG_FIRST_SCAN_MAX_BLOCKS,
+            )
+            start = max(0, head_number - lookback + 1)
+        else:
+            start = cursor + 1
+        block = start
+        chunk = _LOG_CHUNK_BLOCKS
+        while block <= head_number:
+            end = min(head_number, block + chunk - 1)
+            logs, error = await _eth_get_logs(
+                session, network, contract, address, block, end
+            )
+            if logs is None:
+                # Public endpoints cap eth_getLogs ranges (and the
+                # cap varies): halve the range and retry the same
+                # block instead of abandoning the whole scan.
+                if chunk > _LOG_MIN_CHUNK_BLOCKS:
+                    chunk = max(_LOG_MIN_CHUNK_BLOCKS, chunk // 2)
+                    continue
+                logger.warning(
+                    "eth_getLogs failed for %s %s blocks %s-%s: %s",
+                    network,
+                    address,
+                    block,
+                    end,
+                    error,
+                )
+                return None
+            items.extend(_parse_transfer_logs(logs, coin, decimals, address))
+            block = end + 1
+        _log_scan_cursors[key] = head_number
+    return items
+
+
+async def _token_items_or_none(session, network, contracts, address, head_number):
+    """RPC-log items for every contract, or None if any scan fails."""
+    if head_number is None:
+        return None
+    items = []
+    for coin, contract in contracts.items():
+        got = await _token_items_via_logs(
+            session, network, coin, contract, address, head_number
+        )
+        if got is None:
+            return None
+        items.extend(got)
+    return items
+
+
+async def _record_token_items(items, network, id_user, address, head_number, required):
+    for coin, txid, amount, block in items:
         if not txid:
             continue
         row_id = await DExecute.record_deposit_tx(
-            txid, "TRON", "USDT", address, id_user, amount
+            txid, network, coin, address, id_user, amount
         )
-        if row_id is None or head_number is None:
-            continue
-        block_number = await _tron_block_number(session, txid)
-        if block_number is None:
-            continue  # not included in a block yet
-        if head_number - block_number >= DEPOSIT_CONFIRMATIONS_TRON:
+        if (
+            row_id is not None
+            and block is not None
+            and head_number is not None
+            and head_number - block >= required
+        ):
             await _credit_and_notify(row_id)
 
 
@@ -517,21 +865,69 @@ async def _process_eth(session, id_user, address, head_number):
     transfers = await _get_json(
         session, base + "/token-transfers?page_size=50&type=ERC-20"
     )
-    for txid, amount, block in parse_erc20_incoming(
-        transfers, address, USDT_ETH_CONTRACT
-    ):
-        if not txid:
-            continue
-        row_id = await DExecute.record_deposit_tx(
-            txid, "ETH", "USDT", address, id_user, amount
+    if transfers is None:
+        # Blockscout unavailable: fall back to RPC Transfer logs.
+        items = await _token_items_or_none(
+            session, "ETH", ETH_TOKEN_CONTRACTS, address, head_number
         )
-        if (
-            row_id is not None
-            and block is not None
-            and head_number is not None
-            and head_number - block >= DEPOSIT_CONFIRMATIONS_ETH
-        ):
-            await _credit_and_notify(row_id)
+        if items is None:
+            logger.warning(
+                "ETH token deposit fetch failed for %s (Blockscout API); "
+                "retrying next cycle",
+                address,
+            )
+            return
+    else:
+        items = [
+            (coin, txid, amount, block)
+            for coin, contract in ETH_TOKEN_CONTRACTS.items()
+            for txid, amount, block in parse_erc20_incoming(
+                transfers, address, contract
+            )
+        ]
+    await _record_token_items(
+        items, "ETH", id_user, address, head_number, DEPOSIT_CONFIRMATIONS_ETH
+    )
+
+
+async def _process_bsc(session, id_user, address, head_number):
+    """USDT (BEP20) transfers to one BNB Smart Chain address.
+
+    Blockscout BSC serves the same /api/v2 token-transfers schema
+    as Ethereum Blockscout, so the ERC-20 parser (which reads the
+    token decimals from the payload — 18 for BSC USDT) is reused.
+    """
+    base = f"{_BSC_BLOCKSCOUT_URL}/addresses/{address}"
+    transfers = await _get_json(
+        session, base + "/token-transfers?page_size=50&type=ERC-20"
+    )
+    if transfers is None:
+        # Blockscout BSC is a separate indexer from BscScan and can
+        # lag, rate-limit, or 404 fresh addresses (non-200 -> None):
+        # fall back to recent RPC Transfer logs on the BSC endpoint.
+        # Either source answering on a later cycle picks the
+        # transfer up and credits it.
+        items = await _token_items_or_none(
+            session, "BSC", BSC_TOKEN_CONTRACTS, address, head_number
+        )
+        if items is None:
+            logger.warning(
+                "BSC deposit fetch failed for %s (Blockscout API); "
+                "retrying next cycle",
+                address,
+            )
+            return
+    else:
+        items = [
+            (coin, txid, amount, block)
+            for coin, contract in BSC_TOKEN_CONTRACTS.items()
+            for txid, amount, block in parse_erc20_incoming(
+                transfers, address, contract
+            )
+        ]
+    await _record_token_items(
+        items, "BSC", id_user, address, head_number, DEPOSIT_CONFIRMATIONS_BSC
+    )
 
 
 async def _cycle(session):
@@ -543,7 +939,7 @@ async def _cycle(session):
     unique = {}
     for id_user, _coin, network, address in rows:
         unique.setdefault((network, address), id_user)
-    tip_height = ltc_tip = tron_head = eth_head = None
+    tip_height = ltc_tip = tron_head = eth_head = bsc_head = None
     networks = {network for network, _addr in unique}
     if "BTC" in networks:
         tip_height = await _btc_tip_height(session)
@@ -552,7 +948,14 @@ async def _cycle(session):
     if "TRON" in networks:
         tron_head = await _tron_head_number(session)
     if "ETH" in networks:
-        eth_head = await _eth_head_number(session)
+        eth_head = await _eth_head_number(session, "ETH")
+    if "BSC" in networks:
+        bsc_head = await _eth_head_number(session, "BSC")
+        if bsc_head is None:
+            logger.warning(
+                "BSC head unavailable via all RPC endpoints; "
+                "BSC deposits will not credit until one recovers"
+            )
 
     semaphore = asyncio.Semaphore(_CONCURRENCY)
 
@@ -569,6 +972,8 @@ async def _cycle(session):
                     await _process_tron(session, id_user, address, tron_head)
                 elif network == "ETH":
                     await _process_eth(session, id_user, address, eth_head)
+                elif network == "BSC":
+                    await _process_bsc(session, id_user, address, bsc_head)
             except Exception:
                 logger.debug(
                     "deposit processing failed for %s %s",

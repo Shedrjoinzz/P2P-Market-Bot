@@ -7,6 +7,7 @@ instead of per-row round-trips) and their observable semantics.
 import os
 import sys
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -109,6 +110,25 @@ class AdCountsTests(AsyncDbTestCase):
                 currency="USD", type_add="sell", exclude_user_id=1
             ),
             {"BTC": 1},
+        )
+
+    async def test_counts_exclude_dust_volume(self):
+        # Published but remaining volume cannot satisfy the minimum
+        # limit (0 * rate < min): the offers list hides such ads, so
+        # the coin badge must not count them either.
+        await self._insert_ad(crypto="BTC", published=True)
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            await session.execute(
+                update(Models.Advertisement).values(count=Decimal("0"))
+            )
+
+        self.assertEqual(await DExecute.select_crypto_ad_counts(), {})
+        self.assertEqual(
+            await DExecute.select_crypto_ad_counts(
+                currency="RUB", type_add="sell", exclude_user_id=999
+            ),
+            {},
         )
 
     async def test_single_count_keeps_none_semantics(self):

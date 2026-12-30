@@ -112,6 +112,10 @@ class FeesSettingsTests(AsyncDbTestCase):
                 "fees_wallet_coin_LTC",
                 "fees_wallet_coin_USDT",
                 "fees_wallet_coin_ETH",
+                "fees_wallet_coin_TRX",
+                "fees_wallet_coin_USDC",
+                "fees_wallet_coin_XAUT",
+                "fees_wallet_coin_GRAM",
                 "fees_menu",
             ],
         )
@@ -135,7 +139,12 @@ class FeesSettingsTests(AsyncDbTestCase):
         self.assertIn("Choose a network for USDT", text)
         self.assertEqual(
             _callbacks(markup),
-            ["fees_wallet_net_USDT_TRON", "fees_wallet_net_USDT_ETH", "fees_wallet"],
+            [
+                "fees_wallet_net_USDT_TRON",
+                "fees_wallet_net_USDT_ETH",
+                "fees_wallet_net_USDT_BSC",
+                "fees_wallet",
+            ],
         )
 
         view = FakeCall("fees_wallet_net_USDT_TRON")
@@ -177,7 +186,7 @@ class FeesSettingsTests(AsyncDbTestCase):
         self.assertIn("500 USDT", text)
 
     async def test_unknown_coin_or_route_ignored(self):
-        bad_coin = FakeCall("fees_wallet_coin_GRAM")
+        bad_coin = FakeCall("fees_wallet_coin_BNB")
         await self.fees_h.fees_wallet_coin(bad_coin)
         self.assertEqual(bad_coin.message.edits, [])
 

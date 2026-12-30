@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 
 from sqlalchemy import bindparam, delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
@@ -21,7 +22,9 @@ from ._common import (
     ORDER_PAID,
     _credit_balance,
     _debit_balance_conditional,
+    _effective_offer_rate,
     _has_active_orders,
+    _market_rate_key,
     _order_info,
     _record_ledger,
     _release_reservation,
@@ -101,6 +104,53 @@ class ListingRepo:
                         crypto=bindparam("symbol"), price=bindparam("new_price")
                     ),
                     inserts,
+                )
+            # Keep floating ads' stored snapshot at the current effective
+            # price (exchange rate plus their percentage adjustment), so
+            # list displays and SQL-side checks see a fresh price between
+            # the 10-second pricing cycles.
+            floating_rows = (
+                await session.execute(
+                    select(
+                        Models.Advertisement.id,
+                        Models.Advertisement.crypto,
+                        Models.Advertisement.currency,
+                        Models.Advertisement.rate_premium,
+                    ).where(Models.Advertisement.rate_type == "floating")
+                )
+            ).all()
+            floating_updates = []
+            for offer_id, crypto, currency, premium in floating_rows:
+                if (
+                    str(crypto or "").upper() == "USDT"
+                    and str(currency or "").upper() == "USD"
+                ):
+                    base = Decimal("1")
+                else:
+                    base = set_list.get(_market_rate_key(crypto, currency))
+                if base is None:
+                    continue
+                effective = _effective_offer_rate(
+                    SimpleNamespace(
+                        crypto_rates=None,
+                        crypto=crypto,
+                        currency=currency,
+                        rate_type="floating",
+                        rate_premium=premium,
+                    ),
+                    market_rate=base,
+                )
+                if effective is not None and effective > 0:
+                    floating_updates.append(
+                        {"offer_id": offer_id, "new_price": effective}
+                    )
+            if floating_updates:
+                ads_table = Models.Advertisement.__table__
+                await session.execute(
+                    update(ads_table)
+                    .where(ads_table.c.id == bindparam("offer_id"))
+                    .values(crypto_rates=bindparam("new_price")),
+                    floating_updates,
                 )
 
     async def select_listing_crypto() -> list:

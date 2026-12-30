@@ -105,8 +105,16 @@ class CrossRateTests(unittest.TestCase):
         # Input dict is not mutated.
         self.assertNotIn("SOLRUB", rates)
 
-    def test_direct_pair_always_wins(self):
+    def test_cross_via_usdt_wins_over_thin_direct_pair(self):
+        # Direct RUB pairs can print a stale last-trade price for months;
+        # the liquid USDT legs (coinUSDT x USDT/RUB) are fresher and win
+        # whenever both are available.
         rates = {"SOLUSDT": 150.0, "SOLRUB": 13000.0, "USDTRUB": 90.0}
+        derived = self.derive(rates, ["SOL"])
+        self.assertEqual(derived["SOLRUB"], 150.0 * 90.0)
+
+    def test_direct_pair_kept_when_cross_leg_missing(self):
+        rates = {"SOLRUB": 13000.0}
         derived = self.derive(rates, ["SOL"])
         self.assertEqual(derived["SOLRUB"], 13000.0)
 

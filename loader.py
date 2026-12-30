@@ -70,12 +70,16 @@ def create_fsm_storage(redis_url: str | None):
         raise RuntimeError(
             f"REDIS_URL must start with redis:// or rediss://, got {redis_url!r}"
         )
+    # Bounded waits: a dead/unreachable Redis must fail fast instead
+    # of hanging every FSM-touching handler (button spinners) forever.
     client = AsyncRedis(
         host=parts.hostname or "localhost",
         port=parts.port or 6379,
         db=int(parts.path.lstrip("/") or 0),
         password=unquote(parts.password) if parts.password else None,
         ssl=parts.scheme == "rediss",
+        socket_connect_timeout=5,
+        socket_timeout=5,
     )
     return RedisStorage(client)
 

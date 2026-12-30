@@ -507,6 +507,9 @@ _HOT_PATHS = {
     "LTC": [84 | _HARDENED, 2 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
     "TRON": [44 | _HARDENED, 195 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
     "ETH": [44 | _HARDENED, 60 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
+    # BSC reuses the Ethereum derivation: same keys/addresses,
+    # different chain (balances live on BSC, not Ethereum).
+    "BSC": [44 | _HARDENED, 60 | _HARDENED, HOT_ACCOUNT | _HARDENED, 0, 0],
 }
 
 _MAIN_PATHS = {
@@ -514,6 +517,7 @@ _MAIN_PATHS = {
     "LTC": [84 | _HARDENED, 2 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
     "TRON": [44 | _HARDENED, 195 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
     "ETH": [44 | _HARDENED, 60 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
+    "BSC": [44 | _HARDENED, 60 | _HARDENED, MAIN_ACCOUNT | _HARDENED, 0, 0],
 }
 
 # User-account (account 0) path templates; the last element is the index.
@@ -522,6 +526,7 @@ _USER_PATHS = {
     "LTC": [84 | _HARDENED, 2 | _HARDENED, 0 | _HARDENED, 0],
     "TRON": [44 | _HARDENED, 195 | _HARDENED, 0 | _HARDENED, 0],
     "ETH": [44 | _HARDENED, 60 | _HARDENED, 0 | _HARDENED, 0],
+    "BSC": [44 | _HARDENED, 60 | _HARDENED, 0 | _HARDENED, 0],
 }
 
 
@@ -539,9 +544,11 @@ class HdWallet:
             return ltc_deposit_address(self._seed, index)
         if (coin, network) == ("GRAM", "TON"):
             return ton_deposit_address(self._seed, index)
-        if (coin, network) == ("USDT", "TRON"):
+        if (coin, network) in (("USDT", "TRON"), ("TRX", "TRON")):
             return tron_deposit_address(self._seed, index)
-        if network == "ETH" and coin in ("ETH", "USDT"):
+        if network == "ETH" and coin in ("ETH", "USDT", "USDC", "XAUT"):
+            return eth_deposit_address(self._seed, index)
+        if (coin, network) == ("USDT", "BSC"):
             return eth_deposit_address(self._seed, index)
         raise ValueError(f"unsupported deposit route: {coin} on {network}")
 
@@ -576,7 +583,7 @@ class HdWallet:
             return _ltc_address(priv)
         if network == "TRON":
             return _tron_address(priv)
-        if network == "ETH":
+        if network in ("ETH", "BSC"):
             return _eth_address(priv)
         raise ValueError(f"unsupported hot network: {network}")
 
@@ -599,7 +606,7 @@ class HdWallet:
             return _ltc_address(priv)
         if network == "TRON":
             return _tron_address(priv)
-        if network == "ETH":
+        if network in ("ETH", "BSC"):
             return _eth_address(priv)
         raise ValueError(f"unsupported main network: {network}")
 

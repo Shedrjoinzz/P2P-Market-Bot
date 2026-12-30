@@ -6,6 +6,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
 from loader import router
+from src.database._common import _effective_offer_rate
 from src.database.dbase import DExecute
 from src.filters.filter import limits, parse_finite_positive_float
 from src.handlers.keyboards import inline_keyboards as ikb
@@ -60,12 +61,19 @@ def _fmt_decimal(value) -> str:
         return str(value)
 
 
+def _offer_rate(offer):
+    raw = getattr(offer, "effective_rate", None)
+    if raw is None:
+        raw = getattr(offer, "crypto_rates", None)
+    try:
+        return Decimal(str(raw or 0))
+    except Exception:
+        return Decimal("0")
+
+
 def _sort_offers(offers, sort):
     def _rate(offer):
-        try:
-            return Decimal(str(offer.crypto_rates or 0))
-        except Exception:
-            return Decimal("0")
+        return _offer_rate(offer)
 
     if sort == "price_desc":
         return sorted(offers, key=_rate, reverse=True)
@@ -79,7 +87,7 @@ def _filter_offers_by_amount(offers, amount_dec):
     out = []
     for offer in offers:
         try:
-            rate = Decimal(str(offer.crypto_rates or 0))
+            rate = _offer_rate(offer)
             min_dec = Decimal(str(offer.limit_deals_min or 0))
             max_dec = Decimal(str(offer.limit_deals_max or 0))
             count_dec = Decimal(str(offer.count or 0))
@@ -136,6 +144,18 @@ async def _show_offers(call, coin, payment_id, side, page=1, sort=None, state=No
         coin, user_p2p_market.currency_market, str(payment_id), type_filter
     )
     visible = [o for o in (offers or []) if o.id_user != call.from_user.id]
+    try:
+        rates_map = {
+            symbol: price
+            for symbol, price in (await DExecute.select_all_crypto_rates() or [])
+        }
+    except Exception:
+        rates_map = {}
+    for _offer in visible:
+        try:
+            _offer.effective_rate = _effective_offer_rate(_offer, rates_map)
+        except Exception:
+            pass
 
     # Amount filter + sort context persisted in FSM across pagination.
     filter_amount = None

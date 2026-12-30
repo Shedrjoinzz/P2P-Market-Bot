@@ -16,10 +16,11 @@ from aiogram import F, exceptions, types
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 
-from loader import router
+from loader import bot, get_bot_username, router
+from src.database._common import _normalize_rate_type
 from src.database.dbase import DExecute
 from src.database.model import parse_payment_ids
-from src.filters.filter import parse_finite_positive_float
+from src.filters.filter import fmt_fiat_rate, parse_finite_positive_float
 from src.handlers.keyboards import inline_keyboards as ikb
 from src.states.state import DealAccept, ReviewState, fsm_data
 from src.system.message_system import _messages
@@ -143,14 +144,18 @@ def _price_deviation(rate_value, market_value):
 
 
 def _fmt_rate(value) -> str:
-    """Grouped rate for the ad card: 6150000 -> '6 150 000'."""
+    """Fiat rate as money: 6150000 -> '6 150 000.00', 62.4035 -> '62.40'."""
+    return fmt_fiat_rate(value)
+
+
+def _fmt_premium(premium) -> str:
+    """Signed percent text without the trailing % (card template adds it)."""
     try:
-        dec = Decimal(str(value))
+        value = Decimal(str(premium or 0))
     except Exception:
-        return _fmt_decimal(value)
-    if abs(dec) >= 1000:
-        return f"{dec:,.0f}".replace(",", " ")
-    return _fmt_decimal(dec)
+        value = Decimal("0")
+    sign = "+" if value > 0 else ""
+    return f"{sign}{format(value.normalize(), 'f')}"
 
 
 def _fmt_grouped(value) -> str:
@@ -376,14 +381,106 @@ async def _seller_stats(seller_id):
     return _display_name(seller), positive, negative, percent
 
 
+async def _offer_payment_method_names(offer) -> str:
+    """Deduped payment-method names for the ad card (no card masks)."""
+    payment_ids = parse_payment_ids(offer.payment_method)
+    records_by_id = await DExecute.select_payments_by_ids(offer.id_user, payment_ids)
+    names = []
+    for payment_id in payment_ids:
+        record = records_by_id.get(payment_id)
+        if record is None:
+            continue
+        name = str(record.payment_method or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return ", ".join(names) or "—"
+
+
+def _terms_block(messages, offer) -> str:
+    """Collapsible deal-terms quote for the ad card ("" when unset)."""
+    terms = getattr(offer, "terms", None)
+    if not terms:
+        return ""
+    return (
+        f"\n{messages['ad_card_terms_label']}\n"
+        f"<blockquote expandable>{html.escape(str(terms))}</blockquote>"
+    )
+
+
+def _fiat_per_usd(currency, rates_map):
+    """How many units of ``currency`` one USD buys, from the rates map."""
+    currency = str(currency or "").upper()
+    if currency == "USD":
+        return Decimal("1")
+    raw = (rates_map or {}).get("USDT" + currency)
+    if not raw:
+        return None
+    try:
+        return Decimal(str(raw))
+    except Exception:
+        return None
+
+
+def _fast_line(messages, avg_seconds) -> str:
+    """'Recent deals accepted within a minute' line, when data is fast."""
+    if avg_seconds is None:
+        return ""
+    if avg_seconds < 60:
+        return messages["ad_card_fast_minute"] + "\n"
+    if avg_seconds < 3600:
+        return (
+            messages["ad_card_fast_minutes"].format(
+                minutes=max(1, round(avg_seconds / 60))
+            )
+            + "\n"
+        )
+    return ""
+
+
 async def _render_offer_card(call, state, offer, lang_code, ctx=None):
+    from src.handlers.user.p2p_profile import (
+        PERIOD_ALL,
+        _display_name,
+        _reviews,
+        _trade_stats,
+    )
+
     messages = _messages["message"][lang_code]
     buttons = _messages["button"][lang_code]
-    records = await _offer_payment_records(offer)
-    payment_lines = "\n".join(f"• {label}" for _, label in records) or "—"
-    seller_name, positive, negative, percent = await _seller_stats(offer.id_user)
-    total = positive + negative
-    stats = messages["ad_card_stats"].format(total=total, percent=percent)
+
+    seller = await DExecute.select_user_all_info(offer.id_user)
+    if seller is not None:
+        positive, negative, reviews_percent = _reviews(seller)
+        seller_name = _display_name(seller).lstrip("@")
+        seller_currency = getattr(seller, "currency", None)
+    else:
+        positive = negative = reviews_percent = 0
+        seller_name = str(offer.id_user)
+        seller_currency = None
+    total_reviews = positive + negative
+
+    stats = await _trade_stats(offer.id_user, seller_currency, PERIOD_ALL)
+    finished = stats["finished"]
+    pct_completed = (
+        (Decimal(stats["completed"] * 100) / Decimal(finished)).quantize(
+            Decimal("0.01")
+        )
+        if finished
+        else Decimal("0")
+    )
+    rates = {
+        symbol: price
+        for symbol, price in (await DExecute.select_all_crypto_rates() or [])
+    }
+    per_usd = _fiat_per_usd(stats["volume_currency"], rates)
+    volume_usd = stats["volume"] / per_usd if per_usd else stats["volume"]
+    stats_text = messages["ad_card_stats"].format(
+        deals=stats["completed"],
+        percent=_fmt_decimal(pct_completed),
+        volume=_fmt_grouped(volume_usd.quantize(Decimal("0.01"))),
+    )
+    fast_line = _fast_line(messages, stats["avg_seconds"])
+
     try:
         rate_dec = Decimal(str(offer.crypto_rates or 0))
         count_dec = Decimal(str(offer.count or 0))
@@ -397,24 +494,52 @@ async def _render_offer_card(call, state, offer, lang_code, ctx=None):
     else:
         min_crypto = max_crypto = Decimal("0")
     max_fiat = max_dec if max_dec > 0 else count_dec * rate_dec
+
+    usd_segment = ""
+    offer_per_usd = _fiat_per_usd(offer.currency, rates)
+    if offer_per_usd and rate_dec > 0:
+        usd_segment = f" · ${_fmt_rate(rate_dec / offer_per_usd)}"
+
     time_line = ""
     if getattr(offer, "amount_time", None):
         time_line = messages["ad_card_payment_time"].format(minutes=offer.amount_time)
+    payment_line = html.escape(await _offer_payment_method_names(offer))
+    terms_block = _terms_block(messages, offer)
+    if _normalize_rate_type(getattr(offer, "rate_type", None)) == "floating":
+        floating_line = messages["ad_card_floating_rate"].format(
+            premium=_fmt_premium(getattr(offer, "rate_premium", None))
+        )
+        terms_block = floating_line + terms_block
+
+    bot_username = await get_bot_username(bot)
+    offer_ref = f"#O{offer.id}"
+    seller_link = html.escape(seller_name)
+    if bot_username:
+        offer_ref = (
+            f'<a href="https://t.me/{bot_username}?start=O{offer.id}">'
+            f"{offer_ref}</a>"
+        )
+        profile_url = f"https://t.me/{bot_username}?start=u{offer.id_user}o{offer.id}"
+        seller_link = f'<a href="{profile_url}">{seller_link}</a>'
+
     card_key = "ad_card_info_sell" if offer.type_add == "sell" else "ad_card_info_buy"
     text = messages[card_key].format(
-        offer_id=offer.id,
-        seller=html.escape(seller_name),
-        stats=stats,
-        rate=_fmt_rate(rate_dec),
-        currency=offer.currency,
-        count=_fmt_decimal(count_dec),
+        offer_ref=offer_ref,
+        seller_link=seller_link,
         crypto=offer.crypto,
-        min_fiat=_fmt_rate(min_dec),
-        max_fiat=_fmt_rate(max_fiat),
-        min_crypto=_fmt_decimal(min_crypto),
-        max_crypto=_fmt_decimal(max_crypto),
-        payment_lines=payment_lines,
+        currency=offer.currency,
+        stats=stats_text,
+        fast_line=fast_line,
+        rate=_fmt_rate(rate_dec),
+        usd_segment=usd_segment,
+        count=_fmt_grouped(count_dec),
+        min_fiat=_fmt_grouped(min_dec),
+        max_fiat=_fmt_grouped(max_fiat),
+        min_crypto=_fmt_grouped(min_crypto),
+        max_crypto=_fmt_grouped(max_crypto),
+        payment_line=payment_line,
         time_line=time_line,
+        terms_block=terms_block,
     )
     if ctx and ctx.get("payment"):
         back_callback = (
@@ -428,7 +553,9 @@ async def _render_offer_card(call, state, offer, lang_code, ctx=None):
         "buy_offer_button" if offer.type_add == "sell" else "sell_offer_button"
     )
     primary_text = buttons[primary_key].format(offer.crypto)
-    reviews_text = buttons["offer_reviews"].format(total=total, percent=percent)
+    reviews_text = buttons["offer_reviews"].format(
+        total=total_reviews, percent=reviews_percent
+    )
     if state is not None and ctx:
         async with fsm_data(state) as data:
             data["view_ctx"] = ctx

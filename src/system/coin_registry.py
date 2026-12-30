@@ -16,10 +16,18 @@ but the blockchain is still TON, so GRAM deposits live on network
 DEPOSIT_ROUTES: dict[str, tuple[str, ...]] = {
     "BTC": ("BTC",),
     "LTC": ("LTC",),
-    "USDT": ("TRON", "ETH"),
+    "USDT": ("TRON", "ETH", "BSC"),
     "ETH": ("ETH",),
+    "TRX": ("TRON",),
+    "USDC": ("ETH",),
+    "XAUT": ("ETH",),
     "GRAM": ("TON",),
 }
+
+# Deposit routes that have no instant-withdrawal broadcast path yet.
+# Balances can be deposited/traded internally; withdrawals for these
+# coins are handled manually until a broadcast path is added.
+DEPOSIT_ONLY_COINS = frozenset()
 
 # Every (coin, network) pair users can withdraw to (instant payouts
 # from the hot wallet). GRAM is deposit-only for now: no broadcast
@@ -30,22 +38,40 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("USDT", "TRON"),
     ("USDT", "ETH"),
     ("ETH", "ETH"),
+    ("USDT", "BSC"),
+    ("TRX", "TRON"),
+    ("USDC", "ETH"),
+    ("XAUT", "ETH"),
+    ("GRAM", "TON"),
 )
 
 # (coin, network) pairs shown on the admin hot/main wallet screens:
-# every withdrawable route plus deposit-only GRAM, whose hot/main
-# addresses exist so the operator can fund them ahead of withdrawals.
-WALLET_ROUTES: tuple[tuple[str, str], ...] = ROUTES + (("GRAM", "TON"),)
+# every deposit route (withdrawable ones included), whose hot/main
+# chain addresses exist for funding and sweep destinations.
+WALLET_ROUTES: tuple[tuple[str, str], ...] = ROUTES
 
 # Coins offered in the withdraw picker, in display order.
-WITHDRAW_COINS: tuple[str, ...] = ("BTC", "USDT", "ETH", "LTC")
+WITHDRAW_COINS: tuple[str, ...] = (
+    "BTC",
+    "USDT",
+    "ETH",
+    "LTC",
+    "TRX",
+    "USDC",
+    "XAUT",
+    "GRAM",
+)
 
 _ROUTE_LABELS: dict[tuple[str, str], str] = {
     ("BTC", "BTC"): "Bitcoin",
     ("LTC", "LTC"): "Litecoin",
     ("USDT", "TRON"): "TRON (TRC-20)",
     ("USDT", "ETH"): "Ethereum (ERC-20)",
+    ("USDT", "BSC"): "BNB Smart Chain (BEP20)",
     ("ETH", "ETH"): "Ethereum",
+    ("TRX", "TRON"): "TRON",
+    ("USDC", "ETH"): "Ethereum (ERC-20)",
+    ("XAUT", "ETH"): "Ethereum (ERC-20)",
     ("GRAM", "TON"): "TON (Gram)",
 }
 

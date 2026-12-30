@@ -1,6 +1,7 @@
 """P2P Market -> My profile: stats, username, blacklist, reviews."""
 
 import os
+import re
 import sys
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -124,6 +125,43 @@ class P2PProfileRepoTests(AsyncDbTestCase):
             await DExecute.set_p2p_username(999999, "trader_two"), "missing"
         )
 
+    async def test_random_name_assignment_lookup_and_force(self):
+        await _insert_user(self, USER)
+        name = await DExecute.assign_random_p2p_username(USER)
+        self.assertIsNotNone(name)
+        self.assertTrue(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", name))
+        # Idempotent without force; lookup is case-insensitive.
+        self.assertEqual(await DExecute.assign_random_p2p_username(USER), name)
+        found = await DExecute.select_user_by_p2p_username(name.upper())
+        self.assertIsNotNone(found)
+        self.assertEqual(found.id_user, USER)
+        self.assertIsNone(await DExecute.select_user_by_p2p_username("no_such_name"))
+        # Force (the dice button) rotates to a different name.
+        changed = await DExecute.assign_random_p2p_username(USER, force=True)
+        self.assertIsNotNone(changed)
+        self.assertNotEqual(changed, name)
+        self.assertIsNone(await DExecute.assign_random_p2p_username(999999))
+
+    async def test_touch_user_last_seen_throttled_and_missing(self):
+        await _insert_user(self, USER)
+        self.assertIsNone((await DExecute.select_user_all_info(USER)).last_seen)
+
+        first = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        self.assertTrue(await DExecute.touch_user_last_seen(USER, first))
+        stored = (await DExecute.select_user_all_info(USER)).last_seen
+        self.assertIsNotNone(stored)
+
+        # Inside the 5-minute write throttle the stamp is left alone.
+        self.assertFalse(
+            await DExecute.touch_user_last_seen(USER, first + timedelta(minutes=1))
+        )
+        self.assertTrue(
+            await DExecute.touch_user_last_seen(USER, first + timedelta(minutes=6))
+        )
+        self.assertFalse(
+            await DExecute.touch_user_last_seen(999999, first + timedelta(hours=1))
+        )
+
     async def test_blacklist_statuses_and_list(self):
         await _insert_user(self, USER)
         await _insert_user(self, OTHER)
@@ -184,11 +222,35 @@ class P2PProfileHandlerTests(AsyncDbTestCase):
         markup = await market_menu("en", USER)
         self.assertIn("p2p_profile", _callbacks(markup))
 
+    async def test_market_menu_layout_buy_sell_share_first_row(self):
+        from src.handlers.keyboards.inline_keyboards import market_menu
+
+        markup = await market_menu("en", USER)
+        rows = [
+            [button.callback_data for button in row] for row in markup.inline_keyboard
+        ]
+        self.assertEqual(
+            rows,
+            [
+                ["buy", "sell"],
+                ["order_history"],
+                ["myOffersPage_1"],
+                ["payment_currency"],
+                ["p2p_profile"],
+                ["back_menu"],
+            ],
+        )
+
     async def test_profile_default_30_days(self):
         call = FakeCall("p2p_profile")
         await self.profile_h.p2p_profile(call, self.state)
         text, markup = call.message.edits[-1]
-        self.assertIn("Pompous Lamb", text)
+        assigned_name = (await DExecute.select_user_all_info(USER)).p2p_username
+        self.assertIsNotNone(assigned_name)
+        self.assertIn(assigned_name, text)
+        self.assertNotIn("Pompous Lamb", text)
+        self.assertNotIn(f"@{assigned_name}", text.splitlines()[0])
+        self.assertIn("Registered 1 January 2024", text)
         self.assertIn("30 days", text)
         self.assertIn("<b>1</b>", text)
         self.assertIn("<b>50%</b>", text)
@@ -220,6 +282,15 @@ class P2PProfileHandlerTests(AsyncDbTestCase):
         self.assertIn("100 USD", text)
         self.assertIn("5 min", text)
 
+    async def test_random_username_button_changes_name(self):
+        call = FakeCall("profile_random_username")
+        await self.profile_h.profile_random_username(call, self.state)
+        name = (await DExecute.select_user_all_info(USER)).p2p_username
+        self.assertIsNotNone(name)
+        text, markup = call.message.edits[-1]
+        self.assertIn(name, text)
+        self.assertEqual(_callbacks(markup)[0], "profile_period_30")
+
     async def test_reviews_screen(self):
         call = FakeCall("profile_reviews")
         await self.profile_h.profile_reviews(call, self.state)
@@ -248,7 +319,8 @@ class P2PProfileHandlerTests(AsyncDbTestCase):
         ok = FakeMessage("@new_trader")
         await self.profile_h.profile_username_input(ok, self.state)
         self.assertIsNone(self.state.state)
-        self.assertIn("@new_trader", ok.answers[-1][0])
+        self.assertIn("new_trader", ok.answers[-1][0])
+        self.assertNotIn("@new_trader", ok.answers[-1][0])
         self.assertEqual(
             (await DExecute.select_user_all_info(USER)).p2p_username, "new_trader"
         )
@@ -329,5 +401,134 @@ class P2PProfileHandlerTests(AsyncDbTestCase):
         self.assertIsNotNone(order)
 
 
+class RandomP2PNameGenerationTests(unittest.TestCase):
+    def test_generated_names_match_username_rules(self):
+        from src.database.users_repo import generate_p2p_name, normalize_p2p_username
+
+        for _ in range(200):
+            name = generate_p2p_name()
+            self.assertEqual(normalize_p2p_username(name), name)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class PublicProfileTests(AsyncDbTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await _insert_user(self, USER, name="Viewer", lastname="One")
+        await _insert_user(
+            self,
+            OTHER,
+            name="Other",
+            lastname="User",
+            positive_reviews=15,
+            negative_reviews=0,
+            last_seen=datetime.now(timezone.utc) - timedelta(days=730),
+        )
+        now = datetime.now(timezone.utc)
+        await _insert_order(
+            self,
+            "completed",
+            now - timedelta(days=2),
+            now - timedelta(days=2) + timedelta(seconds=30),
+            "72",
+        )
+        await _insert_order(
+            self, "cancelled", now - timedelta(days=1), now - timedelta(days=1), "10"
+        )
+        await _insert_order(
+            self,
+            "completed",
+            now - timedelta(days=40),
+            now - timedelta(days=40) + timedelta(minutes=10),
+            "28",
+        )
+
+    async def test_show_public_profile_30_days(self):
+        from src.handlers.user.p2p_profile import show_public_profile
+
+        message = FakeMessage(user_id=USER)
+        sent = await show_public_profile(message, USER, OTHER, 5)
+        self.assertIsNotNone(sent)
+        text, markup = message.answers[-1]
+        self.assertIn("Other User", text)
+        self.assertNotIn("@user980002", text.splitlines()[0])
+        self.assertIn("1 January 2024", text)
+        self.assertIn("Last active 2 yr ago", text)
+        self.assertIn("1 deals · 50% completed · $72", text)
+        self.assertIn("less than a minute", text)
+        callbacks = _callbacks(markup)
+        self.assertIn(f"pubProfilePeriod_all_{OTHER}_5", callbacks)
+        self.assertIn(f"pubProfileBlock_{OTHER}_5_30", callbacks)
+        self.assertIn("viewOffer_5", callbacks)
+        self.assertIn("No ads", _labels(markup))
+
+    async def test_period_switch_and_toggle_block(self):
+        from src.handlers.user import p2p_profile as profile_h
+
+        state = FakeState()
+        call = FakeCall(f"pubProfilePeriod_all_{OTHER}_0")
+        await profile_h.pub_profile_period(call, state)
+        text, _markup = call.message.edits[-1]
+        self.assertIn("2 deals · 66.67% completed · $100", text)
+
+        block_call = FakeCall(f"pubProfileBlock_{OTHER}_0_all")
+        await profile_h.pub_profile_block(block_call, state)
+        self.assertEqual(await DExecute.select_user_blacklist(USER), [OTHER])
+        self.assertIn("Unblock user", _labels(block_call.message.edits[-1][1]))
+
+        again = FakeCall(f"pubProfileBlock_{OTHER}_0_all")
+        await profile_h.pub_profile_block(again, state)
+        self.assertEqual(await DExecute.select_user_blacklist(USER), [])
+        self.assertIn("Block user", _labels(again.message.edits[-1][1]))
+
+    async def test_reviews_and_ads_alerts(self):
+        from src.handlers.user import p2p_profile as profile_h
+
+        reviews_call = FakeCall(f"pubProfileReviews_{OTHER}")
+        await profile_h.pub_profile_reviews(reviews_call)
+        self.assertIn("15 reviews · 100% positive", reviews_call.answers[-1][0])
+
+        ads_call = FakeCall(f"pubProfileAds_{OTHER}")
+        await profile_h.pub_profile_ads(ads_call)
+        self.assertIn("no active ads", ads_call.answers[-1][0].lower())
+
+    async def test_userinfo_deep_link_opens_public_profile(self):
+        from unittest import mock
+
+        from src.handlers.user import start_handler
+
+        await DExecute.set_p2p_username(OTHER, "other_trader")
+        message = FakeMessage(text="/start userinfo_other_trader", user_id=USER)
+        message.chat = SimpleNamespace(id=USER)
+        message.message_id = 123
+        with (
+            mock.patch.object(start_handler.nav_tracker, "activate", mock.AsyncMock()),
+            mock.patch.object(start_handler, "bot", SimpleNamespace()),
+        ):
+            sent = await start_handler.start_handler(message, FakeState())
+        self.assertIsNotNone(sent)
+        text = message.answers[-1][0]
+        self.assertIn("other_trader", text)
+        self.assertIn("Registered 1 January 2024", text)
+
+    async def test_last_seen_relative_buckets(self):
+        from src.handlers.user.p2p_profile import _last_seen_line
+
+        now = datetime(2026, 1, 31, 12, 0, tzinfo=timezone.utc)
+        cases = [
+            (timedelta(seconds=30), "Last active just now."),
+            (timedelta(minutes=5), "Last active 5 min ago."),
+            (timedelta(hours=3), "Last active 3 h ago."),
+            (timedelta(days=4), "Last active 4 d ago."),
+            (timedelta(days=60), "Last active 2 mo ago."),
+            (timedelta(days=730), "Last active 2 yr ago."),
+        ]
+        for delta, expected in cases:
+            user = SimpleNamespace(last_seen=now - delta)
+            self.assertEqual(_last_seen_line(user, "en", now=now), expected)
+        self.assertIsNone(
+            _last_seen_line(SimpleNamespace(last_seen=None), "en", now=now)
+        )

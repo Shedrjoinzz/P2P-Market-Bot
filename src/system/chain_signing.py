@@ -16,6 +16,7 @@ bech32 (ltc1q/ltc1p) and Base58Check (L.../M...), Tron T...,
 Ethereum 0x..., TON/GRAM user-friendly (UQ.../EQ...) and raw form.
 """
 
+import base64
 import hashlib
 import struct
 
@@ -114,22 +115,36 @@ def _convertbits(data, frombits, tobits, pad=True):
     return out
 
 
+def _is_zero_hash(data: bytes) -> bool:
+    return not any(data)
+
+
 def validate_btc_address(address: str) -> bool:
     if not isinstance(address, str) or not address:
         return False
     decoded = _bech32_decode(address)
     if decoded is not None:
-        hrp, _version, _program = decoded
-        return hrp in ("bc", "tb")
+        hrp, _version, program = decoded
+        return hrp in ("bc", "tb") and not _is_zero_hash(program)
     payload = _base58check_decode(address)
-    return payload is not None and len(payload) == 21 and payload[0] in (0x00, 0x05)
+    return (
+        payload is not None
+        and len(payload) == 21
+        and payload[0] in (0x00, 0x05)
+        and not _is_zero_hash(payload[1:])
+    )
 
 
 def validate_tron_address(address: str) -> bool:
     if not isinstance(address, str):
         return False
     payload = _base58check_decode(address)
-    return payload is not None and len(payload) == 21 and payload[0] == 0x41
+    return (
+        payload is not None
+        and len(payload) == 21
+        and payload[0] == 0x41
+        and not _is_zero_hash(payload[1:])
+    )
 
 
 def validate_ltc_address(address: str) -> bool:
@@ -137,17 +152,22 @@ def validate_ltc_address(address: str) -> bool:
         return False
     decoded = _bech32_decode(address)
     if decoded is not None:
-        hrp, _version, _program = decoded
-        return hrp in ("ltc", "ltbc")
+        hrp, _version, program = decoded
+        return hrp in ("ltc", "ltbc") and not _is_zero_hash(program)
     payload = _base58check_decode(address)
     # 0x30 = Litecoin P2PKH (L...), 0x32 = P2SH (M...)
-    return payload is not None and len(payload) == 21 and payload[0] in (0x30, 0x32)
+    return (
+        payload is not None
+        and len(payload) == 21
+        and payload[0] in (0x30, 0x32)
+        and not _is_zero_hash(payload[1:])
+    )
 
 
 def validate_ton_address(address: str) -> bool:
     """Mainnet workchain-0 TON address: UQ.../EQ... or raw 0:<hex>."""
     parsed = wallet_hd.ton_address_to_raw(address)
-    return parsed is not None and parsed[0] == 0
+    return parsed is not None and parsed[0] == 0 and not _is_zero_hash(parsed[1])
 
 
 def validate_eth_address(address: str) -> bool:
@@ -156,10 +176,10 @@ def validate_eth_address(address: str) -> bool:
     if not address.startswith("0x"):
         return False
     try:
-        int(address[2:], 16)
+        value = int(address[2:], 16)
     except ValueError:
         return False
-    return True
+    return value != 0
 
 
 def validate_address(network: str, address: str) -> bool:
@@ -169,7 +189,8 @@ def validate_address(network: str, address: str) -> bool:
         return validate_ltc_address(address)
     if network == "TRON":
         return validate_tron_address(address)
-    if network == "ETH":
+    if network in ("ETH", "BSC"):
+        # BSC shares the Ethereum address format (0x + 20 bytes).
         return validate_eth_address(address)
     if network == "TON":
         return validate_ton_address(address)
@@ -449,3 +470,320 @@ def tron_hex_address(address: str) -> str:
     if payload is None:
         raise ValueError(f"invalid Tron address: {address}")
     return payload.hex()
+
+
+# -- TON (GRAM) Wallet V4R2 transfers ---------------------------------------
+# Minimal cell/BOC builder for native GRAM transfers from the hot wallet
+# (Wallet V4R2). The layout mirrors tonsdk's WalletV4ContractR2: signing
+# cell = wallet_id(32) || valid_until(32) || seqno(32) || 0(8) || mode(8)
+# with the internal-message ("order") cell as its only ref; the external
+# message body inlines signature(512) || signing bits. Cell hashes use
+# the representation hash with ref depths (see wallet_hd._ton_cell_hash).
+
+TON_WALLET_ID = 698983191  # 0x29a9a317, mainnet workchain 0
+
+# Canonical wallet-v4R2 code cell (BOC), needed only to deploy a fresh
+# hot wallet inside its first outgoing transfer (seqno == 0).
+_TON_V4R2_CODE_BOC_HEX = "B5EE9C72410214010002D4000114FF00F4A413F4BCF2C80B010201200203020148040504F8F28308D71820D31FD31FD31F02F823BBF264ED44D0D31FD31FD3FFF404D15143BAF2A15151BAF2A205F901541064F910F2A3F80024A4C8CB1F5240CB1F5230CBFF5210F400C9ED54F80F01D30721C0009F6C519320D74A96D307D402FB00E830E021C001E30021C002E30001C0039130E30D03A4C8CB1F12CB1FCBFF1011121302E6D001D0D3032171B0925F04E022D749C120925F04E002D31F218210706C7567BD22821064737472BDB0925F05E003FA403020FA4401C8CA07CBFFC9D0ED44D0810140D721F404305C810108F40A6FA131B3925F07E005D33FC8258210706C7567BA923830E30D03821064737472BA925F06E30D06070201200809007801FA00F40430F8276F2230500AA121BEF2E0508210706C7567831EB17080185004CB0526CF1658FA0219F400CB6917CB1F5260CB3F20C98040FB0006008A5004810108F45930ED44D0810140D720C801CF16F400C9ED540172B08E23821064737472831EB17080185005CB055003CF1623FA0213CB6ACB1FCB3FC98040FB00925F03E20201200A0B0059BD242B6F6A2684080A06B90FA0218470D4080847A4937D29910CE6903E9FF9837812801B7810148987159F31840201580C0D0011B8C97ED44D0D70B1F8003DB29DFB513420405035C87D010C00B23281F2FFF274006040423D029BE84C600201200E0F0019ADCE76A26840206B90EB85FFC00019AF1DF6A26840106B90EB858FC0006ED207FA00D4D422F90005C8CA0715CBFFC9D077748018C8CB05CB0222CF165005FA0214CB6B12CCCCC973FB00C84014810108F451F2A7020070810108D718FA00D33FC8542047810108F451F2A782106E6F746570748018C8CB05CB025006CF165004FA0214CB6A12CB1FCB3FC973FB0002006C810108D718FA00D33F305224810108F459F2A782106473747270748018C8CB05CB025005CF165003FA0213CB6ACB1F12CB3FC973FB00000AF400C9ED54696225E5"
+
+
+class _TonCell:
+    """Ordinary TON cell under construction: a bit list plus refs."""
+
+    __slots__ = ("bits", "refs")
+
+    def __init__(self):
+        self.bits = []
+        self.refs = []
+
+    def write_uint(self, value, width):
+        for shift in range(width - 1, -1, -1):
+            self.bits.append((value >> shift) & 1)
+        return self
+
+    def write_bit(self, bit):
+        self.bits.append(1 if bit else 0)
+        return self
+
+    def write_bytes(self, data):
+        for byte in data:
+            self.write_uint(byte, 8)
+        return self
+
+    def write_coins(self, amount_nano):
+        """Varuint257: 4-bit byte length + big-endian value."""
+        if amount_nano == 0:
+            return self.write_uint(0, 4)
+        size = (amount_nano.bit_length() + 7) // 8
+        self.write_uint(size, 4)
+        return self.write_uint(amount_nano, size * 8)
+
+    def write_address(self, address):
+        """addr_none for None, else addr_std ('10' + anycast + wc + hash)."""
+        if address is None:
+            return self.write_uint(0, 2)
+        workchain, account_id = wallet_hd.ton_address_to_raw(address)
+        self.write_uint(2, 2)
+        self.write_bit(0)
+        self.write_uint(workchain & 0xFF, 8)
+        return self.write_bytes(account_id)
+
+    def write_cell(self, other):
+        self.bits.extend(other.bits)
+        self.refs.extend(other.refs)
+        return self
+
+    @property
+    def free_bits(self):
+        return 1023 - len(self.bits)
+
+
+def _ton_padded_bytes(bits):
+    out = bytearray()
+    for start in range(0, len(bits), 8):
+        chunk = bits[start : start + 8]
+        byte = 0
+        for bit in chunk:
+            byte = (byte << 1) | bit
+        byte <<= 8 - len(chunk)
+        if len(chunk) < 8:
+            byte |= 1 << (7 - len(chunk))  # augment '1' bit
+        out.append(byte)
+    return bytes(out)
+
+
+def _ton_depth_hash(cell, memo=None):
+    """(depth, representation hash) exactly as wallet_hd._ton_cell_hash."""
+    if memo is None:
+        memo = {}
+    key = id(cell)
+    if key in memo:
+        return memo[key]
+    children = [_ton_depth_hash(ref, memo) for ref in cell.refs]
+    bits_len = len(cell.bits)
+    d2 = 2 * (bits_len // 8) + (1 if bits_len % 8 else 0)
+    rep = bytes([len(cell.refs), d2]) + _ton_padded_bytes(cell.bits)
+    for depth, _hash in children:
+        rep += depth.to_bytes(2, "big")
+    for _depth, child_hash in children:
+        rep += child_hash
+    depth = 0 if not children else 1 + max(d for d, _ in children)
+    result = (depth, hashlib.sha256(rep).digest())
+    memo[key] = result
+    return result
+
+
+def _ton_serialize_boc(root):
+    cells = []
+    seen = set()
+
+    def visit(cell):
+        if id(cell) in seen:
+            return
+        seen.add(id(cell))
+        cells.append(cell)
+        for ref in cell.refs:
+            visit(ref)
+
+    visit(root)
+    index = {id(cell): i for i, cell in enumerate(cells)}
+    body = bytearray()
+    for cell in cells:
+        bits_len = len(cell.bits)
+        body.append(len(cell.refs))
+        body.append(2 * (bits_len // 8) + (1 if bits_len % 8 else 0))
+        body += _ton_padded_bytes(cell.bits)
+        for ref in cell.refs:
+            body.append(index[id(ref)])
+    if len(cells) > 255 or len(body) > 0xFFFF:
+        raise ValueError("BOC too large for 1-byte cell indices")
+    offset_bytes = 1 if len(body) < 256 else 2
+    out = bytearray(b"\xb5\xee\x9c\x72")
+    out.append(0x01)  # size_bytes=1, no index table, no CRC
+    out.append(offset_bytes)
+    out.append(len(cells))
+    out.append(1)  # roots
+    out.append(0)  # absent
+    out += len(body).to_bytes(offset_bytes, "big")
+    out.append(0)  # root cell index
+    return bytes(out + body)
+
+
+def _ton_parse_boc(data):
+    """Parse a BOC back into _TonCell roots (header layout as in tonsdk's
+    parse_boc_header). Only ordinary cells are supported."""
+    if data[:4] != b"\xb5\xee\x9c\x72":
+        raise ValueError("bad BOC magic")
+    flags = data[4]
+    size_bytes = flags & 0x07
+    has_idx = flags & 0x80
+    pos = 5
+
+    def read_int(width):
+        nonlocal pos
+        value = int.from_bytes(data[pos : pos + width], "big")
+        pos += width
+        return value
+
+    offset_bytes = data[pos]
+    pos += 1
+    cells_count = read_int(size_bytes)
+    roots_count = read_int(size_bytes)
+    read_int(size_bytes)  # absent count
+    tot_size = read_int(offset_bytes)
+    root_indices = [read_int(size_bytes) for _ in range(roots_count)]
+    if has_idx:
+        pos += cells_count * offset_bytes
+    end = pos + tot_size
+    pairs = []
+    while pos < end:
+        d1, d2 = data[pos], data[pos + 1]
+        pos += 2
+        if d1 & 0x08:
+            raise ValueError("exotic cells are not supported")
+        ref_count = d1 % 8
+        data_len = (d2 + 1) // 2
+        chunk = data[pos : pos + data_len]
+        pos += data_len
+        if d2 % 2 == 0:
+            n_bits = data_len * 8
+        else:
+            last = chunk[-1]
+            if last == 0:
+                raise ValueError("bad BOC padding")
+            trailing_zeros = (last & -last).bit_length() - 1
+            n_bits = (data_len - 1) * 8 + (8 - trailing_zeros - 1)
+        cell = _TonCell()
+        for i in range(n_bits):
+            cell.bits.append((chunk[i >> 3] >> (7 - (i & 7))) & 1)
+        ref_indices = [read_int(size_bytes) for _ in range(ref_count)]
+        pairs.append((cell, ref_indices))
+    objs = [cell for cell, _ in pairs]
+    for cell, ref_indices in pairs:
+        cell.refs = [objs[i] for i in ref_indices]
+    return [objs[i] for i in root_indices]
+
+
+_ED25519_L = 2**252 + 27742317777372353535851937790883648493
+
+
+def _ed25519_sign(seed32: bytes, message: bytes) -> bytes:
+    """RFC 8032 Ed25519 signature under a 32-byte seed (deterministic;
+    same clamping/encoding as wallet_hd.ed25519_pubkey)."""
+    digest = hashlib.sha512(seed32).digest()
+    scalar = int.from_bytes(digest[:32], "little")
+    scalar &= (1 << 254) - 8
+    scalar |= 1 << 254
+    prefix = digest[32:]
+    pubkey = wallet_hd.ed25519_pubkey(seed32)
+    r = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % _ED25519_L
+    rx, ry = wallet_hd._ed_point_mul(wallet_hd._ED25519_B, r)
+    r_encoded = bytearray(ry.to_bytes(32, "little"))
+    if rx & 1:
+        r_encoded[31] |= 0x80
+    k = (
+        int.from_bytes(
+            hashlib.sha512(bytes(r_encoded) + pubkey + message).digest(), "little"
+        )
+        % _ED25519_L
+    )
+    s = (r + k * scalar) % _ED25519_L
+    return bytes(r_encoded) + s.to_bytes(32, "little")
+
+
+def _ton_common_msg_info(header, state_init, body):
+    """Header + optional state_init/body, inlining cells that fit
+    (same fit rule as tonsdk's Contract.create_common_msg_info)."""
+    cell = _TonCell()
+    cell.write_cell(header)
+    if state_init is not None:
+        cell.write_bit(1)
+        if cell.free_bits - 1 >= len(state_init.bits):
+            cell.write_bit(0)
+            cell.write_cell(state_init)
+        else:
+            cell.write_bit(1)
+            cell.refs.append(state_init)
+    else:
+        cell.write_bit(0)
+    if body is not None:
+        if cell.free_bits >= len(body.bits):
+            cell.write_bit(0)
+            cell.write_cell(body)
+        else:
+            cell.write_bit(1)
+            cell.refs.append(body)
+    else:
+        cell.write_bit(0)
+    return cell
+
+
+def _ton_is_bounceable(address: str) -> bool:
+    if ":" in address:
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(address + "=" * (-len(address) % 4))
+    except Exception:
+        return False
+    return len(decoded) >= 1 and decoded[0] in (0x11, 0x91)
+
+
+def build_ton_wallet_transfer(
+    priv_seed, from_address, to_address, amount_nano, seqno, valid_until, send_mode=3
+):
+    """Signed BOC + external-message hash for a Wallet V4R2 native GRAM
+    transfer with no payload (mirrors tonsdk's
+    WalletV4ContractR2.create_transfer_message). seqno == 0 deploys
+    the wallet via state_init and signs with valid_until = all-ones."""
+    header = _TonCell()
+    header.write_bit(0)  # int_msg_info
+    header.write_bit(1)  # ihr_disabled
+    header.write_bit(_ton_is_bounceable(to_address))
+    header.write_bit(0)  # bounced
+    header.write_address(None)  # src addr_none
+    header.write_address(to_address)
+    header.write_coins(amount_nano)
+    header.write_bit(0)  # no currency collection
+    header.write_coins(0)  # ihr fee
+    header.write_coins(0)  # fwd fee
+    header.write_uint(0, 64)  # created_lt
+    header.write_uint(0, 32)  # created_at
+    order = _ton_common_msg_info(header, None, None)
+
+    signing = _TonCell()
+    signing.write_uint(TON_WALLET_ID, 32)
+    signing.write_uint(0xFFFFFFFF if seqno == 0 else valid_until, 32)
+    signing.write_uint(seqno, 32)
+    signing.write_uint(0, 8)  # v4 signing prefix byte (tonsdk parity)
+    signing.write_uint(send_mode, 8)
+    signing.refs.append(order)
+
+    _depth, signing_hash = _ton_depth_hash(signing)
+    signature = _ed25519_sign(priv_seed, signing_hash)
+
+    body = _TonCell()
+    body.write_bytes(signature)
+    body.write_cell(signing)
+
+    state_init = None
+    if seqno == 0:
+        data_cell = _TonCell()
+        data_cell.write_uint(0, 32)  # seqno
+        data_cell.write_uint(TON_WALLET_ID, 32)
+        data_cell.write_bytes(wallet_hd.ed25519_pubkey(priv_seed))
+        data_cell.write_bit(0)  # no plugins
+        code_cell = _ton_parse_boc(bytes.fromhex(_TON_V4R2_CODE_BOC_HEX))[0]
+        state_init = _TonCell()
+        for bit in (0, 0, 1, 1, 0):  # code + data present, nothing else
+            state_init.write_bit(bit)
+        state_init.refs = [code_cell, data_cell]
+
+    ext_header = _TonCell()
+    ext_header.write_uint(2, 2)  # ext_msg_info
+    ext_header.write_address(None)  # src addr_none
+    ext_header.write_address(from_address)
+    ext_header.write_coins(0)  # import fee
+    external = _ton_common_msg_info(ext_header, state_init, body)
+
+    _depth, msg_hash = _ton_depth_hash(external)
+    return _ton_serialize_boc(external), msg_hash.hex()

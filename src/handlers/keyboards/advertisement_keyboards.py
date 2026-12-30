@@ -6,7 +6,7 @@ from src.system.message_system import _messages
 
 
 async def select_create_advertisement_type(lang_code):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_buy"],
         callback_data="createAdvertisement_buy",
@@ -19,6 +19,7 @@ async def select_create_advertisement_type(lang_code):
         text=_messages["button"][lang_code]["back"], callback_data="market"
     )
     inline_markup.add(in1, in2)
+    inline_markup.row_width = 1
     inline_markup.add(in3)
     return inline_markup.build()
 
@@ -36,12 +37,15 @@ async def select_create_advertisement_cryptocurrency(lang_code, _type):
         text=_messages["button"][lang_code]["cancel_state"],
         callback_data="Advertisement_cancel",
     )
+    # Cancel always gets its own full-width row below the 4-column
+    # coin grid, however many coins are listed.
+    inline_markup.row_width = 1
     inline_markup.add(in2)
     return inline_markup.build()
 
 
 async def select_create_advertisement_currency(lang_code, _type):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text="RUB", callback_data="selectAdvertisementCurrency_rub"
     )
@@ -53,29 +57,40 @@ async def select_create_advertisement_currency(lang_code, _type):
         callback_data="Advertisement_cancel",
     )
     inline_markup.add(in1, in2)
+    inline_markup.row_width = 1
     inline_markup.add(in3)
     return inline_markup.build()
 
 
-async def select_create_advertisement_currency_rate(lang_code, select_fixed):
+async def select_create_advertisement_currency_rate(lang_code, rate_type="fixed"):
+    rate_type = str(rate_type or "fixed").strip().lower()
     title_fixed_select = _messages["button"][lang_code]["currency_ad_rate"]
-    if select_fixed:
-        title_fixed_select = f"• {_messages['button'][lang_code]['currency_ad_rate']} •"
+    title_floating_select = _messages["button"][lang_code]["currency_ad_rate_floating"]
+    if rate_type == "floating":
+        title_floating_select = f"• {title_floating_select} •"
+    else:
+        title_fixed_select = f"• {title_fixed_select} •"
 
-    inline_markup = _MarkupBuilder()
+    # Fixed/Floating sit opposite each other in one row; the rest
+    # keeps one button per row below them.
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=title_fixed_select, callback_data="crypto_rate_fixed"
     )
     in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["continue"], callback_data="continue"
+        text=title_floating_select, callback_data="crypto_rate_floating"
     )
     in3 = InlineKeyboardButton(
+        text=_messages["button"][lang_code]["continue"], callback_data="continue"
+    )
+    in4 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["cancel_state"],
         callback_data="Advertisement_cancel",
     )
-    inline_markup.add(in1)
-    inline_markup.add(in2)
+    inline_markup.add(in1, in2)
+    inline_markup.row_width = 1
     inline_markup.add(in3)
+    inline_markup.add(in4)
     return inline_markup.build()
 
 
@@ -134,7 +149,7 @@ async def advertisement_add_payment(lang_code):
 
 
 async def select_timer_deals(lang_code, _timer):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=3)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["time_min"].format("15"),
         callback_data="timerDeals_15",
@@ -166,6 +181,7 @@ async def select_timer_deals(lang_code, _timer):
         in3.text = f"• {in3.text} •"
 
     inline_markup.add(in1, in2, in3)
+    inline_markup.row_width = 1
     inline_markup.add(in4)
     inline_markup.add(in5)
     return inline_markup.build()
@@ -186,26 +202,35 @@ async def create_offer_user(lang_code):
     return inline_markup.build()
 
 
-async def edit_offer_crypto_rate(lang_code, select_fixed, id_offer, page):
+async def edit_offer_crypto_rate(lang_code, rate_type, id_offer, page):
+    rate_type = str(rate_type or "fixed").strip().lower()
     title_fixed_select = _messages["button"][lang_code]["currency_ad_rate"]
-    if select_fixed:
-        title_fixed_select = f"• {_messages['button'][lang_code]['currency_ad_rate']} •"
+    title_floating_select = _messages["button"][lang_code]["currency_ad_rate_floating"]
+    if rate_type == "floating":
+        title_floating_select = f"• {title_floating_select} •"
+    else:
+        title_fixed_select = f"• {title_fixed_select} •"
 
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=title_fixed_select, callback_data=f"newCryptoRateFixed_{id_offer}_{page}"
     )
     in2 = InlineKeyboardButton(
+        text=title_floating_select,
+        callback_data=f"newCryptoRateFloating_{id_offer}_{page}",
+    )
+    in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["save_edit"],
         callback_data=f"saveEditPrice_{id_offer}_{page}",
     )
-    in3 = InlineKeyboardButton(
+    in4 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"],
         callback_data=f"BackFromEditOffer_{id_offer}_{page}",
     )
-    inline_markup.add(in1)
-    inline_markup.add(in2)
+    inline_markup.add(in1, in2)
+    inline_markup.row_width = 1
     inline_markup.add(in3)
+    inline_markup.add(in4)
     return inline_markup.build()
 
 
@@ -296,7 +321,7 @@ async def edit_offer_payment(lang_code, id_user, currency, payment_id, id_offer,
 
 
 async def edit_offer_time(lang_code, _timer, id_offer, page):
-    inline_markup = _MarkupBuilder()
+    inline_markup = _MarkupBuilder(row_width=3)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["time_min"].format("15"),
         callback_data=f"newTimerDeals_15",
@@ -328,6 +353,7 @@ async def edit_offer_time(lang_code, _timer, id_offer, page):
         in3.text = f"• {in3.text} •"
 
     inline_markup.add(in1, in2, in3)
+    inline_markup.row_width = 1
     inline_markup.add(in4)
     inline_markup.add(in5)
     return inline_markup.build()

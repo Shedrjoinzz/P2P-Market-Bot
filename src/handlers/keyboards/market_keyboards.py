@@ -2,8 +2,9 @@ from decimal import Decimal
 
 from aiogram.types import InlineKeyboardButton
 
+from src.database._common import _effective_offer_rate
 from src.database.dbase import DExecute
-from src.filters.filter import crypto_rate_from_map, filter_decimal
+from src.filters.filter import crypto_rate_from_map, filter_decimal, fmt_fiat_rate
 from src.handlers.keyboards._markup import _MarkupBuilder, nav_row, paginate
 from src.system.message_system import _messages
 
@@ -36,13 +37,11 @@ def _coin_display_name(symbol) -> str:
 
 
 def _fmt_price(value) -> str:
-    """Grouped price: 3900027.5 -> '3 900 028', 64.4077 -> '64.4077'."""
-    if value is None:
-        return "—"
-    dec = Decimal(str(value))
-    if abs(dec) >= 1000:
-        return f"{dec:,.0f}".replace(",", " ")
-    return _fmt_number(dec)
+    """Fiat rate as money: 6383.1 -> '6 383.10', 26.10926 -> '26.10'.
+
+    Sub-unit rates keep significant precision (see fmt_fiat_rate).
+    """
+    return fmt_fiat_rate(value)
 
 
 def _price_with_currency(value, currency) -> str:
@@ -72,7 +71,9 @@ def _fmt_range(min_value, max_value) -> str:
 
 
 async def market_menu(lang_code, id_user):
-    inline_markup = _MarkupBuilder()
+    # Buy/Sell share the first row; row_width is reset to 1 below so
+    # every following button gets its own row.
+    inline_markup = _MarkupBuilder(row_width=2)
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["p2p_buy"], callback_data="buy"
     )
@@ -89,7 +90,11 @@ async def market_menu(lang_code, id_user):
 
     if select_ad:
         for ad in select_ad:
-            if ad.advertisement and ad.status:
+            # `advertisement` is the canonical published flag. The legacy
+            # `status` flag lagged it on rows created before the sync fix
+            # (a published ad counted as 0/1), so it must not gate the
+            # active counter.
+            if ad.advertisement:
                 _activate += 1
             _count += 1
 
@@ -113,14 +118,11 @@ async def market_menu(lang_code, id_user):
         text=_messages["button"][lang_code]["back"], callback_data="back_menu"
     )
     inline_markup.add(in1, in2)
+    inline_markup.row_width = 1  # everything below gets its own row
     inline_markup.add(in3)
-
-    if _count:
-        inline_markup.add(my_offers)
-
-    if _count == 0:
-        inline_markup.add(in4)
-
+    # "My ads" is always in the menu (with active/total counts); the
+    # list screen itself carries the create-advertisement button.
+    inline_markup.add(my_offers)
     inline_markup.add(in5)
     inline_markup.add(in6)
     inline_markup.add(in7)
@@ -209,24 +211,28 @@ async def offers(lang_code, id_user, page_id):
     inline_markup.add(in2)
 
     select_advertisement = await DExecute.select_advertisement(id_user)
+    try:
+        rates_map = {
+            symbol: price
+            for symbol, price in (await DExecute.select_all_crypto_rates() or [])
+        }
+    except Exception:
+        rates_map = {}
 
     page = page_id
     per_page = 10
     start_index = (page - 1) * per_page
     end_index = start_index + per_page
 
-    crypto_rates = ""
-
     if select_advertisement:
         current_page_items = select_advertisement[start_index:end_index]
 
         for advertisement in current_page_items:
 
-            if advertisement.currency == "USD":
-                crypto_rates = f"${advertisement.crypto_rates}"
-
-            if advertisement.currency == "RUB":
-                crypto_rates = f"{advertisement.crypto_rates}₽"
+            crypto_rates = _price_with_currency(
+                _effective_offer_rate(advertisement, rates_map),
+                advertisement.currency,
+            )
             volume = await filter_decimal(advertisement.count)
 
             symbol_status_offer = "🔘"
@@ -375,6 +381,13 @@ async def offers_for_deal(
     buttons = _messages["button"][lang_code]
     page_items, page, total_pages = paginate(offers, page)
     currency = getattr(page_items[0], "currency", None) if page_items else None
+    try:
+        rates_map = {
+            symbol: price
+            for symbol, price in (await DExecute.select_all_crypto_rates() or [])
+        }
+    except Exception:
+        rates_map = {}
 
     if filter_amount is not None:
         inline_markup.add(
@@ -384,16 +397,16 @@ async def offers_for_deal(
         )
 
     for offer in page_items:
-        name = (seller_names or {}).get(
-            getattr(offer, "id_user", None)
-        ) or f"#{offer.id}"
+        name = (
+            (seller_names or {}).get(getattr(offer, "id_user", None)) or f"#{offer.id}"
+        ).lstrip("@")
         callback = (
             f"viewOffer_{offer.id}_{payment_id}_{side}_{sort}_{page}"
             if payment_id
             else f"viewOffer_{offer.id}"
         )
         in1 = InlineKeyboardButton(
-            text=f"{name} • {_price_with_currency(offer.crypto_rates, getattr(offer, 'currency', None))} • {_fmt_range(getattr(offer, 'limit_deals_min', None), getattr(offer, 'limit_deals_max', None))}",
+            text=f"{name} • {_price_with_currency(_effective_offer_rate(offer, rates_map), getattr(offer, 'currency', None))} • {_fmt_range(getattr(offer, 'limit_deals_min', None), getattr(offer, 'limit_deals_max', None))}",
             callback_data=callback,
         )
         inline_markup.add(in1)

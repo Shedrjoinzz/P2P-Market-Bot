@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -64,6 +65,75 @@ def normalize_p2p_username(value) -> str | None:
     return candidate if _P2P_USERNAME_RE.match(candidate) else None
 
 
+# Random anonymous P2P names: assigned at registration (and lazily
+# for legacy users) so market lists/deals never have to fall back
+# to the trader's real Telegram name or handle.
+_P2P_NAME_ONSETS = (
+    "quiet",
+    "brave",
+    "swift",
+    "calm",
+    "bright",
+    "dark",
+    "golden",
+    "silver",
+    "rapid",
+    "gentle",
+    "bold",
+    "clever",
+    "happy",
+    "lucky",
+    "solar",
+    "lunar",
+    "amber",
+    "ivory",
+    "onyx",
+    "velvet",
+    "misty",
+    "frosty",
+    "wild",
+    "free",
+)
+_P2P_NAME_CORES = (
+    "fox",
+    "owl",
+    "wolf",
+    "bear",
+    "hawk",
+    "lynx",
+    "orca",
+    "panda",
+    "tiger",
+    "falcon",
+    "otter",
+    "raven",
+    "cobra",
+    "viper",
+    "bison",
+    "moose",
+    "heron",
+    "elk",
+    "ibex",
+    "koala",
+    "puma",
+    "gecko",
+)
+
+
+def generate_p2p_name() -> str:
+    """One random valid P2P username candidate (uniqueness is the
+    caller's retry loop against the unique column)."""
+    return (
+        f"{secrets.choice(_P2P_NAME_ONSETS)}"
+        f"{secrets.choice(_P2P_NAME_CORES)}"
+        f"{secrets.randbelow(1000)}"
+    )
+
+
+_WITHDRAW_PASSWORD_MAX_ATTEMPTS = 3
+_WITHDRAW_PASSWORD_LOCK_MINUTES = 30
+
+
 class UsersRepo:
     """See module docstring; methods are plain functions on the class (called via the DExecute facade)."""
 
@@ -106,6 +176,13 @@ class UsersRepo:
                             fallback=default_timezone_for_lang(user.lang_code),
                         ),
                         getattr(user, "p2p_username", None),
+                        getattr(user, "last_seen", None),
+                        bool(getattr(user, "wallet_show_zero_balances", False)),
+                        getattr(user, "withdraw_password_hash", None),
+                        bool(getattr(user, "withdraw_password_required", True)),
+                        int(getattr(user, "withdraw_password_attempts", 0) or 0),
+                        getattr(user, "withdraw_password_locked_until", None),
+                        bool(getattr(user, "wallet_hide_balances", False)),
                     )
             finally:
                 await session.aclose()
@@ -126,23 +203,36 @@ class UsersRepo:
                 result = await session.execute(
                     select(Models.Users).where(Models.Users.id_user.in_(ids))
                 )
-                names = {}
-                for user in result.scalars().all():
-                    if getattr(user, "p2p_username", None):
-                        names[user.id_user] = f"@{user.p2p_username}"
-                        continue
-                    full_name = " ".join(
-                        part for part in (user.name, user.lastname) if part
-                    ).strip()
-                    if full_name:
-                        names[user.id_user] = full_name
-                    elif user.username:
-                        names[user.id_user] = user.username
-                    else:
-                        names[user.id_user] = str(user.id_user)
-                return names
+                rows = [
+                    (
+                        user.id_user,
+                        getattr(user, "p2p_username", None),
+                        user.name,
+                        user.lastname,
+                        user.username,
+                    )
+                    for user in result.scalars().all()
+                ]
             finally:
                 await session.aclose()
+        names = {}
+        for id_user, p2p_name, name, lastname, username in rows:
+            if not p2p_name:
+                # Anonymous by default: legacy users who never set a
+                # name get a random one on first display instead of
+                # leaking their real Telegram name/handle in lists.
+                p2p_name = await UsersRepo.assign_random_p2p_username(id_user)
+            if p2p_name:
+                names[id_user] = p2p_name
+                continue
+            full_name = " ".join(part for part in (name, lastname) if part).strip()
+            if full_name:
+                names[id_user] = full_name
+            elif username:
+                names[id_user] = username.lstrip("@")
+            else:
+                names[id_user] = str(id_user)
+        return names
 
     async def is_user_ban(id_user: int) -> tuple:
         pool = await create_session_pool()
@@ -177,6 +267,7 @@ class UsersRepo:
                         args[10] if len(args) > 10 else None,
                         fallback=default_timezone_for_lang(lang_code),
                     ),
+                    last_seen=datetime.now(timezone.utc),
                 )
                 if len(args) > 9:
                     values["terms_accepted_at"] = args[9]
@@ -371,6 +462,24 @@ class UsersRepo:
             finally:
                 await session.aclose()
 
+    async def sum_balances_by_crypto() -> dict:
+        """{crypto: total internal balance owed to users}."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(
+                        Models.CryptoBalance.crypto,
+                        func.coalesce(func.sum(Models.CryptoBalance.balance), 0),
+                    ).group_by(Models.CryptoBalance.crypto)
+                )
+                return {
+                    str(crypto).upper(): Decimal(str(total or 0))
+                    for crypto, total in result.all()
+                }
+            finally:
+                await session.aclose()
+
     async def select_all_referrals(id_user: int) -> int:
         pool = await create_session_pool()
         async with pool.begin() as session:
@@ -517,6 +626,214 @@ class UsersRepo:
             finally:
                 await session.aclose()
 
+    async def update_wallet_show_zero_balances(
+        id_user: int, show_zero_balances: bool
+    ) -> bool:
+        """Persist the wallet display preference; False for unknown users.
+
+        False = only positive balances (compact default), True = every
+        listed coin including zero balances.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(wallet_show_zero_balances=bool(show_zero_balances))
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def update_wallet_hide_balances(id_user: int, hide_balances: bool) -> bool:
+        """Persist the wallet balance-hiding preference (blur mode)."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(wallet_hide_balances=bool(hide_balances))
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def set_withdraw_password_hash(id_user: int, password_hash: str) -> bool:
+        """Store a new withdrawal password hash and arm the gate.
+
+        Setting a password always enables the requirement and
+        clears any failure counter / lockout.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(
+                        withdraw_password_hash=password_hash,
+                        withdraw_password_required=True,
+                        withdraw_password_attempts=0,
+                        withdraw_password_locked_until=None,
+                    )
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def clear_withdraw_password(id_user: int) -> bool:
+        """Remove the withdrawal password, disarm the gate, clear lockout.
+
+        Used by the owner's remove flow and the admin /resetpin reset.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(
+                        withdraw_password_hash=None,
+                        withdraw_password_required=False,
+                        withdraw_password_attempts=0,
+                        withdraw_password_locked_until=None,
+                    )
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def set_withdraw_password_required(id_user: int, required: bool) -> bool:
+        """Arm/disarm the withdrawal password gate (hash must exist)."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(withdraw_password_required=bool(required))
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def record_withdraw_password_failure(id_user: int):
+        """Count a wrong password entry; lock after too many failures.
+
+        Returns ``(locked_until, attempts_left)``: on the
+        ``_WITHDRAW_PASSWORD_MAX_ATTEMPTS``-th consecutive failure the
+        counter resets and ``locked_until`` is set ~30 minutes out.
+        Unknown user -> ``(None, 0)``.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users).where(Models.Users.id_user == id_user)
+                )
+                user = result.scalar_one_or_none()
+                if user is None:
+                    return None, 0
+                attempts = int(getattr(user, "withdraw_password_attempts", 0) or 0) + 1
+                if attempts >= _WITHDRAW_PASSWORD_MAX_ATTEMPTS:
+                    locked_until = datetime.now(timezone.utc) + timedelta(
+                        minutes=_WITHDRAW_PASSWORD_LOCK_MINUTES
+                    )
+                    await session.execute(
+                        update(Models.Users)
+                        .where(Models.Users.id_user == id_user)
+                        .values(
+                            withdraw_password_attempts=0,
+                            withdraw_password_locked_until=locked_until,
+                        )
+                    )
+                    await session.commit()
+                    return locked_until, 0
+                await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(withdraw_password_attempts=attempts)
+                )
+                await session.commit()
+                return None, _WITHDRAW_PASSWORD_MAX_ATTEMPTS - attempts
+            finally:
+                await session.aclose()
+
+    async def record_withdraw_password_success(id_user: int) -> bool:
+        """Reset the failure counter after a correct password entry."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(
+                        withdraw_password_attempts=0,
+                        withdraw_password_locked_until=None,
+                    )
+                )
+                changed = result.rowcount == 1
+                await session.commit()
+                return changed
+            finally:
+                await session.aclose()
+
+    async def touch_user_last_seen(
+        id_user: int, seen_at=None, min_interval_seconds: int = 300
+    ) -> bool:
+        """Record one allowed user interaction in ``users.last_seen``.
+
+        Called by ThrottlingMiddleware for updates that passed the ban
+        and throttle checks. Writes are throttled in the database layer:
+        a fresh timestamp (< min_interval_seconds old) is left alone so
+        rapid navigation does not turn every tap into an UPDATE.
+        Returns True only when the row was actually updated (False for
+        unknown users and throttled touches).
+        """
+        now = seen_at or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users.last_seen).where(
+                        Models.Users.id_user == id_user
+                    )
+                )
+                row = result.first()
+                if row is None:
+                    return False
+                current = row[0]
+                if current is not None:
+                    if current.tzinfo is None:
+                        current = current.replace(tzinfo=timezone.utc)
+                    if min_interval_seconds > 0 and now - current < timedelta(
+                        seconds=min_interval_seconds
+                    ):
+                        return False
+                await session.execute(
+                    update(Models.Users)
+                    .where(Models.Users.id_user == id_user)
+                    .values(last_seen=now)
+                )
+                await session.commit()
+                return True
+            finally:
+                await session.aclose()
+
     async def set_p2p_username(id_user: int, username) -> str:
         """Set the public P2P username. Returns "ok", "invalid",
         "taken" (another user holds the name) or "missing"."""
@@ -539,6 +856,60 @@ class UsersRepo:
                 return "taken"
             finally:
                 await session.aclose()
+
+    async def assign_random_p2p_username(id_user: int, force: bool = False):
+        """Give the user a random anonymous P2P name when they have none.
+
+        An existing name is kept unless force=True (the dice button
+        on the set-username screen). Returns the user's current
+        name, or None when the user does not exist.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users.id_user, Models.Users.p2p_username).where(
+                        Models.Users.id_user == id_user
+                    )
+                )
+                row = result.first()
+            finally:
+                await session.aclose()
+        if row is None:
+            return None
+        current = row[1]
+        if current and not force:
+            return current
+        for _attempt in range(12):
+            candidate = generate_p2p_name()
+            if candidate == current:
+                continue
+            outcome = await UsersRepo.set_p2p_username(id_user, candidate)
+            if outcome == "ok":
+                return candidate
+            if outcome == "missing":
+                return None
+        return current
+
+    async def select_user_by_p2p_username(username: str):
+        """UserInfo by public P2P name (case-insensitive), or None."""
+        normalized = normalize_p2p_username(username)
+        if normalized is None:
+            return None
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users.id_user).where(
+                        func.lower(Models.Users.p2p_username) == normalized.lower()
+                    )
+                )
+                id_user = result.scalar_one_or_none()
+            finally:
+                await session.aclose()
+        if id_user is None:
+            return None
+        return await UsersRepo.select_user_all_info(id_user)
 
     async def add_user_to_blacklist(blocker_id: int, blocked_id: int) -> str:
         """Block a trader. Returns "ok", "self", "not_found" or

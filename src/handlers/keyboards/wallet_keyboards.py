@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from aiogram.types import InlineKeyboardButton
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.database.dbase import DExecute
 from src.handlers.keyboards._markup import _MarkupBuilder, nav_row
@@ -12,12 +12,44 @@ def withdraw_network_label(coin: str, network: str) -> str:
     return coin_registry.withdraw_label(coin, network)
 
 
-def withdraw_coins_keyboard(lang_code: str):
-    builder = _MarkupBuilder()
+def _balance_label(balance) -> str:
+    return format(Decimal(str(balance)).normalize(), "f")
+
+
+async def withdraw_coins_keyboard(lang_code: str, user_id=None):
+    """Every listed coin, like the deposit picker: locked (no instant
+    withdrawal route, e.g. GRAM) coins get a 🔒, withdrawable ones
+    show the user's positive balance. Withdrawable coins missing
+    from the listing still appear so listing drift cannot hide an
+    enabled route. Back returns to the wallet screen."""
+    listing = [
+        str(coin).upper() for coin in (await DExecute.select_listing_crypto() or [])
+    ]
+    coins = listing or list(coin_registry.WITHDRAW_COINS)
     for coin in coin_registry.WITHDRAW_COINS:
+        if coin not in coins:
+            coins.append(coin)
+    balances = {}
+    if user_id is not None:
+        balances = {
+            str(coin).upper(): balance
+            for coin, balance in (await DExecute.select_all_balances(user_id) or [])
+        }
+    builder = _MarkupBuilder()
+    for coin in coins:
+        locked = not coin_registry.withdraw_networks(coin)
+        text = f"🔒 {coin}" if locked else coin
+        balance = balances.get(coin)
+        if not locked and balance and Decimal(str(balance)) > 0:
+            text = f"{coin} · {_balance_label(balance)}"
         builder.add(
-            InlineKeyboardButton(text=coin, callback_data=f"withdraw_coin_{coin}")
+            InlineKeyboardButton(text=text, callback_data=f"withdraw_coin_{coin}")
         )
+    builder.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["back"], callback_data="wallet"
+        )
+    )
     return builder.build()
 
 
@@ -30,12 +62,22 @@ def withdraw_networks_keyboard(coin: str, lang_code: str):
                 callback_data=f"withdraw_net_{coin}_{network}",
             )
         )
+    builder.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["back"], callback_data="withdraw_"
+        )
+    )
     return builder.build()
 
 
 async def crypto_deposit(lang_code):
     inline_markup = _MarkupBuilder()
     for cryptocurrency in await DExecute.select_listing_crypto():
+        # Only coins with a real deposit route belong in the picker;
+        # listed coins without one (e.g. BNB/SOL/DOGE today) would
+        # otherwise dead-end on the "contact support" message.
+        if not coin_registry.deposit_networks(str(cryptocurrency).upper()):
+            continue
         in1 = InlineKeyboardButton(
             text=str(cryptocurrency), callback_data=f"deposit_{cryptocurrency}"
         )
@@ -70,24 +112,33 @@ async def select_deposit_network(lang_code, coin, networks):
     return inline_markup.build()
 
 
-async def selection_wallet(lang_code):
-    inline_markup = _MarkupBuilder()
+async def selection_wallet(lang_code, show_zero_balances=False):
     in1 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["deposit"], callback_data="deposit"
+        text=_messages["button"][lang_code]["withdraw"], callback_data="withdraw_"
     )
     in2 = InlineKeyboardButton(
-        text=_messages["button"][lang_code]["withdraw"], callback_data="withdraw_"
+        text=_messages["button"][lang_code]["deposit"], callback_data="deposit"
     )
     in3 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["checks"], callback_data="checks_menu"
     )
+    # Balance-visibility toggle: the label names the mode the tap will
+    # switch to; the choice is persisted on the user row (see wallet.py).
+    if show_zero_balances:
+        in_toggle = InlineKeyboardButton(
+            text=_messages["button"][lang_code]["wallet_show_active_balances"],
+            callback_data="wallet_active_only",
+        )
+    else:
+        in_toggle = InlineKeyboardButton(
+            text=_messages["button"][lang_code]["wallet_show_all_balances"],
+            callback_data="wallet_show_all",
+        )
     in4 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="back_menu"
     )
-    inline_markup.add(in1, in2)
-    inline_markup.add(in3)
-    inline_markup.add(in4)
-    return inline_markup.build()
+    # Send / Receive share the first row; the rest stay full-width.
+    return InlineKeyboardMarkup(inline_keyboard=[[in1, in2], [in3], [in_toggle], [in4]])
 
 
 def _fmt_amount(amount) -> str:

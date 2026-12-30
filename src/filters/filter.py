@@ -1,6 +1,7 @@
 import asyncio
 import decimal
 import math
+import re
 
 from src.database.dbase import DExecute
 
@@ -15,14 +16,56 @@ def _is_valid_rate(crypto_rate) -> bool:
     return math.isfinite(rate) and rate > 0
 
 
+_CURRENCY_SUFFIX_RE = re.compile(r"(?iu)(?:rub|usd|eur|uah|руб\.?|грн\.?|долл\.?)$")
+_CURRENCY_PREFIX_RE = re.compile(
+    r"(?iu)^(?:rub|usd|eur|uah|руб\.?|грн\.?|долл\.?)(?=[+\d])"
+)
+_CURRENCY_SYMBOLS = "🪙₽$€₴"
+
+
+def _normalize_numeric_text(text):
+    """Normalize a user-typed number to a float()-ready string.
+
+    Users copy the formatted rate from the prompt or type it the Russian
+    way: decimal commas, space/grouping separators, currency symbols or
+    codes ("62,40", "6 383.10", "🪙 62.40₽", "1,234.56"). Plain float()
+    rejects all of those, so normalize before parsing.
+    """
+    text = text.strip().replace("\u2212", "-")
+    text = re.sub(r"\s+", "", text)
+    text = text.strip(_CURRENCY_SYMBOLS)
+    text = _CURRENCY_SUFFIX_RE.sub("", text)
+    text = _CURRENCY_PREFIX_RE.sub("", text)
+    text = text.strip(_CURRENCY_SYMBOLS)
+    if "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            # 1.234,56 -> dot is grouping, comma is the decimal point.
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            # 1,234.56 -> comma is grouping, dot is the decimal point.
+            text = text.replace(",", "")
+    elif "," in text:
+        if text.count(",") == 1:
+            # 62,40 -> decimal comma.
+            text = text.replace(",", ".")
+        else:
+            # 1,234,567 -> comma grouping only.
+            text = text.replace(",", "")
+    return text
+
+
 def parse_finite_positive_float(value):
     """Parse user input to a finite float > 0, or return None.
 
     float() alone happily accepts 'nan'/'inf'/'-inf', whose comparisons are
-    all False and which used to slip through every bound check.
+    all False and which used to slip through every bound check. String
+    input is normalized first (see _normalize_numeric_text) so the usual
+    Russian/copy-pasted number formats parse too.
     """
     if isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        value = _normalize_numeric_text(value)
     try:
         num = float(value)
     except (TypeError, ValueError):
@@ -171,3 +214,88 @@ def crypto_rate_from_map(crypto, currency, rates_map):
     ):
         return rates_map.get(crypto + currency.replace("USD", "USDT"))
     return 0
+
+
+def coin_price_in_fiat(crypto, currency, rates_map):
+    """Price of 1 coin in a fiat currency from a pre-fetched rates map.
+
+    Direct pairs win (coinRUB, coinUSDT for USD, USDT<other fiat>);
+    otherwise the USD price is converted through the USDT/fiat pair,
+    so every listed coin can be valued in any supported local
+    currency. Returns a Decimal or None when no route exists.
+    """
+    currency = str(currency or "").upper()
+    crypto = str(crypto or "").upper()
+    if not currency or not crypto:
+        return None
+    rates_map = rates_map or {}
+    if currency == "USD" and crypto == "USDT":
+        return decimal.Decimal("1")
+    direct = crypto_rate_from_map(crypto, currency, rates_map)
+    if direct:
+        return decimal.Decimal(str(direct))
+    usd_price = crypto_rate_from_map(crypto, "USD", rates_map)
+    usdt_fiat = rates_map.get("USDT" + currency)
+    if usd_price and usdt_fiat:
+        return decimal.Decimal(str(usd_price)) * decimal.Decimal(str(usdt_fiat))
+    return None
+
+
+def fmt_money_2dp(value) -> str:
+    """Money with 2 decimals and comma grouping: 1326.2 -> '1,326.20'."""
+    dec = decimal.Decimal(str(value)).quantize(decimal.Decimal("0.01"))
+    return f"{dec:,.2f}"
+
+
+def fmt_fiat_rate(value) -> str:
+    """Compact fiat-rate display: 6383.1 -> '6 383.10', 26.10926 -> '26.10'.
+
+    Rates of at least one minor unit are truncated (not rounded up) to
+    two decimal places and grouped with spaces, matching the market
+    buttons; whole-unit rates keep the compact integer form (80,
+    3 900 027). Sub-unit rates keep their significant precision instead
+    of collapsing to 0.00. None/invalid values render as an em dash.
+    """
+    if value is None or isinstance(value, bool):
+        return "—"
+    try:
+        dec = (
+            value if isinstance(value, decimal.Decimal) else decimal.Decimal(str(value))
+        )
+    except (decimal.InvalidOperation, ValueError, TypeError):
+        return "—"
+    if not dec.is_finite():
+        return "—"
+    if dec == 0:
+        return "0.00"
+    if abs(dec) < 1:
+        return format(dec.normalize(), "f")
+    with decimal.localcontext() as ctx:
+        ctx.prec = 50
+        quantized = dec.quantize(decimal.Decimal("0.01"), rounding=decimal.ROUND_DOWN)
+        if quantized == quantized.to_integral_value():
+            return f"{int(quantized):,}".replace(",", " ")
+    return f"{quantized:,.2f}".replace(",", " ")
+
+
+def parse_rate_premium(value):
+    """Parse a floating-rate adjustment in percent, or return None.
+
+    Accepts forms such as '+1.5', '-2', '1,5' and '1.5%'. The accepted
+    range mirrors the manual fixed-price guard: -50%..+50%.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if text.endswith("%"):
+        text = text[:-1].strip()
+    text = text.replace(",", ".")
+    try:
+        premium = decimal.Decimal(text)
+    except (decimal.InvalidOperation, ValueError, TypeError):
+        return None
+    if not premium.is_finite():
+        return None
+    if premium < decimal.Decimal("-50") or premium > decimal.Decimal("50"):
+        return None
+    return premium

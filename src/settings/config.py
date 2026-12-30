@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -108,9 +108,22 @@ HD_WALLET_SEED: str | None = os.getenv("HD_WALLET_SEED", "").strip() or None
 # Optional TronGrid API key: raises the deposit monitor's rate limits.
 TRONGRID_API_KEY: str | None = os.getenv("TRONGRID_API_KEY", "").strip() or None
 
+
 # Optional Toncenter API key (X-API-Key header): raises the GRAM/TON
 # deposit monitor's rate limits (1 RPS without a key).
-TONCENTER_API_KEY: str | None = os.getenv("TONCENTER_API_KEY", "").strip() or None
+def _clean_api_key(value: str | None) -> str | None:
+    """Strip quotes/whitespace a hand-pasted .env line may add.
+
+    Toncenter treats any deviation as an unknown key (HTTP 401
+    "API key does not exist"), so a quoted or line-wrapped paste
+    must reach the header byte-identical to the issued key.
+    """
+    key = (value or "").strip().strip('"').strip("'").strip()
+    key = "".join(key.split())
+    return key or None
+
+
+TONCENTER_API_KEY: str | None = _clean_api_key(os.getenv("TONCENTER_API_KEY"))
 
 # Ethereum JSON-RPC endpoint for head-block lookups (deposit monitor
 # history comes from the keyless Blockscout API). Override with a
@@ -119,10 +132,17 @@ ETH_RPC_URL: str = (
     os.getenv("ETH_RPC_URL", "").strip() or "https://ethereum-rpc.publicnode.com"
 )
 
+# BNB Smart Chain JSON-RPC endpoint (USDT/BEP20 deposits, sweeps
+# and withdrawals). Same public-endpoint default pattern as ETH.
+BSC_RPC_URL: str = (
+    os.getenv("BSC_RPC_URL", "").strip() or "https://bsc-rpc.publicnode.com"
+)
+
 # Network confirmations required before an on-chain deposit credits.
 DEPOSIT_CONFIRMATIONS_BTC = 3
 DEPOSIT_CONFIRMATIONS_TRON = 20
 DEPOSIT_CONFIRMATIONS_ETH = 12
+DEPOSIT_CONFIRMATIONS_BSC = 12
 DEPOSIT_CONFIRMATIONS_LTC = 12
 
 # GRAM (TON) finality is ~seconds, so deposits credit by age instead
@@ -130,14 +150,21 @@ DEPOSIT_CONFIRMATIONS_LTC = 12
 # least this many seconds old before it credits.
 DEPOSIT_MIN_AGE_TON_SECONDS = 60
 
+
+def _env_bool(name: str) -> bool:
+    """Feature flags: accept true/1/yes/on (any case); unset or anything
+    else means off. Writing =1 must not silently keep a feature
+    disabled (the withdraw button's "temporarily unavailable" modal
+    was exactly that trap)."""
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 # Instant withdrawals from the hot wallet (see withdrawal_worker).
 # Disabled by default: enable only after funding the hot addresses
 # (see /hotwallet) -- every withdrawal pays a FLAT fee on top of the
 # amount (charged to the user's balance); the actual network fee is
 # paid from the hot wallet and the difference is house P&L.
-WITHDRAWALS_ENABLED: bool = (
-    os.getenv("WITHDRAWALS_ENABLED", "").strip().lower() == "true"
-)
+WITHDRAWALS_ENABLED: bool = _env_bool("WITHDRAWALS_ENABLED")
 
 
 WITHDRAW_FEES: dict = {
@@ -145,13 +172,64 @@ WITHDRAW_FEES: dict = {
     ("USDT", "TRON"): Decimal("0.1"),
     ("ETH", "ETH"): Decimal("0.00042"),
     ("USDT", "ETH"): Decimal("1.0"),
+    ("USDT", "BSC"): Decimal("0.5"),
     ("LTC", "LTC"): Decimal("0.001"),
+    ("TRX", "TRON"): Decimal("2"),
+    ("USDC", "ETH"): Decimal("1"),
+    ("XAUT", "ETH"): Decimal("0.001"),
+    ("GRAM", "TON"): Decimal("0.05"),
 }
 WITHDRAW_MIN: dict = {
     "BTC": Decimal("0.0003"),
     "USDT": Decimal("1"),
     "ETH": Decimal("0.002"),
     "LTC": Decimal("0.01"),
+    "TRX": Decimal("10"),
+    "USDC": Decimal("10"),
+    "XAUT": Decimal("0.01"),
+    "GRAM": Decimal("1"),
+}
+
+# Smallest units the withdraw flow accepts per route. Amounts with
+# finer precision are rejected at entry instead of being silently
+# truncated when broadcast (the ledger debit would otherwise differ
+# from the on-chain amount). ETH is capped at the wallet's accounting
+# precision (8dp, matching the Numeric(scale=8) balance columns),
+# not the chain's 18.
+WITHDRAW_DECIMALS: dict = {
+    ("BTC", "BTC"): 8,
+    ("LTC", "LTC"): 8,
+    ("USDT", "TRON"): 6,
+    ("USDT", "ETH"): 6,
+    ("USDT", "BSC"): 18,
+    ("ETH", "ETH"): 8,
+    ("TRX", "TRON"): 6,
+    ("USDC", "ETH"): 6,
+    ("XAUT", "ETH"): 6,
+    ("GRAM", "TON"): 8,
+}
+
+
+def _env_decimal(name: str):
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() and value > 0 else None
+
+
+# Optional risk limits (unset = unlimited). WITHDRAW_MAX_<COIN> caps a
+# single withdrawal amount; WITHDRAW_DAILY_<COIN> caps the sum of
+# amounts (fees excluded) created per user per day. Fee *amounts*
+# themselves are a separate pricing decision and stay in WITHDRAW_FEES.
+WITHDRAW_MAX_PER_TX: dict = {
+    coin: _env_decimal(f"WITHDRAW_MAX_{coin}") for coin in WITHDRAW_MIN
+}
+WITHDRAW_DAILY_MAX: dict = {
+    coin: _env_decimal(f"WITHDRAW_DAILY_{coin}") for coin in WITHDRAW_MIN
 }
 
 # P2P Market commission percents shown in Settings -> Fees and limits.
@@ -170,13 +248,28 @@ DEAL_ACCEPT_TIMEOUT_MINUTES: int = int(os.getenv("DEAL_ACCEPT_TIMEOUT_MINUTES", 
 # Sweeps: automatic consolidation of user deposit-address balances
 # into the main wallet (BIP44 account 2). A candidate address must
 # hold at least the per-coin minimum AND be able to pay its own
-# network fee (BTC/ETH-native self-fund; USDT needs TRX on Tron or
-# ETH on Ethereum at the source address).
-SWEEPS_ENABLED: bool = os.getenv("SWEEPS_ENABLED", "").strip().lower() == "true"
+# network fee (BTC/ETH-native self-fund; USDT needs TRX on Tron,
+# ETH on Ethereum or BNB on BSC at the source address). GRAM and
+# USDT-BSC sweep to the HOT wallet (payout float), the rest here.
+SWEEPS_ENABLED: bool = _env_bool("SWEEPS_ENABLED")
 SWEEP_MIN_BTC: Decimal = Decimal(os.getenv("SWEEP_MIN_BTC", "0.001"))
 SWEEP_MIN_USDT: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT", "50"))
+# BSC gas is negligible next to Ethereum/Tron transfers, so
+# USDT-BSC sweeps use their own much lower minimum.
+SWEEP_MIN_USDT_BSC: Decimal = Decimal(os.getenv("SWEEP_MIN_USDT_BSC", "1"))
+# Hot-wallet gas refills: when a token balance qualifies for a
+# sweep but the source address holds no native coin for gas,
+# the hot wallet sends this dust to the source automatically
+# (the sweep then runs on a later cycle). The hot wallet must
+# itself hold BNB/ETH for the refill to be possible.
+SWEEP_GAS_TOPUP_BNB: Decimal = Decimal(os.getenv("SWEEP_GAS_TOPUP_BNB", "0.001"))
+SWEEP_GAS_TOPUP_ETH: Decimal = Decimal(os.getenv("SWEEP_GAS_TOPUP_ETH", "0.001"))
 SWEEP_MIN_ETH: Decimal = Decimal(os.getenv("SWEEP_MIN_ETH", "0.02"))
 SWEEP_MIN_LTC: Decimal = Decimal(os.getenv("SWEEP_MIN_LTC", "0.1"))
+SWEEP_MIN_TRX: Decimal = Decimal(os.getenv("SWEEP_MIN_TRX", "10"))
+SWEEP_MIN_USDC: Decimal = Decimal(os.getenv("SWEEP_MIN_USDC", "50"))
+SWEEP_MIN_XAUT: Decimal = Decimal(os.getenv("SWEEP_MIN_XAUT", "0.01"))
+SWEEP_MIN_GRAM: Decimal = Decimal(os.getenv("SWEEP_MIN_GRAM", "1"))
 SWEEP_INTERVAL_SECONDS: int = int(os.getenv("SWEEP_INTERVAL_SECONDS", "3600"))
 
 

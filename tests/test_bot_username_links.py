@@ -190,6 +190,56 @@ class BotUsernameHandlerTests(AsyncDbTestCase):
         self.assertNotIn("Coinsi", text)
         self.assertIsNotNone(await DExecute.select_offer(ad_id, USER))
 
+    async def test_offer_detail_shows_json_payment_methods(self):
+        from sqlalchemy import select
+
+        from src.database import dbsession
+        from src.database.model import Models
+        from src.handlers.user import offers as offers_h
+
+        await self._insert(
+            Models.Payments,
+            id=1,
+            id_user=USER,
+            payment_method="Sberbank",
+            payment_type="card",
+            payment_data="4111111111114444",
+            payment_title="Main",
+            payment_currency="RUB",
+        )
+        await self._insert(
+            Models.Advertisement,
+            crypto="GRAM",
+            currency="RUB",
+            crypto_rates=Decimal("64.40770000"),
+            count=Decimal("10"),
+            payment_method="[1]",
+            amount_time=15,
+            date=date(2024, 1, 1),
+            advertisement=True,
+            status=True,
+            id_user=USER,
+            type_add="sell",
+            limit_deals_min=Decimal("100"),
+            limit_deals_max=Decimal("5000000"),
+        )
+        pool = await dbsession.create_session_pool()
+        async with pool.begin() as session:
+            result = await session.execute(
+                select(Models.Advertisement.id).order_by(Models.Advertisement.id.desc())
+            )
+            ad_id = result.scalars().first()
+
+        call = self._call(data=f"openOfferEdit_{ad_id}_1")
+        with (
+            mock.patch.object(loader, "BOT_USERNAME", None),
+            mock.patch.object(offers_h, "bot", FakeBot()),
+        ):
+            await offers_h.offer(call)
+
+        text = call.message.edit_text.await_args.args[0]
+        self.assertIn("Sberbank *4444", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,14 +7,28 @@ from src.system import wallet_hd
 from src.system.message_system import _messages
 
 
+def _network_words(coin: str, network: str) -> tuple[str, str]:
+    """(display label, short name) for the deposit screen.
+
+    The headline shows the standard (``TRON – TRC20``), while the
+    warning underneath names only the chain (``TRON``).
+    """
+    label = ikb.deposit_network_label(coin, network)
+    display = label.replace(" (ERC-20)", " – ERC20").replace(" (TRC-20)", " – TRC20")
+    short = display.split(" – ")[0].split(" (")[0]
+    return display, short
+
+
 async def _show_deposit_address(
     call: types.CallbackQuery, user, coin: str, network: str
 ):
     address = await DExecute.get_deposit_address(call.from_user.id, coin, network)
     if address:
+        network_label, network_short = _network_words(coin, network)
         text = _messages["message"][user.lang_code]["deposit_onchain_address"].format(
             coin=coin,
-            network=ikb.deposit_network_label(coin, network),
+            network=network_short,
+            network_label=network_label,
             address=address,
         )
     else:
@@ -27,6 +41,9 @@ async def _show_deposit_address(
 
 @router.callback_query(F.data.startswith("deposit_"))
 async def selection_deposit(call: types.CallbackQuery):
+    # Answer first: Telegram spins the button until callback.answer(),
+    # however long the DB lookup / edit below takes.
+    await call.answer()
     user = await DExecute.select_user_all_info(call.from_user.id)
 
     coin = call.data.split("_")[1]
@@ -53,6 +70,7 @@ async def selection_deposit(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("depositNet_"))
 async def selection_deposit_network(call: types.CallbackQuery):
+    await call.answer()
     user = await DExecute.select_user_all_info(call.from_user.id)
 
     _prefix, coin, network = call.data.split("_")
@@ -70,6 +88,7 @@ async def selection_deposit_network(call: types.CallbackQuery):
 async def deposit(call: types.CallbackQuery):
     # Ban enforcement lives in ThrottlingMiddleware (anti_spam): banned
     # users are cancelled before this handler runs.
+    await call.answer()
     user = await DExecute.select_user_all_info(call.from_user.id)
 
     await call.message.edit_text(
