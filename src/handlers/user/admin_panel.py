@@ -236,11 +236,17 @@ async def _wallets_view(lang_code: str):
             and balance["native"] < threshold
         )
         coins = ", ".join(hot_balances.HOT_NETWORK_COINS[network])
-        amount = (
-            "—"
-            if balance is None
-            else f"{_fmt_num(balance['native'])} {balance['native_coin']}"
-        )
+        if balance is None:
+            amount = "—"
+        else:
+            amount = f"{_fmt_num(balance['native'])} {balance['native_coin']}"
+            # Non-native assets on the same wallet (USDT on the
+            # BSC/ETH/TRON hot wallets) are otherwise invisible in
+            # the list: the button shows the native coin only, so
+            # e.g. swept USDT reads as a bare "0 BNB" on BSC.
+            for coin, value in (balance.get("extra") or {}).items():
+                if value:
+                    amount += f" · {_fmt_num(value)} {coin}"
         sign = "⚠️ " if low else ""
         rows.append([_btn(f"{sign}{network} ({coins}): {amount}", f"ap_hot:{network}")])
     rows.append([_btn(_btns(lang_code)["admin_btn_sweep_now"], "ap_sweep_now")])

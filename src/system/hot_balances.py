@@ -1,6 +1,10 @@
 """Live balances of the hot wallets, for the admin Wallet section.
 
-One hot wallet per network (BTC, LTC, TRON, ETH, TON). Reads are
+One hot wallet per network (BTC, LTC, TRON, ETH, BSC, TON).
+ETH/BSC reads rotate across the configured RPC URL and the
+built-in alternates: public endpoints intermittently answer
+non-JSON/5xx, which otherwise renders as "failed to load".
+Reads are
 best-effort display data: any chain/API failure yields None for
 that wallet ("failed to load") instead of breaking the panel.
 Pure parsers are unit-tested; fetchers reuse the deposit monitor's
@@ -9,16 +13,18 @@ fallback when the configured API key was rejected at startup).
 """
 
 import asyncio
+import json
 import logging
 from decimal import Decimal
 from urllib.parse import quote
 
-from src.settings.config import BSC_RPC_URL, ETH_RPC_URL, WITHDRAW_DECIMALS
+from src.settings.config import WITHDRAW_DECIMALS
 from src.system.deposit_monitor import (
     BSC_TOKEN_CONTRACTS,
     ETH_TOKEN_CONTRACTS,
     USDT_TRON_CONTRACT,
     _get_json,
+    _log_rpc_urls,
     _ton_headers,
     _tron_headers,
 )
@@ -113,16 +119,39 @@ def _eth_balance_of_data(address: str) -> str:
 # -- fetchers ------------------------------------------------------------------
 
 
-async def _eth_rpc(session, method, params, rpc_url=None):
-    async with session.post(
-        rpc_url or ETH_RPC_URL,
-        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-        timeout=15,
-    ) as response:
-        data = await response.json(content_type=None)
-        if response.status != 200 or not isinstance(data, dict) or "result" not in data:
-            raise ValueError(f"ETH RPC {method} failed: HTTP {response.status}")
-        return data["result"]
+async def _eth_rpc(session, method, params, network="ETH", rpc_url=None):
+    """One EVM read, rotating endpoints on failure.
+
+    The configured RPC URL comes first, then the built-in
+    alternates (_log_rpc_urls); non-JSON/5xx answers from a
+    flaky public endpoint move on to the next one instead of
+    failing the whole wallet read.
+    """
+    urls = [rpc_url] if rpc_url else _log_rpc_urls(network)
+    last_error = "no RPC endpoints configured"
+    for url in urls:
+        try:
+            async with session.post(
+                url,
+                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                timeout=15,
+            ) as response:
+                body = await response.text()
+                try:
+                    data = json.loads(body) if body else None
+                except ValueError:
+                    data = None
+                if (
+                    response.status == 200
+                    and isinstance(data, dict)
+                    and "result" in data
+                    and not data.get("error")
+                ):
+                    return data["result"]
+                last_error = f"HTTP {response.status}: {body[:200]}"
+        except Exception as exc:  # noqa: BLE001 - try the next endpoint
+            last_error = repr(exc)
+    raise ValueError(f"{network} RPC {method} failed on all endpoints: {last_error}")
 
 
 async def get_ton_balance(session, address) -> Decimal | None:
@@ -198,9 +227,7 @@ async def get_hot_balance(session, wallet, network: str) -> dict | None:
                 extra[coin] = Decimal(int(raw, 16)) / Decimal(10**decimals)
         elif network == "BSC":
             wei = int(
-                await _eth_rpc(
-                    session, "eth_getBalance", [address, "latest"], BSC_RPC_URL
-                ),
+                await _eth_rpc(session, "eth_getBalance", [address, "latest"], "BSC"),
                 16,
             )
             native = Decimal(wei) / Decimal(10**18)
@@ -210,7 +237,7 @@ async def get_hot_balance(session, wallet, network: str) -> dict | None:
                     session,
                     "eth_call",
                     [{"to": contract, "data": _eth_balance_of_data(address)}, "latest"],
-                    BSC_RPC_URL,
+                    "BSC",
                 )
                 decimals = WITHDRAW_DECIMALS.get((coin, "BSC"), 18)
                 extra[coin] = Decimal(int(raw, 16)) / Decimal(10**decimals)

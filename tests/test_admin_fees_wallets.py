@@ -265,6 +265,13 @@ class AdminHotWalletViewTests(AsyncDbTestCase):
             "native_coin": "GRAM",
             "extra": {},
         }
+        balances["BSC"] = {
+            "network": "BSC",
+            "address": "HOTADDR",
+            "native": Decimal("0"),
+            "native_coin": "BNB",
+            "extra": {"USDT": Decimal("3")},
+        }
         await DExecute.set_hot_min_balance("TON", Decimal("1"))
         with (
             mock.patch.object(
@@ -289,6 +296,49 @@ class AdminHotWalletViewTests(AsyncDbTestCase):
         self.assertEqual(len(labels), 1)
         self.assertIn("⚠️", labels[0])
         self.assertIn("0.5 GRAM", labels[0])
+        bsc_labels = [
+            button.text
+            for row in markup.inline_keyboard
+            for button in row
+            if button.callback_data == "ap_hot:BSC"
+        ]
+        # Swept USDT must be visible on the BSC list button,
+        # not hidden behind a bare "0 BNB" native balance.
+        self.assertIn("3 USDT", bsc_labels[0])
+
+
+class HotBalanceRpcRotationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_eth_rpc_rotates_past_non_json_endpoint(self):
+        from src.system import hot_balances
+
+        calls = []
+
+        class _Resp:
+            def __init__(self, status, body):
+                self.status = status
+                self._body = body
+
+            async def text(self):
+                return self._body
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class _Session:
+            def post(self, url, json=None, timeout=None):
+                calls.append(url)
+                if len(calls) == 1:
+                    return _Resp(502, "bad gateway")
+                return _Resp(200, '{"result": "0x10"}')
+
+        got = await hot_balances._eth_rpc(
+            _Session(), "eth_getBalance", ["0xabc", "latest"], "BSC"
+        )
+        self.assertEqual(got, "0x10")
+        self.assertGreaterEqual(len(calls), 2)
 
 
 class SweepsSettingsTests(AsyncDbTestCase):
