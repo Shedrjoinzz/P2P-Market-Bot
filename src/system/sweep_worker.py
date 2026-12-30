@@ -30,7 +30,6 @@ from src.database.dbase import DExecute
 from src.settings.config import (
     ADMIN_IDS,
     ETH_RPC_URL,
-    SWEEP_INTERVAL_SECONDS,
     SWEEP_MIN_BTC,
     SWEEP_MIN_ETH,
     SWEEP_MIN_GRAM,
@@ -684,16 +683,29 @@ async def _cycle(session):
             logger.error("sweep %s processing crashed", s.id, exc_info=True)
 
 
-async def while_sweeps(enabled):
-    """Background loop: consolidate deposit balances into the main wallet."""
-    logger.info("Sweep worker started (interval %ss)", SWEEP_INTERVAL_SECONDS)
+async def while_sweeps(enabled=True):
+    """Background loop: consolidate deposit balances to hot/main.
+
+    On/off and interval are resolved from bot_settings on
+    every cycle (admin panel overrides), falling back to the
+    env defaults; while disabled the loop re-checks at most
+    once a minute so toggling on in the panel takes effect
+    promptly without a restart.
+    """
+    logger.info(
+        "Sweep worker started (interval %ss, re-resolved per cycle)",
+        await DExecute.get_sweep_interval_seconds(),
+    )
     session = aiohttp.ClientSession()
     try:
         while enabled:
-            try:
-                await _cycle(session)
-            except Exception:
-                logger.error("sweep worker cycle failed", exc_info=True)
-            await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
+            sweeps_on = await DExecute.get_sweeps_enabled()
+            interval = await DExecute.get_sweep_interval_seconds()
+            if sweeps_on:
+                try:
+                    await _cycle(session)
+                except Exception:
+                    logger.error("sweep worker cycle failed", exc_info=True)
+            await asyncio.sleep(interval if sweeps_on else min(interval, 60))
     finally:
         await session.close()

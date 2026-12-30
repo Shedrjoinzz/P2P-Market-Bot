@@ -223,6 +223,7 @@ class AdminHotWalletViewTests(AsyncDbTestCase):
         callbacks = _callbacks(markup)
         for network in ("BTC", "LTC", "TRON", "ETH", "TON"):
             self.assertIn(f"ap_hot:{network}", callbacks)
+        self.assertIn("ap_sweep_now", callbacks)
         labels = [
             button.text
             for row in markup.inline_keyboard
@@ -232,6 +233,62 @@ class AdminHotWalletViewTests(AsyncDbTestCase):
         self.assertEqual(len(labels), 1)
         self.assertIn("⚠️", labels[0])
         self.assertIn("0.5 GRAM", labels[0])
+
+
+class SweepsSettingsTests(AsyncDbTestCase):
+    async def test_defaults_follow_env_config(self):
+        from src.settings.config import SWEEP_INTERVAL_SECONDS, SWEEPS_ENABLED
+
+        self.assertEqual(await DExecute.get_sweeps_enabled(), SWEEPS_ENABLED)
+        self.assertEqual(
+            await DExecute.get_sweep_interval_seconds(), SWEEP_INTERVAL_SECONDS
+        )
+
+    async def test_panel_override_on_off_and_interval(self):
+        await DExecute.set_sweeps_enabled(True)
+        self.assertTrue(await DExecute.get_sweeps_enabled())
+        await DExecute.set_sweeps_enabled(False)
+        self.assertFalse(await DExecute.get_sweeps_enabled())
+
+        await DExecute.set_sweep_interval_seconds(300)
+        self.assertEqual(await DExecute.get_sweep_interval_seconds(), 300)
+
+    async def test_garbage_interval_falls_back_to_default(self):
+        from src.settings.config import SWEEP_INTERVAL_SECONDS
+
+        await self._insert(
+            Models.BotSettings, key="sweep_interval_seconds", value="soon"
+        )
+        self.assertEqual(
+            await DExecute.get_sweep_interval_seconds(), SWEEP_INTERVAL_SECONDS
+        )
+
+    async def test_out_of_range_interval_falls_back_to_default(self):
+        from src.settings.config import SWEEP_INTERVAL_SECONDS
+
+        await self._insert(Models.BotSettings, key="sweep_interval_seconds", value="5")
+        self.assertEqual(
+            await DExecute.get_sweep_interval_seconds(), SWEEP_INTERVAL_SECONDS
+        )
+
+
+class AdminSweepsViewTests(AsyncDbTestCase):
+    async def test_settings_view_has_sweep_controls(self):
+        from src.handlers.user.admin_panel import _settings_view
+
+        _, markup = await _settings_view("en")
+        callbacks = _callbacks(markup)
+        self.assertIn("ap_sweeps_toggle", callbacks)
+        self.assertIn("ap_sweep_interval", callbacks)
+
+    async def test_settings_view_shows_interval_override(self):
+        from src.handlers.user.admin_panel import _settings_view
+
+        await DExecute.set_sweep_interval_seconds(300)
+        await DExecute.set_sweeps_enabled(True)
+        text, _ = await _settings_view("en")
+        self.assertIn("300", text)
+        self.assertIn("enabled", text)
 
 
 if __name__ == "__main__":

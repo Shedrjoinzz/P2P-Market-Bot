@@ -18,7 +18,11 @@ from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import insert, select, update
 
-from src.settings.config import WITHDRAW_FEES
+from src.settings.config import (
+    SWEEP_INTERVAL_SECONDS,
+    SWEEPS_ENABLED,
+    WITHDRAW_FEES,
+)
 
 from .dbsession import create_session_pool
 from .model import Models
@@ -142,3 +146,44 @@ class SettingsRepo:
             SettingsRepo._hot_min_key(network),
             None if value is None else _format_setting_decimal(value),
         )
+
+    # -- sweep worker runtime settings ---------------------------------------
+    #
+    # Overrides editable from the admin panel (Settings section);
+    # the env values in config remain the defaults when unset.
+
+    @staticmethod
+    async def get_sweeps_enabled() -> bool:
+        """Effective sweep on/off: panel override else SWEEPS_ENABLED."""
+        try:
+            value = await SettingsRepo.get_bot_setting("sweeps_enabled")
+        except Exception:
+            logger.debug("sweeps_enabled read failed", exc_info=True)
+            return SWEEPS_ENABLED
+        if value == "1":
+            return True
+        if value == "0":
+            return False
+        return SWEEPS_ENABLED
+
+    @staticmethod
+    async def set_sweeps_enabled(enabled: bool) -> None:
+        await SettingsRepo.set_bot_setting("sweeps_enabled", "1" if enabled else "0")
+
+    @staticmethod
+    async def get_sweep_interval_seconds() -> int:
+        """Effective sweep interval (30..86400), panel override aware."""
+        try:
+            value = await SettingsRepo.get_bot_setting("sweep_interval_seconds")
+        except Exception:
+            logger.debug("sweep interval read failed", exc_info=True)
+            return SWEEP_INTERVAL_SECONDS
+        try:
+            seconds = int(str(value).strip())
+        except (TypeError, ValueError):
+            return SWEEP_INTERVAL_SECONDS
+        return seconds if 30 <= seconds <= 86400 else SWEEP_INTERVAL_SECONDS
+
+    @staticmethod
+    async def set_sweep_interval_seconds(seconds: int) -> None:
+        await SettingsRepo.set_bot_setting("sweep_interval_seconds", str(seconds))

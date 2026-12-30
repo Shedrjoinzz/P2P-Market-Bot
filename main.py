@@ -10,7 +10,6 @@ from src.database.dbase import DExecute
 from src.database.dbsession import dispose_engine
 from src.handlers import *  # noqa: F401,F403  (registration side effect)
 from src.settings.config import (
-    SWEEPS_ENABLED,
     TONCENTER_API_KEY,
     WITHDRAWALS_ENABLED,
 )
@@ -48,8 +47,7 @@ async def on_startup():
         _deposits_task = asyncio.create_task(while_deposits(True))
         if WITHDRAWALS_ENABLED:
             _withdrawals_task = asyncio.create_task(while_withdrawals(True))
-        if SWEEPS_ENABLED:
-            _sweeps_task = asyncio.create_task(while_sweeps(True))
+        _sweeps_task = asyncio.create_task(while_sweeps(True))
     if not WITHDRAWALS_ENABLED:
         logger.warning(
             "WITHDRAWALS_ENABLED is off: the withdraw button replies "

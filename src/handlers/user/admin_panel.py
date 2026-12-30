@@ -31,7 +31,7 @@ from src.handlers.user.admin import (
 )
 from src.settings.config import WITHDRAW_FEES
 from src.states.state import fsm_data
-from src.system import coin_registry, hot_balances, wallet_hd
+from src.system import coin_registry, hot_balances, sweep_worker, wallet_hd
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ class AdminPanel(StatesGroup):
     broadcast_confirm = State()
     fee_value = State()
     hot_min_value = State()
+    sweep_interval_value = State()
 
 
 def _msgs(lang_code: str) -> dict:
@@ -230,6 +231,7 @@ async def _wallets_view(lang_code: str):
         )
         sign = "⚠️ " if low else ""
         rows.append([_btn(f"{sign}{network} ({coins}): {amount}", f"ap_hot:{network}")])
+    rows.append([_btn(_btns(lang_code)["admin_btn_sweep_now"], "ap_sweep_now")])
     rows.append(_back_row(lang_code))
     return messages["admin_hot_title"], _markup(rows)
 
@@ -451,6 +453,19 @@ async def panel_wallets(call: types.CallbackQuery):
     await call.answer()
 
 
+@router.callback_query(F.data == "ap_sweep_now")
+async def panel_sweep_now(call: types.CallbackQuery):
+    """Run one sweep cycle immediately (all networks), then re-render."""
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    await call.answer()
+    async with aiohttp.ClientSession() as session:
+        await sweep_worker._cycle(session)
+    text, markup = await _wallets_view(lang_code)
+    await _render(call, text, markup)
+
+
 @router.callback_query(F.data.startswith("ap_hot:"))
 async def panel_hot_wallet(call: types.CallbackQuery):
     lang_code = await _guard(call)
@@ -550,13 +565,25 @@ async def panel_withdrawals(call: types.CallbackQuery):
 
 async def _settings_view(lang_code: str):
     enabled = (await DExecute.get_bot_setting("captcha_enabled")) == "1"
+    sweeps_on = await DExecute.get_sweeps_enabled()
+    interval = await DExecute.get_sweep_interval_seconds()
     messages = _msgs(lang_code)
+    buttons = _btns(lang_code)
     state_key = "admin_captcha_state_on" if enabled else "admin_captcha_state_off"
+    sweeps_state_key = (
+        "admin_captcha_state_on" if sweeps_on else "admin_captcha_state_off"
+    )
     text = messages["admin_captcha_view"].format(state=messages[state_key])
+    text += "\n" + messages["admin_sweeps_line"].format(
+        state=messages[sweeps_state_key], seconds=interval
+    )
     sign = "🟢" if enabled else "🔘"
+    sweeps_sign = "🟢" if sweeps_on else "🔘"
     rows = [
-        [_btn(f"{sign} { _btns(lang_code)['admin_btn_captcha']}", "ap_captcha_toggle")],
-        [_btn(_btns(lang_code)["admin_btn_fees"], "ap_fees")],
+        [_btn(f"{sign} {buttons['admin_btn_captcha']}", "ap_captcha_toggle")],
+        [_btn(f"{sweeps_sign} {buttons['admin_btn_sweeps']}", "ap_sweeps_toggle")],
+        [_btn(buttons["admin_btn_sweep_interval"], "ap_sweep_interval")],
+        [_btn(buttons["admin_btn_fees"], "ap_fees")],
         _back_row(lang_code),
     ]
     return text, _markup(rows)
@@ -582,6 +609,53 @@ async def panel_captcha_toggle(call: types.CallbackQuery):
     text, markup = await _settings_view(lang_code)
     await _render(call, text, markup)
     await call.answer()
+
+
+@router.callback_query(F.data == "ap_sweeps_toggle")
+async def panel_sweeps_toggle(call: types.CallbackQuery):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    current = await DExecute.get_sweeps_enabled()
+    await DExecute.set_sweeps_enabled(not current)
+    logger.info("Admin %s sweeps %s", call.from_user.id, "on" if not current else "off")
+    text, markup = await _settings_view(lang_code)
+    await _render(call, text, markup)
+    await call.answer()
+
+
+@router.callback_query(F.data == "ap_sweep_interval")
+async def panel_sweep_interval_prompt(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    await state.set_state(AdminPanel.sweep_interval_value.state)
+    prompt = _msgs(lang_code)["admin_sweep_interval_prompt"].format(
+        seconds=await DExecute.get_sweep_interval_seconds()
+    )
+    await _render(call, prompt, _cancel_markup(lang_code))
+    await call.answer()
+
+
+@router.message(StateFilter(AdminPanel.sweep_interval_value.state))
+async def panel_sweep_interval_value(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    try:
+        seconds = int((message.text or "").strip())
+    except ValueError:
+        seconds = None
+    if seconds is None or not 30 <= seconds <= 86400:
+        return await message.answer(
+            _msgs(lang_code)["admin_sweep_interval_invalid"],
+            reply_markup=_cancel_markup(lang_code),
+        )
+    await state.clear()
+    await DExecute.set_sweep_interval_seconds(seconds)
+    logger.info("Admin %s set sweep interval %ss", message.from_user.id, seconds)
+    text, markup = await _settings_view(lang_code)
+    await message.answer(text, reply_markup=markup)
 
 
 async def _fees_view(lang_code: str):
