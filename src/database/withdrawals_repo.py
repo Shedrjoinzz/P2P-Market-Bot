@@ -96,6 +96,32 @@ class WithdrawalsRepo:
                 await session.aclose()
 
     @staticmethod
+    async def sum_pending_withdrawals_by_coin() -> dict:
+        """{coin: sum(amount) for processing/broadcast withdrawals}.
+
+        Those amounts were already debited from user balances at
+        creation, so the hot-wallet accounting adds them back as
+        obligations: the coins still have to leave the hot wallet.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(
+                        Models.Withdrawals.coin,
+                        func.coalesce(func.sum(Models.Withdrawals.amount), 0),
+                    )
+                    .where(Models.Withdrawals.status.in_(["processing", "broadcast"]))
+                    .group_by(Models.Withdrawals.coin)
+                )
+                return {
+                    str(coin).upper(): Decimal(str(total or 0))
+                    for coin, total in result.all()
+                }
+            finally:
+                await session.aclose()
+
+    @staticmethod
     async def record_withdrawal_txid(withdrawal_id: int, txid: str) -> bool:
         """Persist the prepared txid while still ``processing``.
 

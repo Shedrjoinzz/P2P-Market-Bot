@@ -254,7 +254,13 @@ async def _hot_wallet_view(lang_code: str, network: str, wallet):
     buttons = _btns(lang_code)
     coins = hot_balances.HOT_NETWORK_COINS[network]
     async with aiohttp.ClientSession() as session:
-        balance = await hot_balances.get_hot_balance(session, wallet, network)
+        balances = await hot_balances.get_all_hot_balances(session, wallet)
+    balance = balances.get(network)
+    accounting = hot_balances.hot_accounting(
+        balances,
+        await DExecute.sum_balances_by_crypto(),
+        await DExecute.sum_pending_withdrawals_by_coin(),
+    )
     threshold = await DExecute.get_hot_min_balance(network)
     lines = [
         f"👛 {network} ({', '.join(coins)})",
@@ -279,6 +285,23 @@ async def _hot_wallet_view(lang_code: str, network: str, wallet):
                 messages["admin_hot_balance"].format(amount=_fmt_num(amount), coin=coin)
             )
         low = threshold is not None and balance["native"] < threshold
+    lines.append(messages["admin_hot_accounting_title"])
+    for coin in coins:
+        acc = accounting.get((coin, network)) or {}
+        lines.append(
+            messages["admin_hot_owed"].format(
+                coin=coin, amount=_fmt_num(acc.get("owed") or 0)
+            )
+        )
+        available = acc.get("available")
+        if available is None:
+            lines.append(messages["admin_hot_available_unknown"].format(coin=coin))
+        else:
+            lines.append(
+                messages["admin_hot_available"].format(
+                    coin=coin, amount=_fmt_num(available)
+                )
+            )
     if threshold is not None:
         lines.append(
             messages["admin_hot_min_line"].format(
@@ -566,6 +589,22 @@ async def panel_hot_min_value(message: types.Message, state: FSMContext):
 # ---------------------------------------------------------- hot payouts
 
 
+async def _hot_accounting(wallet):
+    """Live operator-available amounts per (coin, network).
+
+    Recomputed from current chain balances and DB obligations
+    on every call, so top-ups, deposits, withdrawals and
+    sweeps are reflected immediately.
+    """
+    async with aiohttp.ClientSession() as session:
+        balances = await hot_balances.get_all_hot_balances(session, wallet)
+    return hot_balances.hot_accounting(
+        balances,
+        await DExecute.sum_balances_by_crypto(),
+        await DExecute.sum_pending_withdrawals_by_coin(),
+    )
+
+
 def _payout_route(data):
     """(coin, network) from FSM data, validated against hot wallets."""
     coin = data.get("payout_coin") or ""
@@ -706,15 +745,37 @@ async def panel_payout_amount(message: types.Message, state: FSMContext):
             ),
             reply_markup=_cancel_markup(lang_code),
         )
+    messages = _msgs(lang_code)
+    wallet = wallet_hd.get_wallet()
+    available = None
+    if wallet is not None:
+        acc = (await _hot_accounting(wallet)).get((coin, network)) or {}
+        available = acc.get("available")
+    if available is None:
+        return await message.answer(
+            messages["admin_hot_available_unknown"].format(coin=coin),
+            reply_markup=_cancel_markup(lang_code),
+        )
+    if amount > available:
+        return await message.answer(
+            messages["admin_payout_amount_exceeds"].format(
+                coin=coin, available=_fmt_num(available)
+            ),
+            reply_markup=_cancel_markup(lang_code),
+        )
     await state.update_data(payout_amount=_fmt_num(amount))
     await state.set_state(AdminPanel.payout_confirm.state)
+    text = messages["admin_payout_confirm"].format(
+        coin=coin,
+        network=network,
+        amount=_fmt_num(amount),
+        address=html.escape(data.get("payout_address") or ""),
+    )
+    text += "\n\n" + messages["admin_hot_available"].format(
+        coin=coin, amount=_fmt_num(available)
+    )
     return await message.answer(
-        _msgs(lang_code)["admin_payout_confirm"].format(
-            coin=coin,
-            network=network,
-            amount=_fmt_num(amount),
-            address=html.escape(data.get("payout_address") or ""),
-        ),
+        text,
         reply_markup=_payout_confirm_markup(lang_code),
     )
 
@@ -747,6 +808,20 @@ async def panel_payout_send(call: types.CallbackQuery, state: FSMContext):
         await call.answer()
         return
     coin, network = route
+    acc = (await _hot_accounting(wallet)).get((coin, network)) or {}
+    available = acc.get("available")
+    if available is None or amount > available:
+        await state.clear()
+        if available is None:
+            text = _msgs(lang_code)["admin_hot_available_unknown"].format(coin=coin)
+        else:
+            text = _msgs(lang_code)["admin_payout_amount_exceeds"].format(
+                coin=coin, available=_fmt_num(available)
+            )
+        back_markup = _markup([[_btn(_btns(lang_code)["back"], f"ap_hot:{network}")]])
+        await _render(call, text, back_markup)
+        await call.answer()
+        return
     # Clear first: a stale confirm tap afterwards finds no payout
     # data and can never broadcast twice.
     await state.clear()

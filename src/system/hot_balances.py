@@ -243,3 +243,79 @@ async def get_all_hot_balances(session, wallet) -> dict:
     for network, result in zip(HOT_NETWORKS, results, strict=True):
         balances[network] = result if isinstance(result, dict) else None
     return balances
+
+
+# -- operator accounting: how much of the hot wallets is ours ---------------
+
+
+def _network_coin_balance(balance, coin):
+    """Balance of `coin` on one hot wallet dict, or None if unread."""
+    if balance is None:
+        return None
+    if balance.get("native_coin") == coin:
+        return Decimal(balance.get("native") or 0)
+    extra = balance.get("extra") or {}
+    return Decimal(extra.get(coin) or 0)
+
+
+def coin_physical_total(balances, coin):
+    """`coin` summed across every hot wallet that pays it out.
+
+    None when any of those wallets could not be read: a partial
+    total would overstate what the operator may take.
+    """
+    total = Decimal(0)
+    for network, coins in HOT_NETWORK_COINS.items():
+        if coin not in coins:
+            continue
+        amount = _network_coin_balance(balances.get(network), coin)
+        if amount is None:
+            return None
+        total += amount
+    return total
+
+
+def hot_accounting(balances, balances_owed, pending_withdrawals):
+    """Per-(coin, network) accounting for the admin wallet cards.
+
+    Obligations for a coin = internal user balances + amounts of
+    processing/broadcast withdrawals (already debited, still to be
+    paid out of the hot wallets). The coin-level surplus is physical
+    hot total minus obligations (floor 0); what may be taken from
+    one specific wallet right now is that surplus capped by what
+    physically sits on that wallet. Values are None when a needed
+    live read failed (unknown — never guess a payout limit).
+
+    Returns {(coin, network): {"physical_network", "physical_total",
+    "owed", "available"}} with Decimal-or-None values.
+    """
+    owed_balances = {
+        str(coin).upper(): Decimal(str(amount or 0))
+        for coin, amount in (balances_owed or {}).items()
+    }
+    pending = {
+        str(coin).upper(): Decimal(str(amount or 0))
+        for coin, amount in (pending_withdrawals or {}).items()
+    }
+    all_coins = sorted({coin for coins in HOT_NETWORK_COINS.values() for coin in coins})
+    result = {}
+    for coin in all_coins:
+        owed = owed_balances.get(coin, Decimal(0)) + pending.get(coin, Decimal(0))
+        total = coin_physical_total(balances, coin)
+        surplus = None if total is None else max(Decimal(0), total - owed)
+        for network, coins in HOT_NETWORK_COINS.items():
+            if coin not in coins:
+                continue
+            on_network = _network_coin_balance(balances.get(network), coin)
+            available = (
+                None
+                if on_network is None or surplus is None
+                else min(on_network, surplus)
+            )
+            result[(coin, network)] = {
+                "physical_network": on_network,
+                "physical_total": total,
+                "owed": owed,
+                "available": available,
+            }
+    return result

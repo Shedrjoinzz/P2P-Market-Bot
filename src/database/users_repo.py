@@ -383,6 +383,24 @@ class UsersRepo:
             finally:
                 await session.aclose()
 
+    async def sum_balances_by_crypto() -> dict:
+        """{crypto: total internal balance owed to users}."""
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(
+                        Models.CryptoBalance.crypto,
+                        func.coalesce(func.sum(Models.CryptoBalance.balance), 0),
+                    ).group_by(Models.CryptoBalance.crypto)
+                )
+                return {
+                    str(crypto).upper(): Decimal(str(total or 0))
+                    for crypto, total in result.all()
+                }
+            finally:
+                await session.aclose()
+
     async def select_all_referrals(id_user: int) -> int:
         pool = await create_session_pool()
         async with pool.begin() as session:
