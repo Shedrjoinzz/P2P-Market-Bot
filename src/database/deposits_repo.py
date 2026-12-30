@@ -70,16 +70,28 @@ class DepositsRepo:
     async def allocate_deposit_index(network: str) -> int:
         """Next free derivation index on a chain (network).
 
+        Ethereum and BNB Smart Chain share one derivation
+        (identical addresses), so they draw from a single index
+        pool. Allocating BSC from its own empty pool re-derived
+        index 0 -- an existing ETH address -- and every insert
+        then collided on the address unique constraint, so BSC
+        deposits dead-ended on "contact support". With the
+        shared pool BSC gets its own row/address at a fresh
+        index: the address column is globally unique, and the
+        monitor/sweeps dispatch per (network, address) row, so
+        a BSC row must exist for BSC transfers to be seen.
+
         Read-max-plus-one is racy under true concurrency; the insert
         path retries on the address unique constraint, and address
         creation is user-paced, so collisions self-heal.
         """
+        networks = ("ETH", "BSC") if network in ("ETH", "BSC") else (network,)
         pool = await create_session_pool()
         async with pool.begin() as session:
             try:
                 result = await session.execute(
                     select(func.max(Models.DepositAddress.derivation_index)).where(
-                        Models.DepositAddress.network == network
+                        Models.DepositAddress.network.in_(networks)
                     )
                 )
                 current_max = result.scalar_one()
@@ -166,7 +178,10 @@ class DepositsRepo:
         first ask the user which network -- handlers use
         ``wallet_hd.enabled_deposit_networks`` for that. Indices are
         allocated per chain, so ETH and USDT-on-ETH share the user's
-        Ethereum address. Allocation + insert retry on the address
+        Ethereum address. BSC shares the derivation but not the
+        row: it draws indices from the same pool yet stores its
+        own address (see ``allocate_deposit_index``) so the
+        monitor can watch BSC transfers. Allocation + insert retry on the address
         unique constraint keeps concurrent first-deposits for two
         users from ever sharing an address.
         """

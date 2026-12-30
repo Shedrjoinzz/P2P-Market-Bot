@@ -193,6 +193,35 @@ class DepositFlowTests(AsyncDbTestCase):
         # Unsupported coin -> None (handler falls back to manual deposit).
         self.assertIsNone(await DExecute.get_deposit_address(42, "DOGE"))
 
+    async def test_bsc_address_allocated_after_eth(self):
+        # Regression: BSC shares the ETH derivation, so allocating
+        # from BSC's own (empty) index pool re-derived index 0 -- the
+        # user's ETH address -- and the insert collided on the
+        # address unique constraint every time, so the deposit
+        # screen dead-ended on "contact support". BSC must draw
+        # from the shared EVM pool and get its own address.
+        eth42 = await DExecute.get_deposit_address(42, "ETH")
+        self.assertEqual(eth42, ETH_IDX0)
+        bsc42 = await DExecute.get_deposit_address(42, "USDT", "BSC")
+        self.assertIsNotNone(bsc42)
+        self.assertNotEqual(bsc42, eth42)
+        wallet = wallet_hd.get_wallet()
+        self.assertEqual(bsc42, wallet.address("USDT", "BSC", 1))
+        # Stable on repeat taps; USDT-ETH still shares the ETH address.
+        self.assertEqual(await DExecute.get_deposit_address(42, "USDT", "BSC"), bsc42)
+        self.assertEqual(await DExecute.get_deposit_address(42, "USDT", "ETH"), eth42)
+
+    async def test_bsc_address_allocated_before_eth(self):
+        # Reverse order: BSC first takes the shared pool's index 0,
+        # then the ETH coin gets the next one -- both non-None and
+        # distinct, and USDT-ETH still reuses the ETH-coin address.
+        bsc43 = await DExecute.get_deposit_address(43, "USDT", "BSC")
+        self.assertEqual(bsc43, ETH_IDX0)  # same derivation, pool index 0
+        eth43 = await DExecute.get_deposit_address(43, "ETH")
+        self.assertIsNotNone(eth43)
+        self.assertNotEqual(eth43, bsc43)
+        self.assertEqual(await DExecute.get_deposit_address(43, "USDT", "ETH"), eth43)
+
     async def test_credit_exactly_once(self):
         await DExecute.get_deposit_address(42, "BTC")
         row_id = await DExecute.record_deposit_tx(
