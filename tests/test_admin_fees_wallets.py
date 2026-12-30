@@ -183,6 +183,7 @@ class AdminHotWalletViewTests(AsyncDbTestCase):
         self.assertIn("ниже порога", text)
         self.assertIn("ap_hot:TON", _callbacks(markup))
         self.assertIn("ap_hotmin_reset:TON", _callbacks(markup))
+        self.assertIn("ap_payout:TON", _callbacks(markup))
 
     async def test_hot_wallet_view_unknown_balance(self):
         from src.handlers.user import admin_panel
@@ -289,6 +290,152 @@ class AdminSweepsViewTests(AsyncDbTestCase):
         text, _ = await _settings_view("en")
         self.assertIn("300", text)
         self.assertIn("enabled", text)
+
+
+GRAM_DEST = "UQDxAUFadQXDd3EXGa3TLF_EF66gMc9h3_aZ0j0zXNoIYUCc"
+TRON_DEST = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH"
+ETH_DEST = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+ADMIN_ID = 970010
+
+
+class HotPayoutFlowTests(AsyncDbTestCase):
+    """Admin hot-wallet payout: address -> amount -> confirm -> broadcast."""
+
+    def setUp(self):
+        from aiogram.fsm.context import FSMContext
+        from aiogram.fsm.storage.base import StorageKey
+        from aiogram.fsm.storage.memory import MemoryStorage
+
+        from src.handlers.user import admin_panel
+
+        self.panel = admin_panel
+        self.ctx = FSMContext(
+            storage=MemoryStorage(),
+            key=StorageKey(bot_id=1, chat_id=ADMIN_ID, user_id=ADMIN_ID),
+        )
+        self._patches = [
+            mock.patch.object(admin_panel, "_is_admin", lambda uid: True),
+            mock.patch.object(
+                DExecute,
+                "select_user_all_info",
+                mock.AsyncMock(return_value=SimpleNamespace(lang_code="en")),
+            ),
+        ]
+        for patcher in self._patches:
+            patcher.start()
+
+    def tearDown(self):
+        for patcher in reversed(self._patches):
+            patcher.stop()
+
+    def _call(self, data):
+        return SimpleNamespace(
+            from_user=SimpleNamespace(id=ADMIN_ID),
+            data=data,
+            message=SimpleNamespace(edit_text=mock.AsyncMock()),
+            answer=mock.AsyncMock(),
+        )
+
+    def _message(self, text):
+        return SimpleNamespace(
+            text=text,
+            from_user=SimpleNamespace(id=ADMIN_ID),
+            answer=mock.AsyncMock(),
+        )
+
+    async def _drive_to_confirm(self, start_data, address, amount, coin_call=None):
+        await self.panel.panel_payout_start(self._call(start_data), self.ctx)
+        if coin_call is not None:
+            await self.panel.panel_payout_coin(self._call(coin_call), self.ctx)
+        await self.panel.panel_payout_address(self._message(address), self.ctx)
+        amount_message = self._message(amount)
+        await self.panel.panel_payout_amount(amount_message, self.ctx)
+        return amount_message
+
+    async def test_ton_payout_flow_sends_via_broadcast(self):
+        broadcast = mock.AsyncMock(return_value="TXID123")
+        await self._drive_to_confirm("ap_payout:TON", GRAM_DEST, "1.5")
+        self.assertEqual(
+            await self.ctx.get_state(), self.panel.AdminPanel.payout_confirm.state
+        )
+        call = self._call("ap_payout_send")
+        with (
+            mock.patch.object(self.panel.withdrawal_worker, "_broadcast", broadcast),
+            mock.patch.object(
+                self.panel.wallet_hd, "get_wallet", lambda: SimpleNamespace()
+            ),
+        ):
+            await self.panel.panel_payout_send(call, self.ctx)
+        broadcast.assert_awaited_once()
+        payout = broadcast.await_args.args[2]
+        self.assertEqual(payout.coin, "GRAM")
+        self.assertEqual(payout.network, "TON")
+        self.assertEqual(payout.amount, Decimal("1.5"))
+        self.assertEqual(payout.address, GRAM_DEST)
+        self.assertIsNone(await self.ctx.get_state())
+        self.assertIn("TXID123", call.message.edit_text.await_args.args[0])
+
+    async def test_tron_coin_picker_and_amount_precision(self):
+        picker = self._call("ap_payout:TRON")
+        await self.panel.panel_payout_start(picker, self.ctx)
+        markup = picker.message.edit_text.await_args.kwargs["reply_markup"]
+        self.assertIn("ap_payout_coin:TRON:USDT", _callbacks(markup))
+        self.assertIn("ap_payout_coin:TRON:TRX", _callbacks(markup))
+
+        await self.panel.panel_payout_coin(
+            self._call("ap_payout_coin:TRON:USDT"), self.ctx
+        )
+        self.assertEqual(
+            await self.ctx.get_state(), self.panel.AdminPanel.payout_address.state
+        )
+        await self.panel.panel_payout_address(self._message(TRON_DEST), self.ctx)
+        self.assertEqual(
+            await self.ctx.get_state(), self.panel.AdminPanel.payout_amount.state
+        )
+        # USDT-TRON allows 6 decimals: 7 places must be rejected in-place.
+        bad = self._message("1.1234567")
+        await self.panel.panel_payout_amount(bad, self.ctx)
+        self.assertIn("Invalid USDT amount", bad.answer.await_args.args[0])
+        self.assertEqual(
+            await self.ctx.get_state(), self.panel.AdminPanel.payout_amount.state
+        )
+        good = self._message("2")
+        await self.panel.panel_payout_amount(good, self.ctx)
+        self.assertEqual(
+            await self.ctx.get_state(), self.panel.AdminPanel.payout_confirm.state
+        )
+
+    async def test_invalid_bsc_address_keeps_state_then_valid_accepted(self):
+        await self.panel.panel_payout_start(self._call("ap_payout:BSC"), self.ctx)
+        self.assertEqual(
+            await self.ctx.get_state(), self.panel.AdminPanel.payout_address.state
+        )
+        bad = self._message("0xZZZ")
+        await self.panel.panel_payout_address(bad, self.ctx)
+        self.assertIn("Invalid destination address", bad.answer.await_args.args[0])
+        self.assertEqual(
+            await self.ctx.get_state(), self.panel.AdminPanel.payout_address.state
+        )
+        await self.panel.panel_payout_address(self._message(ETH_DEST), self.ctx)
+        self.assertEqual(
+            await self.ctx.get_state(), self.panel.AdminPanel.payout_amount.state
+        )
+
+    async def test_send_failure_reports_error_and_clears_state(self):
+        broadcast = mock.AsyncMock(side_effect=RuntimeError("hot TON balance too low"))
+        await self._drive_to_confirm("ap_payout:TON", GRAM_DEST, "99")
+        call = self._call("ap_payout_send")
+        with (
+            mock.patch.object(self.panel.withdrawal_worker, "_broadcast", broadcast),
+            mock.patch.object(
+                self.panel.wallet_hd, "get_wallet", lambda: SimpleNamespace()
+            ),
+        ):
+            await self.panel.panel_payout_send(call, self.ctx)
+        text = call.message.edit_text.await_args.args[0]
+        self.assertIn("payout failed", text)
+        self.assertIn("hot TON balance too low", text)
+        self.assertIsNone(await self.ctx.get_state())
 
 
 if __name__ == "__main__":

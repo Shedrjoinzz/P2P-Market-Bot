@@ -7,8 +7,10 @@ prefix so they never collide with user-facing handlers.
 """
 
 import asyncio
+import html
 import logging
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from types import SimpleNamespace
 
 import aiohttp
 from aiogram import F, exceptions, types
@@ -29,9 +31,16 @@ from src.handlers.user.admin import (
     _lang_code_for,
     _parse_symbol,
 )
-from src.settings.config import WITHDRAW_FEES
+from src.settings.config import WITHDRAW_DECIMALS, WITHDRAW_FEES
 from src.states.state import fsm_data
-from src.system import coin_registry, hot_balances, sweep_worker, wallet_hd
+from src.system import (
+    chain_signing,
+    coin_registry,
+    hot_balances,
+    sweep_worker,
+    wallet_hd,
+    withdrawal_worker,
+)
 from src.system.message_system import _messages
 
 logger = logging.getLogger(__name__)
@@ -50,6 +59,9 @@ class AdminPanel(StatesGroup):
     fee_value = State()
     hot_min_value = State()
     sweep_interval_value = State()
+    payout_address = State()
+    payout_amount = State()
+    payout_confirm = State()
 
 
 def _msgs(lang_code: str) -> dict:
@@ -280,6 +292,7 @@ async def _hot_wallet_view(lang_code: str, network: str, wallet):
     rows = [
         [_btn(buttons["admin_btn_refresh"], f"ap_hot:{network}")],
         [_btn(buttons["admin_btn_hot_min"], f"ap_hotmin:{network}")],
+        [_btn(buttons["admin_btn_payout"], f"ap_payout:{network}")],
     ]
     if threshold is not None:
         rows.append(
@@ -548,6 +561,230 @@ async def panel_hot_min_value(message: types.Message, state: FSMContext):
     else:
         text, markup = await _hot_wallet_view(lang_code, network, wallet)
     await message.answer(text, reply_markup=markup)
+
+
+# ---------------------------------------------------------- hot payouts
+
+
+def _payout_route(data):
+    """(coin, network) from FSM data, validated against hot wallets."""
+    coin = data.get("payout_coin") or ""
+    network = data.get("payout_network") or ""
+    if coin in hot_balances.HOT_NETWORK_COINS.get(network, ()):
+        return coin, network
+    return None
+
+
+def _parse_payout_amount(message, coin, network):
+    """Positive amount exact at the route's smallest unit, or None."""
+    amount = _parse_positive(message)
+    if amount is None or not amount.is_finite():
+        return None
+    decimals = WITHDRAW_DECIMALS.get((coin, network))
+    if decimals is not None:
+        scaled = amount.scaleb(decimals)
+        if scaled != scaled.to_integral_value():
+            return None
+    return amount
+
+
+async def _ask_payout_address(call, state, lang_code, coin, network):
+    await state.update_data(
+        payout_coin=coin,
+        payout_network=network,
+        payout_address=None,
+        payout_amount=None,
+    )
+    await state.set_state(AdminPanel.payout_address.state)
+    prompt = _msgs(lang_code)["admin_payout_address_prompt"].format(
+        coin=coin, network=network
+    )
+    await _render(call, prompt, _cancel_markup(lang_code))
+
+
+def _payout_confirm_markup(lang_code):
+    buttons = _btns(lang_code)
+    return _markup(
+        [
+            [_btn(buttons["admin_btn_payout_send"], "ap_payout_send")],
+            [_btn(buttons["admin_btn_cancel"], "ap_cancel")],
+        ]
+    )
+
+
+@router.callback_query(F.data.startswith("ap_payout:"))
+async def panel_payout_start(call: types.CallbackQuery, state: FSMContext):
+    """Start a hot-wallet payout: pick the coin, then the address."""
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    network = call.data.split(":", 1)[1]
+    if network not in hot_balances.HOT_NETWORKS:
+        await call.answer()
+        return
+    coins = hot_balances.HOT_NETWORK_COINS[network]
+    if len(coins) == 1:
+        await _ask_payout_address(call, state, lang_code, coins[0], network)
+        await call.answer()
+        return
+    await state.update_data(
+        payout_network=network,
+        payout_coin=None,
+        payout_address=None,
+        payout_amount=None,
+    )
+    rows = [[_btn(coin, f"ap_payout_coin:{network}:{coin}")] for coin in coins]
+    rows.append([_btn(_btns(lang_code)["back"], f"ap_hot:{network}")])
+    text = _msgs(lang_code)["admin_payout_choose_coin"].format(network=network)
+    await _render(call, text, _markup(rows))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ap_payout_coin:"))
+async def panel_payout_coin(call: types.CallbackQuery, state: FSMContext):
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    parts = (call.data or "").split(":")
+    if len(parts) != 3:
+        await call.answer()
+        return
+    _, network, coin = parts
+    if coin not in hot_balances.HOT_NETWORK_COINS.get(network, ()):
+        await call.answer()
+        return
+    await _ask_payout_address(call, state, lang_code, coin, network)
+    await call.answer()
+
+
+@router.message(StateFilter(AdminPanel.payout_address.state))
+async def panel_payout_address(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    route = _payout_route(await state.get_data())
+    if route is None:
+        await state.clear()
+        text, markup = await _wallets_view(lang_code)
+        return await message.answer(text, reply_markup=markup)
+    coin, network = route
+    address = (message.text or "").strip()
+    if not chain_signing.validate_address(network, address):
+        return await message.answer(
+            _msgs(lang_code)["admin_payout_address_invalid"].format(
+                coin=coin, network=network
+            ),
+            reply_markup=_cancel_markup(lang_code),
+        )
+    await state.update_data(payout_address=address)
+    await state.set_state(AdminPanel.payout_amount.state)
+    return await message.answer(
+        _msgs(lang_code)["admin_payout_amount_prompt"].format(
+            coin=coin, address=html.escape(address)
+        ),
+        reply_markup=_cancel_markup(lang_code),
+    )
+
+
+@router.message(StateFilter(AdminPanel.payout_amount.state))
+async def panel_payout_amount(message: types.Message, state: FSMContext):
+    lang_code = await _guard_message(message)
+    if lang_code is None:
+        return
+    data = await state.get_data()
+    route = _payout_route(data)
+    if route is None:
+        await state.clear()
+        text, markup = await _wallets_view(lang_code)
+        return await message.answer(text, reply_markup=markup)
+    coin, network = route
+    amount = _parse_payout_amount(message, coin, network)
+    if amount is None:
+        return await message.answer(
+            _msgs(lang_code)["admin_payout_amount_invalid"].format(
+                coin=coin, decimals=WITHDRAW_DECIMALS.get((coin, network), 0)
+            ),
+            reply_markup=_cancel_markup(lang_code),
+        )
+    await state.update_data(payout_amount=_fmt_num(amount))
+    await state.set_state(AdminPanel.payout_confirm.state)
+    return await message.answer(
+        _msgs(lang_code)["admin_payout_confirm"].format(
+            coin=coin,
+            network=network,
+            amount=_fmt_num(amount),
+            address=html.escape(data.get("payout_address") or ""),
+        ),
+        reply_markup=_payout_confirm_markup(lang_code),
+    )
+
+
+@router.callback_query(F.data == "ap_payout_send")
+async def panel_payout_send(call: types.CallbackQuery, state: FSMContext):
+    """Broadcast the confirmed payout from the hot wallet."""
+    lang_code = await _guard(call)
+    if lang_code is None:
+        return
+    data = await state.get_data()
+    route = _payout_route(data)
+    address = (data.get("payout_address") or "").strip()
+    try:
+        amount = Decimal(str(data.get("payout_amount") or ""))
+    except InvalidOperation:
+        amount = None
+    wallet = wallet_hd.get_wallet()
+    if (
+        route is None
+        or amount is None
+        or not amount.is_finite()
+        or amount <= 0
+        or not chain_signing.validate_address(route[1], address)
+        or wallet is None
+    ):
+        await state.clear()
+        text, markup = await _wallets_view(lang_code)
+        await _render(call, text, markup)
+        await call.answer()
+        return
+    coin, network = route
+    # Clear first: a stale confirm tap afterwards finds no payout
+    # data and can never broadcast twice.
+    await state.clear()
+    await call.answer()
+    payout = SimpleNamespace(coin=coin, network=network, amount=amount, address=address)
+    back_markup = _markup([[_btn(_btns(lang_code)["back"], f"ap_hot:{network}")]])
+    try:
+        async with aiohttp.ClientSession() as session:
+            txid = await withdrawal_worker._broadcast(session, wallet, payout)
+    except Exception as exc:  # noqa: BLE001 - show any failure to the admin
+        logger.warning(
+            "Admin %s hot payout %s/%s failed: %s",
+            call.from_user.id,
+            coin,
+            network,
+            exc,
+        )
+        text = _msgs(lang_code)["admin_payout_failed"].format(
+            error=html.escape(str(exc)[:300])
+        )
+        await _render(call, text, back_markup)
+        return
+    logger.info(
+        "Admin %s hot payout sent %s %s (%s) to %s: %s",
+        call.from_user.id,
+        _fmt_num(amount),
+        coin,
+        network,
+        address,
+        txid,
+    )
+    text = _msgs(lang_code)["admin_payout_sent"].format(
+        coin=coin,
+        network=network,
+        amount=_fmt_num(amount),
+        txid=html.escape(str(txid or "—")),
+    )
+    await _render(call, text, back_markup)
 
 
 @router.callback_query(F.data == "ap_withdrawals")

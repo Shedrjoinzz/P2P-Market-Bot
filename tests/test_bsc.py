@@ -64,6 +64,16 @@ class BscRoutingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             wallet.address("BNB", "BSC", 0)
 
+    def test_bsc_address_validation(self):
+        # Withdrawals validate destinations via the shared EVM
+        # validator; BSC must be routed there, not rejected.
+        from src.system import chain_signing
+
+        addr = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+        self.assertTrue(chain_signing.validate_address("BSC", addr))
+        self.assertFalse(chain_signing.validate_address("BSC", "0xZZZ"))
+        self.assertFalse(chain_signing.validate_address("BSC", "0x" + "00" * 20))
+
     def test_contract_is_bep20_usdt(self):
         self.assertEqual(
             USDT_BSC_CONTRACT, "0x55d398326f99059fF775485246999027B3197955"

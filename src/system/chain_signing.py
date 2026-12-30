@@ -189,7 +189,8 @@ def validate_address(network: str, address: str) -> bool:
         return validate_ltc_address(address)
     if network == "TRON":
         return validate_tron_address(address)
-    if network == "ETH":
+    if network in ("ETH", "BSC"):
+        # BSC shares the Ethereum address format (0x + 20 bytes).
         return validate_eth_address(address)
     if network == "TON":
         return validate_ton_address(address)
