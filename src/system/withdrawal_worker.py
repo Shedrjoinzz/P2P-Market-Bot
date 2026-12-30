@@ -27,6 +27,7 @@ confirmations for it.
 
 import asyncio
 import base64
+import json
 import logging
 import time
 from datetime import date
@@ -103,12 +104,25 @@ async def _post_json(session, url, payload, headers=None):
         headers=headers,
         timeout=aiohttp.ClientTimeout(total=15),
     ) as response:
-        data = await response.json(content_type=None)
+        body = await response.text()
+        try:
+            data = json.loads(body) if body else None
+        except ValueError:
+            data = None
         if response.status != 200:
             error_type = (
                 BroadcastRejected if 400 <= response.status < 500 else ChainApiError
             )
-            raise error_type(f"POST {url} -> HTTP {response.status}: {data}")
+            detail = data if data is not None else body[:200]
+            raise error_type(f"POST {url} -> HTTP {response.status}: {detail}")
+        if data is None:
+            # Flaky public endpoints intermittently answer 200 with an
+            # HTML/text error page; surface it as a chain API error
+            # (with a snippet) instead of a raw JSONDecodeError.
+            raise ChainApiError(
+                f"POST {url} -> HTTP {response.status} non-JSON response: "
+                f"{body[:200]!r}"
+            )
         return data
 
 

@@ -51,6 +51,7 @@ from src.system.deposit_monitor import (
     ETH_TOKEN_CONTRACTS,
     USDT_TRON_CONTRACT,
     _get_json,
+    _log_rpc_urls,
     _ton_headers,
     _tron_headers,
 )
@@ -71,6 +72,24 @@ from src.system.withdrawal_worker import (
 logger = logging.getLogger(__name__)
 
 _ETH_TRANSFER_GAS = 21000
+
+
+async def _rpc_read(session, network, method, params):
+    """Read-only JSON-RPC trying the configured endpoint, then alternates.
+
+    Public endpoints intermittently answer 5xx/non-JSON;
+    discovery reads (balances, gas price) can safely rotate
+    across endpoints, unlike signed broadcasts. Raises the
+    last endpoint's error when every attempt fails.
+    """
+    last_exc = None
+    for rpc_url in _log_rpc_urls(network):
+        try:
+            return await _rpc(session, method, params, rpc_url)
+        except Exception as exc:  # noqa: BLE001 - try the next endpoint
+            last_exc = exc
+    raise last_exc or ChainApiError("no RPC endpoints configured")
+
 
 # GRAM source reserve: covers the network fee (and deploy rent
 # when the personal wallet is still uninitialized).
@@ -196,15 +215,16 @@ async def _eth_candidates(session, wallet, row):
     All registered ETH tokens use 6 decimals (USDT/USDC/XAUT).
     """
     _, _, _, address, idx = row
-    balance_hex = await _rpc(session, "eth_getBalance", [address, "latest"])
+    balance_hex = await _rpc_read(session, "ETH", "eth_getBalance", [address, "latest"])
     eth_balance = int(balance_hex, 16)
     token_candidates = []
     eth_candidate = None
     if eth_balance > 0:
         # Token sweeps need ETH left for gas; checked again at broadcast.
         for coin, contract in ETH_TOKEN_CONTRACTS.items():
-            raw_hex = await _rpc(
+            raw_hex = await _rpc_read(
                 session,
+                "ETH",
                 "eth_call",
                 [
                     {
@@ -254,8 +274,9 @@ async def _bsc_candidate(session, wallet, row):
     """
     _, _, _, address, idx = row
     contract = BSC_TOKEN_CONTRACTS["USDT"]
-    raw_hex = await _rpc(
+    raw_hex = await _rpc_read(
         session,
+        "BSC",
         "eth_call",
         [
             {
@@ -264,7 +285,6 @@ async def _bsc_candidate(session, wallet, row):
             },
             "latest",
         ],
-        BSC_RPC_URL,
     )
     decimals = WITHDRAW_DECIMALS[("USDT", "BSC")]
     amount = Decimal(int(raw_hex, 16)) / (Decimal(10) ** decimals)
@@ -279,10 +299,10 @@ async def _bsc_candidate(session, wallet, row):
         )
         return None
     bnb_balance = int(
-        await _rpc(session, "eth_getBalance", [address, "latest"], BSC_RPC_URL),
+        await _rpc_read(session, "BSC", "eth_getBalance", [address, "latest"]),
         16,
     )
-    gas_price = int(await _rpc(session, "eth_gasPrice", [], BSC_RPC_URL), 16)
+    gas_price = int(await _rpc_read(session, "BSC", "eth_gasPrice", []), 16)
     # A BEP-20 transfer uses ~50k gas; 100k at the current price is
     # a cheap discovery-time bound (broadcast re-estimates exactly).
     if gas_price <= 0 or bnb_balance < 100_000 * gas_price:
@@ -369,8 +389,8 @@ async def _discover_and_create(session, wallet):
                 cand = await _bsc_candidate(session, wallet, row)
                 if cand:
                     candidates.append(cand)
-        except Exception:
-            logger.warning("sweep discovery failed for %s", address, exc_info=True)
+        except Exception as exc:
+            logger.warning("sweep discovery failed for %s: %r", address, exc)
     queued = 0
     for cand in candidates + native_candidates:
         coin, network, address, idx, id_user, amount, dest = cand

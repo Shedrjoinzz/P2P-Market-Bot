@@ -1627,6 +1627,9 @@ class UiWiringTests(unittest.TestCase):
             async def json(self, content_type=None):
                 return {"error": "x"}
 
+            async def text(self):
+                return '{"error": "x"}'
+
             async def __aenter__(self):
                 return self
 

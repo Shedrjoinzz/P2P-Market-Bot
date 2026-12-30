@@ -484,25 +484,37 @@ async def _ltc_tip_height(session):
     return await _get_int_text(session, _LTC_TIP_URL)
 
 
-async def _eth_head_number(session, rpc_url=None):
+async def _eth_head_number(session, network="ETH"):
     """Latest block number via JSON-RPC (eth_blockNumber).
 
-    Defaults to Ethereum; pass BSC_RPC_URL for BNB Smart Chain
-    (same EVM method, different endpoint).
+    Tries the configured RPC URL first, then the built-in
+    alternates (_log_rpc_urls): public endpoints intermittently
+    answer 5xx/non-JSON, and a missing head stalls both credit
+    confirmation counts and the RPC-log deposit fallback.
     """
-    try:
-        async with session.post(
-            rpc_url or ETH_RPC_URL,
-            json={"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []},
-            timeout=aiohttp.ClientTimeout(total=10),
-        ) as response:
-            if response.status != 200:
-                return None
-            data = await response.json()
-        return int(data["result"], 16)
-    except Exception:
-        logger.debug("eth_blockNumber failed", exc_info=True)
-        return None
+    for rpc_url in _log_rpc_urls(network):
+        try:
+            async with session.post(
+                rpc_url,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "eth_blockNumber",
+                    "params": [],
+                },
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                if response.status != 200:
+                    continue
+                data = await response.json(content_type=None)
+        except Exception:
+            logger.debug("eth_blockNumber failed for %s", rpc_url, exc_info=True)
+            continue
+        try:
+            return int(data["result"], 16)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
 
 
 async def _tron_head_number(session):
@@ -936,14 +948,13 @@ async def _cycle(session):
     if "TRON" in networks:
         tron_head = await _tron_head_number(session)
     if "ETH" in networks:
-        eth_head = await _eth_head_number(session)
+        eth_head = await _eth_head_number(session, "ETH")
     if "BSC" in networks:
-        bsc_head = await _eth_head_number(session, BSC_RPC_URL)
+        bsc_head = await _eth_head_number(session, "BSC")
         if bsc_head is None:
             logger.warning(
-                "BSC head unavailable via BSC_RPC_URL (%s); "
-                "BSC deposits will not credit until it recovers",
-                BSC_RPC_URL,
+                "BSC head unavailable via all RPC endpoints; "
+                "BSC deposits will not credit until one recovers"
             )
 
     semaphore = asyncio.Semaphore(_CONCURRENCY)

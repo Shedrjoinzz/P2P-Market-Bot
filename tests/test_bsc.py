@@ -515,5 +515,62 @@ class BscMonitorDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(credited, [])
 
 
+class _FakeResponse:
+    def __init__(self, status, body="", payload=None):
+        self.status = status
+        self._body = body
+        self._payload = payload
+
+    async def text(self):
+        return self._body
+
+    async def json(self, content_type=None):
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_post_json_non_json_body_is_chain_api_error(self):
+        class FakeSession:
+            def __init__(self, response):
+                self._response = response
+
+            def post(self, url, json=None, headers=None, timeout=None):
+                return self._response
+
+        session = FakeSession(_FakeResponse(200, "<html>bad gateway</html>"))
+        with self.assertRaises(withdrawal_worker.ChainApiError) as ctx:
+            await withdrawal_worker._post_json(session, "https://rpc.example", {})
+        self.assertIn("non-JSON", str(ctx.exception))
+        # A 5xx with a text body keeps the snippet and stays a
+        # (retryable) ChainApiError, not BroadcastRejected.
+        session = FakeSession(_FakeResponse(502, "upstream error"))
+        with self.assertRaises(withdrawal_worker.ChainApiError) as ctx:
+            await withdrawal_worker._post_json(session, "https://rpc.example", {})
+        self.assertIn("502", str(ctx.exception))
+        self.assertIn("upstream error", str(ctx.exception))
+
+    async def test_head_number_rotates_endpoints(self):
+        calls = []
+
+        class FakeSession:
+            def post(self, url, json=None, timeout=None):
+                calls.append(url)
+                if len(calls) == 1:
+                    return _FakeResponse(502, "bad gateway")
+                return _FakeResponse(200, payload={"result": "0x10"})
+
+        got = await deposit_monitor._eth_head_number(FakeSession(), "BSC")
+        self.assertEqual(got, 16)
+        self.assertGreaterEqual(len(calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

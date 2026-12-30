@@ -297,7 +297,7 @@ class TronEthCandidateTests(unittest.IsolatedAsyncioTestCase):
             sweep_worker.ETH_TOKEN_CONTRACTS["XAUT"]: 20_000,
         }
 
-        async def fake_rpc(session, method, params):
+        async def fake_rpc(session, method, params, rpc_url=None):
             if method == "eth_getBalance":
                 return hex(10**18)
             return hex(balances[params[0]["to"]])
