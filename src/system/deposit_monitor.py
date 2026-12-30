@@ -386,6 +386,26 @@ def _ton_headers():
     return {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else None
 
 
+async def toncenter_key_ok(session) -> bool:
+    """True when no key is configured or Toncenter accepts it.
+
+    A wrong/truncated key fails every TON call with HTTP 401
+    ("API key does not exist"), which otherwise surfaces only as
+    endless withdrawal retries — checked once at startup instead.
+    """
+    if not TONCENTER_API_KEY:
+        return True
+    try:
+        payload = await _get_json(
+            session,
+            "https://toncenter.com/api/v3/masterchainInfo",
+            headers=_ton_headers(),
+        )
+    except Exception:
+        return False
+    return payload is not None
+
+
 async def _get_text(session, url, *, headers=None):
     async with session.get(
         url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)

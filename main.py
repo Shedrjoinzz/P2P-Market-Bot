@@ -1,6 +1,7 @@
 import asyncio
 import logging
 
+import aiohttp
 from aiogram import types
 from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
 
@@ -8,11 +9,15 @@ from loader import bot, dp
 from src.database.dbase import DExecute
 from src.database.dbsession import dispose_engine
 from src.handlers import *  # noqa: F401,F403  (registration side effect)
-from src.settings.config import SWEEPS_ENABLED, WITHDRAWALS_ENABLED
+from src.settings.config import (
+    SWEEPS_ENABLED,
+    TONCENTER_API_KEY,
+    WITHDRAWALS_ENABLED,
+)
 from src.settings.set_commands import set_default_commands
 from src.system import wallet_hd
 from src.system.deal_expiry import while_expire_orders
-from src.system.deposit_monitor import while_deposits
+from src.system.deposit_monitor import toncenter_key_ok, while_deposits
 from src.system.message_system import _messages
 from src.system.middlewares.anti_spam import ThrottlingMiddleware
 from src.system.middlewares.nav_tracker import nav_tracker
@@ -53,6 +58,16 @@ async def on_startup():
             "withdrawal worker not started (requests would be accepted "
             "but never broadcast)"
         )
+    if TONCENTER_API_KEY:
+        async with aiohttp.ClientSession() as session:
+            if not await toncenter_key_ok(session):
+                logger.warning(
+                    "TONCENTER_API_KEY is set but Toncenter rejects "
+                    "it (check failed): GRAM deposits/withdrawals "
+                    "will fail. Re-copy the full key from "
+                    "@tonapibot into .env (its first/last chars must "
+                    "match the masked key shown there) and restart."
+                )
     await set_default_commands(bot, _messages.get("commands", {}))
 
 

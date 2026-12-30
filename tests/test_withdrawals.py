@@ -1794,6 +1794,28 @@ class UiWiringTests(unittest.TestCase):
         self.assertEqual(read.await_count, 2)
         post.assert_awaited_once()
 
+    def test_toncenter_key_ok(self):
+        import asyncio
+        from unittest import mock
+
+        from src.system import deposit_monitor
+
+        async def _run(payload, key="abc"):
+            with (
+                mock.patch.object(deposit_monitor, "TONCENTER_API_KEY", key),
+                mock.patch.object(
+                    deposit_monitor,
+                    "_get_json",
+                    mock.AsyncMock(return_value=payload),
+                ),
+            ):
+                return await deposit_monitor.toncenter_key_ok(object())
+
+        self.assertTrue(asyncio.run(_run({"ok": True})))
+        self.assertFalse(asyncio.run(_run(None)))
+        # No key configured: anonymous access is fine, no call needed.
+        self.assertTrue(asyncio.run(_run(None, key=None)))
+
     def test_outcome_ton_completed_pending_failed(self):
         import asyncio
         from types import SimpleNamespace
