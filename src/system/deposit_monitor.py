@@ -28,6 +28,7 @@ from decimal import Decimal
 
 import aiohttp
 from aiogram.exceptions import TelegramAPIError
+from Crypto.Hash import keccak
 
 from loader import bot
 from src.database.dbase import DExecute
@@ -42,6 +43,7 @@ from src.settings.config import (
     ETH_RPC_URL,
     TONCENTER_API_KEY,
     TRONGRID_API_KEY,
+    WITHDRAW_DECIMALS,
 )
 from src.system import wallet_hd
 from src.system.message_system import _messages
@@ -627,6 +629,145 @@ async def _process_tron(session, id_user, address, head_number):
         await credit_if_ready(txid, "TRX", amount)
 
 
+# -- RPC log fallback (Blockscout unavailable) -------------------------------
+#
+# Blockscout instances are separate indexers: BSC's can lag BscScan
+# by a lot, 404 fresh addresses, or rate-limit this host. When the
+# token-transfers fetch fails, fall back to eth_getLogs for the
+# token contracts' Transfer events to the deposit address. A
+# per-(network, contract, address) cursor advances over scanned
+# blocks (in memory), so steady-state fallback cycles only fetch
+# new ranges; the first scan covers a lookback window. Txids use
+# the same "<hash>:<log_index>" shape as the Blockscout parser, so
+# a transfer seen via both sources records identically.
+
+_TRANSFER_TOPIC = (
+    "0x"
+    + keccak.new(digest_bits=256)
+    .update(b"Transfer(address,address,uint256)")
+    .hexdigest()
+)
+_LOG_CHUNK_BLOCKS = 5000
+_LOG_LOOKBACK_BLOCKS = {"ETH": 20000, "BSC": 60000}
+_log_scan_cursors: dict = {}
+
+
+def _parse_transfer_logs(logs, coin, decimals, address):
+    """[(coin, txid, amount, block)] from eth_getLogs Transfer entries."""
+    addr = address.lower()
+    out = []
+    for log in logs or []:
+        topics = log.get("topics") or []
+        if len(topics) < 3 or str(topics[0]).lower() != _TRANSFER_TOPIC:
+            continue
+        if ("0x" + str(topics[2])[-40:].lower()) != addr:
+            continue
+        try:
+            value = int(log.get("data") or "0x0", 16)
+            block = int(log.get("blockNumber") or "0x0", 16)
+            log_index = int(log.get("logIndex") or "0x0", 16)
+        except (TypeError, ValueError):
+            continue
+        amount = Decimal(value) / (Decimal(10) ** decimals)
+        txid = log.get("transactionHash") or ""
+        if amount <= 0 or not txid:
+            continue
+        out.append((coin, f"{txid}:{log_index}", amount, block))
+    return out
+
+
+async def _eth_get_logs(session, rpc_url, contract, address, from_block, to_block):
+    """Transfer logs of `contract` to `address` in a range; None on failure."""
+    params = [
+        {
+            "address": contract,
+            "fromBlock": hex(from_block),
+            "toBlock": hex(to_block),
+            "topics": [
+                _TRANSFER_TOPIC,
+                None,
+                "0x" + address.lower()[2:].rjust(64, "0"),
+            ],
+        }
+    ]
+    try:
+        async with session.post(
+            rpc_url,
+            json={"jsonrpc": "2.0", "id": 1, "method": "eth_getLogs", "params": params},
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as response:
+            if response.status != 200:
+                return None
+            data = await response.json()
+    except Exception:
+        logger.debug("eth_getLogs failed", exc_info=True)
+        return None
+    if (
+        not isinstance(data, dict)
+        or data.get("error")
+        or not isinstance(data.get("result"), list)
+    ):
+        logger.debug("eth_getLogs error response: %r", data)
+        return None
+    return data["result"]
+
+
+async def _token_items_via_logs(session, network, coin, contract, address, head_number):
+    """Recent transfers of one token via RPC logs; None if any scan fails."""
+    decimals = WITHDRAW_DECIMALS.get((coin, network))
+    if decimals is None or head_number is None:
+        return None
+    rpc_url = BSC_RPC_URL if network == "BSC" else ETH_RPC_URL
+    key = (network, contract.lower(), address.lower())
+    cursor = _log_scan_cursors.get(key)
+    if cursor is None:
+        start = max(0, head_number - _LOG_LOOKBACK_BLOCKS.get(network, 20000) + 1)
+    else:
+        start = cursor + 1
+    items = []
+    block = start
+    while block <= head_number:
+        end = min(head_number, block + _LOG_CHUNK_BLOCKS - 1)
+        logs = await _eth_get_logs(session, rpc_url, contract, address, block, end)
+        if logs is None:
+            return None
+        items.extend(_parse_transfer_logs(logs, coin, decimals, address))
+        block = end + 1
+    _log_scan_cursors[key] = head_number
+    return items
+
+
+async def _token_items_or_none(session, network, contracts, address, head_number):
+    """RPC-log items for every contract, or None if any scan fails."""
+    if head_number is None:
+        return None
+    items = []
+    for coin, contract in contracts.items():
+        got = await _token_items_via_logs(
+            session, network, coin, contract, address, head_number
+        )
+        if got is None:
+            return None
+        items.extend(got)
+    return items
+
+
+async def _record_token_items(items, network, id_user, address, head_number, required):
+    for coin, txid, amount, block in items:
+        if not txid:
+            continue
+        row_id = await DExecute.record_deposit_tx(
+            txid, network, coin, address, id_user, amount
+        )
+        if (
+            row_id is not None
+            and block is not None
+            and head_number is not None
+            and head_number - block >= required
+        ):
+            await _credit_and_notify(row_id)
+
+
 async def _process_eth(session, id_user, address, head_number):
     """Native ETH + USDT(ERC-20) transfers to one Ethereum address."""
     base = f"{_ETH_BLOCKSCOUT_URL}/addresses/{address}"
@@ -648,26 +789,28 @@ async def _process_eth(session, id_user, address, head_number):
         session, base + "/token-transfers?page_size=50&type=ERC-20"
     )
     if transfers is None:
-        logger.warning(
-            "ETH token deposit fetch failed for %s (Blockscout API); "
-            "retrying next cycle",
-            address,
+        # Blockscout unavailable: fall back to RPC Transfer logs.
+        items = await _token_items_or_none(
+            session, "ETH", ETH_TOKEN_CONTRACTS, address, head_number
         )
-        return
-    for coin, contract in ETH_TOKEN_CONTRACTS.items():
-        for txid, amount, block in parse_erc20_incoming(transfers, address, contract):
-            if not txid:
-                continue
-            row_id = await DExecute.record_deposit_tx(
-                txid, "ETH", coin, address, id_user, amount
+        if items is None:
+            logger.warning(
+                "ETH token deposit fetch failed for %s (Blockscout API); "
+                "retrying next cycle",
+                address,
             )
-            if (
-                row_id is not None
-                and block is not None
-                and head_number is not None
-                and head_number - block >= DEPOSIT_CONFIRMATIONS_ETH
-            ):
-                await _credit_and_notify(row_id)
+            return
+    else:
+        items = [
+            (coin, txid, amount, block)
+            for coin, contract in ETH_TOKEN_CONTRACTS.items()
+            for txid, amount, block in parse_erc20_incoming(
+                transfers, address, contract
+            )
+        ]
+    await _record_token_items(
+        items, "ETH", id_user, address, head_number, DEPOSIT_CONFIRMATIONS_ETH
+    )
 
 
 async def _process_bsc(session, id_user, address, head_number):
@@ -682,30 +825,32 @@ async def _process_bsc(session, id_user, address, head_number):
         session, base + "/token-transfers?page_size=50&type=ERC-20"
     )
     if transfers is None:
-        # Blockscout BSC is a separate indexer from BscScan and
-        # can lag or rate-limit (non-200 -> None in _get_json):
-        # deposits then stall silently, so make it visible.
-        # The next cycle rescans from page 1, so once the API
-        # answers again the transfer is picked up and credited.
-        logger.warning(
-            "BSC deposit fetch failed for %s (Blockscout API); " "retrying next cycle",
-            address,
+        # Blockscout BSC is a separate indexer from BscScan and can
+        # lag, rate-limit, or 404 fresh addresses (non-200 -> None):
+        # fall back to recent RPC Transfer logs on the BSC endpoint.
+        # Either source answering on a later cycle picks the
+        # transfer up and credits it.
+        items = await _token_items_or_none(
+            session, "BSC", BSC_TOKEN_CONTRACTS, address, head_number
         )
-        return
-    for coin, contract in BSC_TOKEN_CONTRACTS.items():
-        for txid, amount, block in parse_erc20_incoming(transfers, address, contract):
-            if not txid:
-                continue
-            row_id = await DExecute.record_deposit_tx(
-                txid, "BSC", coin, address, id_user, amount
+        if items is None:
+            logger.warning(
+                "BSC deposit fetch failed for %s (Blockscout API); "
+                "retrying next cycle",
+                address,
             )
-            if (
-                row_id is not None
-                and block is not None
-                and head_number is not None
-                and head_number - block >= DEPOSIT_CONFIRMATIONS_BSC
-            ):
-                await _credit_and_notify(row_id)
+            return
+    else:
+        items = [
+            (coin, txid, amount, block)
+            for coin, contract in BSC_TOKEN_CONTRACTS.items()
+            for txid, amount, block in parse_erc20_incoming(
+                transfers, address, contract
+            )
+        ]
+    await _record_token_items(
+        items, "BSC", id_user, address, head_number, DEPOSIT_CONFIRMATIONS_BSC
+    )
 
 
 async def _cycle(session):

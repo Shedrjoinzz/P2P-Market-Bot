@@ -299,12 +299,79 @@ class BscMonitorDispatchTests(unittest.IsolatedAsyncioTestCase):
         async def fake_get(session, url):
             return None
 
-        with mock.patch.object(deposit_monitor, "_get_json", fake_get):
+        with (
+            mock.patch.object(deposit_monitor, "_get_json", fake_get),
+            mock.patch.object(
+                deposit_monitor,
+                "_token_items_via_logs",
+                mock.AsyncMock(return_value=None),
+            ),
+        ):
             with self.assertLogs("src.system.deposit_monitor", level="WARNING") as logs:
                 await deposit_monitor._process_bsc(
                     mock.Mock(), 42, SRC, head_number=200
                 )
         self.assertTrue(any("BSC deposit fetch failed" in line for line in logs.output))
+
+    def test_parse_transfer_logs(self):
+        self.assertTrue(deposit_monitor._TRANSFER_TOPIC.startswith("0xddf252ad"))
+        to_topic = "0x" + "0" * 24 + SRC[2:].lower()
+        from_topic = "0x" + "0" * 24 + USER[2:].lower()
+        logs = [
+            {
+                "topics": [
+                    deposit_monitor._TRANSFER_TOPIC,
+                    from_topic,
+                    to_topic,
+                ],
+                "data": hex(3 * 10**18),
+                "transactionHash": TXID,
+                "blockNumber": hex(100),
+                "logIndex": hex(0),
+            },
+            {  # different recipient: filtered out
+                "topics": [
+                    deposit_monitor._TRANSFER_TOPIC,
+                    from_topic,
+                    "0x" + "0" * 24 + USER[2:].lower(),
+                ],
+                "data": hex(9 * 10**18),
+                "transactionHash": TXID,
+                "blockNumber": hex(100),
+                "logIndex": hex(1),
+            },
+        ]
+        got = deposit_monitor._parse_transfer_logs(logs, "USDT", 18, SRC)
+        self.assertEqual(got, [("USDT", f"{TXID}:0", Decimal("3"), 100)])
+
+    async def test_bsc_fallback_via_logs_credits_when_blockscout_down(self):
+        async def fake_get(session, url):
+            return None
+
+        credited = []
+
+        async def fake_credit(row_id):
+            credited.append(row_id)
+
+        with (
+            mock.patch.object(deposit_monitor, "_get_json", fake_get),
+            mock.patch.object(
+                deposit_monitor,
+                "_token_items_via_logs",
+                mock.AsyncMock(return_value=[("USDT", f"{TXID}:0", Decimal("3"), 100)]),
+            ),
+            mock.patch.object(
+                deposit_monitor.DExecute,
+                "record_deposit_tx",
+                new=mock.AsyncMock(return_value=77),
+            ) as record,
+            mock.patch.object(deposit_monitor, "_credit_and_notify", fake_credit),
+        ):
+            await deposit_monitor._process_bsc(mock.Mock(), 42, SRC, head_number=200)
+        record.assert_awaited_once_with(
+            f"{TXID}:0", "BSC", "USDT", SRC, 42, Decimal("3")
+        )
+        self.assertEqual(credited, [77])
 
     async def test_process_bsc_waits_for_confirmations(self):
         async def fake_get(session, url):
