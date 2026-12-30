@@ -371,6 +371,39 @@ class BscMonitorDispatchTests(unittest.IsolatedAsyncioTestCase):
         key = ("BSC", USDT_BSC_CONTRACT.lower(), SRC.lower())
         self.assertEqual(deposit_monitor._log_scan_cursors[key], 10000)
 
+    async def test_first_scan_stays_within_recent_window(self):
+        ranges = []
+
+        async def fake_get_logs(
+            session, network, contract, address, from_block, to_block
+        ):
+            ranges.append((from_block, to_block))
+            return [], ""
+
+        deposit_monitor._log_scan_cursors.clear()
+        with mock.patch.object(deposit_monitor, "_eth_get_logs", fake_get_logs):
+            got = await deposit_monitor._token_items_via_logs(
+                mock.Mock(), "BSC", "USDT", USDT_BSC_CONTRACT, SRC, 100000
+            )
+        self.assertEqual(got, [])
+        # BSC lookback is 60000, but a first scan must not start
+        # more than 9000 blocks behind head (public endpoints
+        # refuse ranges starting too far behind the tip).
+        self.assertEqual(ranges[0][0], 100000 - 9000 + 1)
+
+    async def test_eth_get_logs_aggregates_endpoint_errors(self):
+        async def fake_once(session, rpc_url, contract, address, fb, tb):
+            return None, f"boom from {rpc_url}"
+
+        with mock.patch.object(deposit_monitor, "_eth_get_logs_once", fake_once):
+            logs, error = await deposit_monitor._eth_get_logs(
+                mock.Mock(), "BSC", USDT_BSC_CONTRACT, SRC, 1, 2
+            )
+        self.assertIsNone(logs)
+        self.assertIn("bsc-rpc.publicnode.com", error)
+        self.assertIn("bsc-dataseed.binance.org", error)
+        self.assertIn("binance.llamarpc.com", error)
+
     async def test_bsc_fallback_via_logs_credits_when_blockscout_down(self):
         async def fake_get(session, url):
             return None
