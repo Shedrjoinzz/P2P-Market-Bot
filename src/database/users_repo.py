@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -62,6 +63,71 @@ def normalize_p2p_username(value) -> str | None:
         return None
     candidate = value.strip().lstrip("@")
     return candidate if _P2P_USERNAME_RE.match(candidate) else None
+
+
+# Random anonymous P2P names: assigned at registration (and lazily
+# for legacy users) so market lists/deals never have to fall back
+# to the trader's real Telegram name or handle.
+_P2P_NAME_ONSETS = (
+    "quiet",
+    "brave",
+    "swift",
+    "calm",
+    "bright",
+    "dark",
+    "golden",
+    "silver",
+    "rapid",
+    "gentle",
+    "bold",
+    "clever",
+    "happy",
+    "lucky",
+    "solar",
+    "lunar",
+    "amber",
+    "ivory",
+    "onyx",
+    "velvet",
+    "misty",
+    "frosty",
+    "wild",
+    "free",
+)
+_P2P_NAME_CORES = (
+    "fox",
+    "owl",
+    "wolf",
+    "bear",
+    "hawk",
+    "lynx",
+    "orca",
+    "panda",
+    "tiger",
+    "falcon",
+    "otter",
+    "raven",
+    "cobra",
+    "viper",
+    "bison",
+    "moose",
+    "heron",
+    "elk",
+    "ibex",
+    "koala",
+    "puma",
+    "gecko",
+)
+
+
+def generate_p2p_name() -> str:
+    """One random valid P2P username candidate (uniqueness is the
+    caller's retry loop against the unique column)."""
+    return (
+        f"{secrets.choice(_P2P_NAME_ONSETS)}"
+        f"{secrets.choice(_P2P_NAME_CORES)}"
+        f"{secrets.randbelow(1000)}"
+    )
 
 
 _WITHDRAW_PASSWORD_MAX_ATTEMPTS = 3
@@ -137,23 +203,36 @@ class UsersRepo:
                 result = await session.execute(
                     select(Models.Users).where(Models.Users.id_user.in_(ids))
                 )
-                names = {}
-                for user in result.scalars().all():
-                    if getattr(user, "p2p_username", None):
-                        names[user.id_user] = f"@{user.p2p_username}"
-                        continue
-                    full_name = " ".join(
-                        part for part in (user.name, user.lastname) if part
-                    ).strip()
-                    if full_name:
-                        names[user.id_user] = full_name
-                    elif user.username:
-                        names[user.id_user] = user.username
-                    else:
-                        names[user.id_user] = str(user.id_user)
-                return names
+                rows = [
+                    (
+                        user.id_user,
+                        getattr(user, "p2p_username", None),
+                        user.name,
+                        user.lastname,
+                        user.username,
+                    )
+                    for user in result.scalars().all()
+                ]
             finally:
                 await session.aclose()
+        names = {}
+        for id_user, p2p_name, name, lastname, username in rows:
+            if not p2p_name:
+                # Anonymous by default: legacy users who never set a
+                # name get a random one on first display instead of
+                # leaking their real Telegram name/handle in lists.
+                p2p_name = await UsersRepo.assign_random_p2p_username(id_user)
+            if p2p_name:
+                names[id_user] = p2p_name
+                continue
+            full_name = " ".join(part for part in (name, lastname) if part).strip()
+            if full_name:
+                names[id_user] = full_name
+            elif username:
+                names[id_user] = username.lstrip("@")
+            else:
+                names[id_user] = str(id_user)
+        return names
 
     async def is_user_ban(id_user: int) -> tuple:
         pool = await create_session_pool()
@@ -777,6 +856,60 @@ class UsersRepo:
                 return "taken"
             finally:
                 await session.aclose()
+
+    async def assign_random_p2p_username(id_user: int, force: bool = False):
+        """Give the user a random anonymous P2P name when they have none.
+
+        An existing name is kept unless force=True (the dice button
+        on the set-username screen). Returns the user's current
+        name, or None when the user does not exist.
+        """
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users.id_user, Models.Users.p2p_username).where(
+                        Models.Users.id_user == id_user
+                    )
+                )
+                row = result.first()
+            finally:
+                await session.aclose()
+        if row is None:
+            return None
+        current = row[1]
+        if current and not force:
+            return current
+        for _attempt in range(12):
+            candidate = generate_p2p_name()
+            if candidate == current:
+                continue
+            outcome = await UsersRepo.set_p2p_username(id_user, candidate)
+            if outcome == "ok":
+                return candidate
+            if outcome == "missing":
+                return None
+        return current
+
+    async def select_user_by_p2p_username(username: str):
+        """UserInfo by public P2P name (case-insensitive), or None."""
+        normalized = normalize_p2p_username(username)
+        if normalized is None:
+            return None
+        pool = await create_session_pool()
+        async with pool.begin() as session:
+            try:
+                result = await session.execute(
+                    select(Models.Users.id_user).where(
+                        func.lower(Models.Users.p2p_username) == normalized.lower()
+                    )
+                )
+                id_user = result.scalar_one_or_none()
+            finally:
+                await session.aclose()
+        if id_user is None:
+            return None
+        return await UsersRepo.select_user_all_info(id_user)
 
     async def add_user_to_blacklist(blocker_id: int, blocked_id: int) -> str:
         """Block a trader. Returns "ok", "self", "not_found" or

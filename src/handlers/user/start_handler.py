@@ -58,6 +58,12 @@ async def _register_new_user(
             timezone_name,
         )
     )
+    try:
+        # Anonymous by default: every new trader gets a random P2P
+        # name instead of trading under their Telegram name/handle.
+        await DExecute.assign_random_p2p_username(user_id)
+    except Exception:
+        logger.debug("Random P2P name assignment failed", exc_info=True)
 
     if ref_id != "":
         if ref_id != str(chat_id):
@@ -176,6 +182,22 @@ async def start_handler(message: types.Message, state: FSMContext):
             bot, message.chat.id, message.from_user.id, sent.message_id
         )
         return sent
+
+    userinfo_match = re.match(r"^userinfo[_-]([A-Za-z][A-Za-z0-9_]{4,31})$", payload)
+    if userinfo_match:
+        from src.handlers.user.p2p_profile import show_public_profile
+
+        target = await DExecute.select_user_by_p2p_username(userinfo_match.group(1))
+        if target is not None:
+            sent = await show_public_profile(
+                message, message.from_user.id, target.id_user
+            )
+            if sent is not None:
+                await state.set_state(None)
+                await nav_tracker.activate(
+                    bot, message.chat.id, message.from_user.id, sent.message_id
+                )
+                return sent
 
     profile_match = re.match(r"^u(\d+)(?:o(\d+))?$", payload)
     if profile_match:

@@ -34,9 +34,11 @@ def _text(key, lang_code, **fmt) -> str:
 
 
 def _display_name(user) -> str:
+    # Shown without "@": a P2P name is not a Telegram handle, and the
+    # Telegram-name fallbacks below must not resurrect the "@" either.
     p2p_username = getattr(user, "p2p_username", None)
     if p2p_username:
-        return f"@{p2p_username}"
+        return p2p_username
     full_name = " ".join(
         part
         for part in (getattr(user, "name", None), getattr(user, "lastname", None))
@@ -45,7 +47,7 @@ def _display_name(user) -> str:
     if full_name:
         return full_name
     if getattr(user, "username", None):
-        return user.username
+        return user.username.lstrip("@")
     return str(user.id_user)
 
 
@@ -168,6 +170,9 @@ async def _profile_text(user, lang_code, period):
             speed=_speed_label(lang_code, avg_seconds),
         ),
     ]
+    registered = _registered_line(user, lang_code)
+    if registered:
+        lines.insert(2, registered)
     return "\n\n".join(lines)
 
 
@@ -175,6 +180,13 @@ async def _user_lang(user_id, fallback=None):
     user = await DExecute.select_user_all_info(user_id)
     if user is None:
         return None, normalize_lang_code(fallback)
+    if not getattr(user, "p2p_username", None):
+        # Legacy users predating random-name assignment: give them an
+        # anonymous name now instead of showing their Telegram name.
+        await DExecute.assign_random_p2p_username(user_id)
+        refreshed = await DExecute.select_user_all_info(user_id)
+        if refreshed is not None:
+            user = refreshed
     lang_code = user.lang_code if user.lang_code in _messages["message"] else "en"
     return user, lang_code
 
@@ -270,7 +282,7 @@ async def profile_set_username(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(P2PProfile.username.state)
     await call.message.edit_text(
         _text("profile_set_username_prompt", lang_code),
-        reply_markup=ikb.p2p_profile_back_keyboard(lang_code),
+        reply_markup=ikb.p2p_username_prompt_keyboard(lang_code),
     )
     await call.answer()
 
@@ -297,6 +309,27 @@ async def profile_username_input(message: types.Message, state: FSMContext):
         await _profile_text(fresh_user, lang_code, PERIOD_30),
         reply_markup=ikb.p2p_profile_keyboard(lang_code, PERIOD_30, positive, percent),
     )
+
+
+@router.callback_query(F.data == "profile_random_username")
+async def profile_random_username(call: types.CallbackQuery, state: FSMContext):
+    """Dice button on the set-username screen: fresh random anonymous name."""
+    await state.clear()
+    user, lang_code = await _user_lang(call.from_user.id, call.from_user.language_code)
+    if user is None:
+        await call.answer()
+        return
+    await DExecute.assign_random_p2p_username(user.id_user, force=True)
+    fresh_user, lang_code = await _user_lang(user.id_user, lang_code)
+    if fresh_user is not None:
+        positive, _negative, percent = _reviews(fresh_user)
+        await call.message.edit_text(
+            await _profile_text(fresh_user, lang_code, PERIOD_30),
+            reply_markup=ikb.p2p_profile_keyboard(
+                lang_code, PERIOD_30, positive, percent
+            ),
+        )
+    await call.answer()
 
 
 @router.callback_query(F.data == "profile_blacklist")
@@ -628,6 +661,13 @@ async def _public_profile_text(user, lang_code, period) -> str:
             deals=stats["completed"],
             percent=_fmt_amount(pct_completed),
             volume=await _usd_volume_text(stats),
+        )
+    )
+    lines.append(
+        _text(
+            "profile_transfer_time",
+            lang_code,
+            speed=_speed_label(lang_code, stats["avg_seconds"]),
         )
     )
     return "\n\n".join(lines)

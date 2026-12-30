@@ -65,6 +65,24 @@ def p2p_profile_keyboard(lang_code: str, period: str, positive: int, percent: in
     return markup.build()
 
 
+def p2p_username_prompt_keyboard(lang_code: str):
+    """Set-username screen: dice button for a fresh random name + back."""
+    markup = _MarkupBuilder()
+    markup.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["profile_random_username_btn"],
+            callback_data="profile_random_username",
+        )
+    )
+    markup.add(
+        InlineKeyboardButton(
+            text=_messages["button"][lang_code]["back"],
+            callback_data="p2p_profile",
+        )
+    )
+    return markup.build()
+
+
 def p2p_profile_back_keyboard(lang_code: str, back_data: str = "p2p_profile"):
     markup = _MarkupBuilder()
     markup.add(

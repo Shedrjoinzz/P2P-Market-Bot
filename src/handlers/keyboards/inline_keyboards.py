@@ -93,6 +93,7 @@ from .p2p_profile_keyboards import (
     p2p_blacklist_keyboard,
     p2p_profile_back_keyboard,
     p2p_profile_keyboard,
+    p2p_username_prompt_keyboard,
     public_profile_keyboard,
 )
 from .payment_keyboards import (
@@ -181,6 +182,7 @@ __all__ = [
     "p2p_blacklist_keyboard",
     "p2p_profile_back_keyboard",
     "p2p_profile_keyboard",
+    "p2p_username_prompt_keyboard",
     "public_profile_keyboard",
     "market_payment_currency",
     "market_sell",
