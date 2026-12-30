@@ -313,6 +313,16 @@ class BscMonitorDispatchTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertTrue(any("BSC deposit fetch failed" in line for line in logs.output))
 
+    def test_log_rpc_urls_primary_first_deduped(self):
+        from src.settings.config import BSC_RPC_URL
+
+        urls = deposit_monitor._log_rpc_urls("BSC")
+        self.assertEqual(urls[0], BSC_RPC_URL)
+        self.assertIn("https://bsc-dataseed.binance.org", urls)
+        self.assertEqual(len(urls), len(set(urls)))
+        eth_urls = deposit_monitor._log_rpc_urls("ETH")
+        self.assertIn("https://eth.llamarpc.com", eth_urls)
+
     def test_parse_transfer_logs(self):
         self.assertTrue(deposit_monitor._TRANSFER_TOPIC.startswith("0xddf252ad"))
         to_topic = "0x" + "0" * 24 + SRC[2:].lower()

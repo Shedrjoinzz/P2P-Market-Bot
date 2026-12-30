@@ -676,8 +676,28 @@ def _parse_transfer_logs(logs, coin, decimals, address):
     return out
 
 
-async def _eth_get_logs(session, rpc_url, contract, address, from_block, to_block):
-    """Transfer logs of `contract` to `address` in a range; None on failure."""
+# Built-in log-scan endpoints tried after the configured RPC URL:
+# free public endpoints differ in eth_getLogs limits, so the scan
+# moves on to the next one when a chunk is rejected.
+_LOG_FALLBACK_RPC_URLS = {
+    "ETH": ("https://eth.llamarpc.com", "https://ethereum-rpc.publicnode.com"),
+    "BSC": ("https://bsc-dataseed.binance.org", "https://binance.llamarpc.com"),
+}
+
+
+def _log_rpc_urls(network):
+    """Configured RPC URL first, then built-in alternates, deduped."""
+    primary = BSC_RPC_URL if network == "BSC" else ETH_RPC_URL
+    urls = []
+    for url in (primary, *_LOG_FALLBACK_RPC_URLS.get(network, ())):
+        url = (url or "").strip()
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+async def _eth_get_logs_once(session, rpc_url, contract, address, from_block, to_block):
+    """One eth_getLogs attempt; (logs|None, error-details-for-the-log)."""
     params = [
         {
             "address": contract,
@@ -694,22 +714,44 @@ async def _eth_get_logs(session, rpc_url, contract, address, from_block, to_bloc
         async with session.post(
             rpc_url,
             json={"jsonrpc": "2.0", "id": 1, "method": "eth_getLogs", "params": params},
-            timeout=aiohttp.ClientTimeout(total=15),
+            timeout=aiohttp.ClientTimeout(total=30),
         ) as response:
             if response.status != 200:
-                return None
+                return None, f"HTTP {response.status} from {rpc_url}"
             data = await response.json()
-    except Exception:
-        logger.debug("eth_getLogs failed", exc_info=True)
-        return None
-    if (
-        not isinstance(data, dict)
-        or data.get("error")
-        or not isinstance(data.get("result"), list)
-    ):
-        logger.debug("eth_getLogs error response: %r", data)
-        return None
-    return data["result"]
+    except Exception as exc:  # noqa: BLE001 - reported in the warning below
+        return None, f"{rpc_url}: {exc!r:.200}"
+    if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+        return (
+            None,
+            f"RPC error from {rpc_url}: {str(data.get('error') if isinstance(data, dict) else data)[:200]}",
+        )
+    return data["result"], ""
+
+
+async def _eth_get_logs(session, network, contract, address, from_block, to_block):
+    """Transfer logs in a range, trying each RPC endpoint in turn.
+
+    None only when every endpoint rejected the chunk; the reason
+    is logged at WARNING (once per failed chunk) so the operator
+    console shows the node's own error instead of silence.
+    """
+    error = "no RPC endpoints configured"
+    for rpc_url in _log_rpc_urls(network):
+        logs, error = await _eth_get_logs_once(
+            session, rpc_url, contract, address, from_block, to_block
+        )
+        if logs is not None:
+            return logs
+    logger.warning(
+        "eth_getLogs failed for %s %s blocks %s-%s: %s",
+        network,
+        address,
+        from_block,
+        to_block,
+        error,
+    )
+    return None
 
 
 async def _token_items_via_logs(session, network, coin, contract, address, head_number):
@@ -717,7 +759,6 @@ async def _token_items_via_logs(session, network, coin, contract, address, head_
     decimals = WITHDRAW_DECIMALS.get((coin, network))
     if decimals is None or head_number is None:
         return None
-    rpc_url = BSC_RPC_URL if network == "BSC" else ETH_RPC_URL
     key = (network, contract.lower(), address.lower())
     cursor = _log_scan_cursors.get(key)
     if cursor is None:
@@ -728,7 +769,7 @@ async def _token_items_via_logs(session, network, coin, contract, address, head_
     block = start
     while block <= head_number:
         end = min(head_number, block + _LOG_CHUNK_BLOCKS - 1)
-        logs = await _eth_get_logs(session, rpc_url, contract, address, block, end)
+        logs = await _eth_get_logs(session, network, contract, address, block, end)
         if logs is None:
             return None
         items.extend(_parse_transfer_logs(logs, coin, decimals, address))
