@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from aiogram.types import InlineKeyboardButton
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src.database.dbase import DExecute
 from src.handlers.keyboards._markup import _MarkupBuilder, nav_row
@@ -113,7 +113,6 @@ async def select_deposit_network(lang_code, coin, networks):
 
 
 async def selection_wallet(lang_code, show_zero_balances=False):
-    inline_markup = _MarkupBuilder()
     in1 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["withdraw"], callback_data="withdraw_"
     )
@@ -138,11 +137,8 @@ async def selection_wallet(lang_code, show_zero_balances=False):
     in4 = InlineKeyboardButton(
         text=_messages["button"][lang_code]["back"], callback_data="back_menu"
     )
-    inline_markup.add(in1, in2)
-    inline_markup.add(in3)
-    inline_markup.add(in_toggle)
-    inline_markup.add(in4)
-    return inline_markup.build()
+    # Send / Receive share the first row; the rest stay full-width.
+    return InlineKeyboardMarkup(inline_keyboard=[[in1, in2], [in3], [in_toggle], [in4]])
 
 
 def _fmt_amount(amount) -> str:

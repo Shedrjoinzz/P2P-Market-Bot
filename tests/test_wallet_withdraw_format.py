@@ -106,6 +106,12 @@ class WalletRowsTests(unittest.TestCase):
         self.assertEqual(callbacks[0], "withdraw_")
         self.assertEqual(labels[1], "Receive ⬇️")
         self.assertEqual(callbacks[1], "deposit")
+        # Send and Receive sit side by side in the first row.
+        self.assertEqual(
+            [b.callback_data for b in markup.inline_keyboard[0]],
+            ["withdraw_", "deposit"],
+        )
+        self.assertEqual(len(markup.inline_keyboard), 4)
 
         ru_markup = asyncio.run(selection_wallet("ru"))
         ru_labels = [b.text for row in ru_markup.inline_keyboard for b in row]
