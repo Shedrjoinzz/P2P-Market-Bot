@@ -108,9 +108,22 @@ HD_WALLET_SEED: str | None = os.getenv("HD_WALLET_SEED", "").strip() or None
 # Optional TronGrid API key: raises the deposit monitor's rate limits.
 TRONGRID_API_KEY: str | None = os.getenv("TRONGRID_API_KEY", "").strip() or None
 
+
 # Optional Toncenter API key (X-API-Key header): raises the GRAM/TON
 # deposit monitor's rate limits (1 RPS without a key).
-TONCENTER_API_KEY: str | None = os.getenv("TONCENTER_API_KEY", "").strip() or None
+def _clean_api_key(value: str | None) -> str | None:
+    """Strip quotes/whitespace a hand-pasted .env line may add.
+
+    Toncenter treats any deviation as an unknown key (HTTP 401
+    "API key does not exist"), so a quoted or line-wrapped paste
+    must reach the header byte-identical to the issued key.
+    """
+    key = (value or "").strip().strip('"').strip("'").strip()
+    key = "".join(key.split())
+    return key or None
+
+
+TONCENTER_API_KEY: str | None = _clean_api_key(os.getenv("TONCENTER_API_KEY"))
 
 # Ethereum JSON-RPC endpoint for head-block lookups (deposit monitor
 # history comes from the keyless Blockscout API). Override with a

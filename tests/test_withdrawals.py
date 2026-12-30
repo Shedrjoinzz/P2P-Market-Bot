@@ -1816,6 +1816,27 @@ class UiWiringTests(unittest.TestCase):
         # No key configured: anonymous access is fine, no call needed.
         self.assertTrue(asyncio.run(_run(None, key=None)))
 
+    def test_toncenter_key_cleaning_and_fingerprint(self):
+        from unittest import mock
+
+        from src.settings.config import _clean_api_key
+        from src.system import deposit_monitor
+
+        self.assertIsNone(_clean_api_key(None))
+        self.assertIsNone(_clean_api_key("  "))
+        self.assertEqual(_clean_api_key(' "abc def" '), "abcdef")
+        self.assertEqual(_clean_api_key("'abc'"), "abc")
+
+        key = "d11a7f" + "0" * 52 + "2060cd"
+        self.assertEqual(len(key), 64)
+        with mock.patch.object(deposit_monitor, "TONCENTER_API_KEY", key):
+            self.assertEqual(
+                deposit_monitor.toncenter_key_fingerprint(),
+                "len=64 d11a7f..2060cd",
+            )
+        with mock.patch.object(deposit_monitor, "TONCENTER_API_KEY", None):
+            self.assertIsNone(deposit_monitor.toncenter_key_fingerprint())
+
     def test_outcome_ton_completed_pending_failed(self):
         import asyncio
         from types import SimpleNamespace

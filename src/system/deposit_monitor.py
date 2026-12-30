@@ -386,6 +386,21 @@ def _ton_headers():
     return {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else None
 
 
+def toncenter_key_fingerprint() -> str | None:
+    """Masked view of the configured key: length + first/last 6.
+
+    This is exactly what @tonapibot displays (e.g.
+    ``d11a7f…2060cd``, 64 chars), so a startup log line lets the
+    operator compare the key the bot actually loaded against
+    the one the bot issued — a truncated/mistyped paste shows
+    up immediately, while the full secret is never logged.
+    """
+    if not TONCENTER_API_KEY:
+        return None
+    key = TONCENTER_API_KEY
+    return f"len={len(key)} {key[:6]}..{key[-6:]}"
+
+
 async def toncenter_key_ok(session) -> bool:
     """True when no key is configured or Toncenter accepts it.
 

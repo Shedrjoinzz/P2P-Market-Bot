@@ -17,7 +17,11 @@ from src.settings.config import (
 from src.settings.set_commands import set_default_commands
 from src.system import wallet_hd
 from src.system.deal_expiry import while_expire_orders
-from src.system.deposit_monitor import toncenter_key_ok, while_deposits
+from src.system.deposit_monitor import (
+    toncenter_key_fingerprint,
+    toncenter_key_ok,
+    while_deposits,
+)
 from src.system.message_system import _messages
 from src.system.middlewares.anti_spam import ThrottlingMiddleware
 from src.system.middlewares.nav_tracker import nav_tracker
@@ -59,14 +63,25 @@ async def on_startup():
             "but never broadcast)"
         )
     if TONCENTER_API_KEY:
+        logger.info(
+            "TONCENTER_API_KEY loaded (%s); this mask must match "
+            "the key @tonapibot shows you",
+            toncenter_key_fingerprint(),
+        )
         async with aiohttp.ClientSession() as session:
             if not await toncenter_key_ok(session):
                 logger.warning(
-                    "TONCENTER_API_KEY is set but Toncenter rejects "
-                    "it (check failed): GRAM deposits/withdrawals "
-                    "will fail. Re-copy the full key from "
-                    "@tonapibot into .env (its first/last chars must "
-                    "match the masked key shown there) and restart."
+                    "TONCENTER_API_KEY (%s) is set but Toncenter "
+                    "rejects it (HTTP 401: key does not exist): "
+                    "GRAM deposits/withdrawals will fail. Generate "
+                    "a NEW key in @tonapibot, copy it with the copy "
+                    "icon (never retype it), paste it as the single "
+                    "TONCENTER_API_KEY=<key> line in .env, and "
+                    "restart. Verify first with: curl -H "
+                    '"X-API-Key: <key>"'
+                    " https://toncenter.com/api/v3/masterchainInfo "
+                    "must return HTTP 200.",
+                    toncenter_key_fingerprint(),
                 )
     await set_default_commands(bot, _messages.get("commands", {}))
 
